@@ -82,6 +82,14 @@ pnpm run build
 pnpm start
 ```
 
+生产服务器更新（在服务器仓库目录执行，需已配置 pnpm、PM2 应用 `atoms` 与生产环境变量）：
+
+```bash
+npm run deploy    # 或 pnpm run deploy
+```
+
+脚本 `scripts/deploy.sh` 依次执行：`git pull --ff-only` → `pnpm install --frozen-lockfile` → `NODE_OPTIONS=--max-old-space-size=1536 pnpm run build` → `pm2 restart atoms`。任意一步失败会立即停止。若 PM2 应用名不同，可执行 `PM2_APP=你的应用名 npm run deploy`。
+
 ## 自动化测试（不需要模型密钥）
 
 仓库自带模拟模型和两套浏览器端到端测试，使用独立临时数据库且随机端口，不会影响本地开发数据：

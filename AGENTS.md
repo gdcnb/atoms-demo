@@ -15,7 +15,9 @@ Next.js 16（App Router，已开启 `cacheComponents`）+ TypeScript + Tailwind 
     pnpm dev
     pnpm run build
 服务器更新（2 核 2G）：
-    git pull && pnpm install --frozen-lockfile && NODE_OPTIONS=--max-old-space-size=1536 pnpm run build && pm2 restart atoms
+    npm run deploy
+    # 等价于 scripts/deploy.sh：git pull --ff-only → pnpm install --frozen-lockfile → NODE_OPTIONS=--max-old-space-size=1536 pnpm run build → pm2 restart atoms
+    # 可通过 PM2_APP=自定义名称 指定 PM2 应用名
 环境变量见 `.env.example`。
 
 ## 不要推翻的决定
