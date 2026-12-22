@@ -70,12 +70,12 @@ with sync_playwright() as p:
     frame = page.frame_locator("iframe")
     frame.locator("h1").filter(has_text="v1").wait_for(timeout=10000)
     assert frame.locator("#out").inner_text() == 'loaded:{"text":"hello","count":1}'
-    page.get_by_text("按日期筛选").wait_for(timeout=5000)
-    page.get_by_text("正在按计划生成代码").first.wait_for(timeout=5000)
+    page.get_by_text("按日期筛选").first.wait_for(timeout=5000)
+    page.get_by_text("完成标准").first.wait_for(timeout=5000)
     detail = page.evaluate("async (id) => (await (await fetch(`/api/projects/${id}`)).json())", pid)
     assert [v["seq"] for v in detail["versions"]] == [1, 2, 3], detail["versions"]
-    assert any(r["kind"] == "plan" and r["steps"] == ["添加记录", "展示统计", "删除记录", "按日期筛选"] for r in detail["runs"]), detail["runs"]
-    assert any(r["kind"] == "generate" and r["steps"] for r in detail["runs"]), detail["runs"]
+    assert any(r["kind"] == "plan" and [s["title"] for s in r["steps"]] == ["添加记录", "展示统计", "删除记录", "按日期筛选"] for r in detail["runs"]), detail["runs"]
+    assert any(r["kind"] == "generate" and all(s.get("status") == "success" for s in r["steps"]) for r in detail["runs"]), detail["runs"]
     assert any("已回滚到版本 1" in m["content"] for m in detail["messages"])
     print("6. reload restores plan, run steps, version history and data")
 

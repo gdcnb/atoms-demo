@@ -1,10 +1,18 @@
 export type RunKind = "plan" | "generate" | "modify" | "fix";
 
+export type StepStatus = "pending" | "running" | "success" | "failed" | "retrying";
+
+export type PlanStep = {
+  title: string;
+  criteria?: string;
+  status?: StepStatus;
+};
+
 export type Run = {
   id: string;
   kind: RunKind;
   status: "running" | "succeeded" | "failed";
-  steps: string[];
+  steps: PlanStep[];
   error: string | null;
   created_at: number;
 };
@@ -60,7 +68,7 @@ export type Seed = { slug: string; title: string; description: string };
 
 export type LiveRun = {
   kind: RunKind;
-  steps: string[];
+  steps: PlanStep[];
   chars: number;
   userText?: string | null;
 };

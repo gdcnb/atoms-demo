@@ -81,6 +81,7 @@ try {
 
   const env = { ...process.env, BASE_URL: baseUrl, MOCK_URL: mockUrl };
   runPython("scripts/e2e/flows.py", env);
+  runPython("scripts/e2e/steps.py", env);
   runPython("scripts/e2e/features.py", env);
   runPython("scripts/e2e/publish.py", env);
   runPython("scripts/e2e/versions.py", env);

@@ -17,7 +17,7 @@
 - UI 使用 Ant Design X（Bubble、ThoughtChain、Conversations、Sender、Welcome、Prompts）+ antd + lucide-react，布局和预览画布用 Tailwind 4
 - 多版本展示：预览工具栏横向版本条最多显示最近 3 个版本，正在查看的早期版本固定显示在最前（替换最早的一个最近版本），「更多」按钮紧跟最近版本之后；版本总数 > 3 时提供「更多」历史面板（搜索版本号/摘要、倒序滚动列表、当前/已发布/正在查看标记）；对话线程中当前版本卡片保持完整，历史版本卡片使用紧凑行（查看/回滚），避免版本多时对话被淹没
 - `lib/preview.ts` 预览注入（CSP + `appStorage` postMessage 桥接脚本）；`lib/bridge.ts` 服务端项目数据读写
-- `lib/` db、auth、projects、llm、agent/（plan、generate、fix、prompts）、bridge、limit
+- `lib/` db、auth、projects、llm、agent/（plan、generate、attribution、patch）、bridge、limit
 - `seeds/` 预置项目
 - 工作台采用三栏布局（项目导航 / 对话线程 / 预览画布），左侧栏可折叠为图标栏（状态存 localStorage）并把空间让给对话与预览，移动端「对话 / 预览」切换；执行步骤持久化到 `runs.steps`，`GET /api/projects/:id` 返回 runs 与版本元数据，刷新后可还原计划、执行过程、版本产物卡片
 
@@ -42,9 +42,11 @@
 - 应用数据跟项目走：所有者打开公开页看到 `app_data`（与工作台预览一致）；其他访客按 `app_visitor_id` 隔离到 `app_visitor_data`，复用 32KB/键长度/最多 100 项限制
 
 ## 智能体流程
-- 新项目：需求 → 规划 3–5 条 → 用户确认或编辑 → 生成 → 校验 → 存版本
+- 新项目：需求 → 规划 3–5 条（每条「标题｜验收标准」）→ 用户确认或编辑 → 流式生成 → 校验 → 存版本
 - 修改/修复：指令或报错 + 当前 HTML + 计划 + 最近几条消息 → 完整 HTML → 校验 → 存版本
-- 校验：结构完整、未被长度截断、大小在上限内、无外部链接。不通过则带问题清单重试 1 次；仍失败或停止时保留当前版本
+- 校验：结构完整、未被长度截断、大小在上限内、无外部链接、未使用浏览器存储
+- 生成的重试阶梯：问题归属到计划步骤（关键词规则表，归属不到走整体）→ 最小补丁重试（SEARCH/REPLACE 模糊应用，任一块失败即整单失败）→ 回退定向全量重试 → 仍失败报错（含步骤名）并保留当前版本；每次调用前检查停止信号并计限流额度
+- 步骤进度：生成提示词约定每完成一步输出 `<!--STEP:n-->` 注释，流中增量解析为 `step_progress` 事件；存储前移除标记；模型漏标时优雅降级（只影响展示精细度）。`runs.steps` 存计划步骤对象（title/criteria/status），失败与停止时每步状态持久化，刷新可还原
 - 停止用 AbortController；进程重启后由 `instrumentation.ts` 把遗留的 running 记录标记为失败
 
 ## 生成提示词硬约束
@@ -52,6 +54,7 @@
 2. 数据只用 `await window.appStorage.get(key)` / `set(key, value)`，禁用 localStorage
 3. 修改时沿用原数据键并兼容旧数据
 4. 适配手机屏幕，处理空状态
+5. 首次生成时每完成一个计划步骤输出一行 `<!--STEP:n-->` 进度标记（存储前移除，漏标不影响校验）
 
 ## 预览与安全
 - `srcdoc` + `sandbox="allow-scripts allow-forms allow-modals"`

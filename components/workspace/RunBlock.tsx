@@ -129,19 +129,43 @@ export default function RunBlock({
   const canceled = failed && run.error === "已停止生成";
   const steps = run.steps ?? [];
 
+  // 步骤状态渲染：有显式状态（generate 的计划步骤）按状态渲染；
+  // 无状态的历史文本步骤（modify/fix 旧数据）按位置推断，保持原有行为
   const chainItems: ThoughtChainItemType[] = steps.map((step, i) => {
     const isLast = i === steps.length - 1;
-    const status: ThoughtChainItemType["status"] = running
-      ? isLast ? "loading" : "success"
-      : failed
-        ? isLast ? (canceled ? "abort" : "error") : "success"
-        : "success";
+    const explicit = step.status;
+    let status: ThoughtChainItemType["status"] | undefined;
+    if (running) {
+      if (explicit === "running" || explicit === "retrying") status = "loading";
+      else if (explicit === "success") status = "success";
+      else if (explicit === "failed") status = "error";
+      else if (explicit === "pending") status = undefined;
+      else status = isLast ? "loading" : "success";
+    } else if (failed) {
+      if (explicit === "failed") status = canceled ? "abort" : "error";
+      else if (explicit === "success") status = "success";
+      else if (explicit === "running" || explicit === "retrying") status = canceled ? "abort" : "error";
+      else status = isLast ? (canceled ? "abort" : "error") : "success";
+    } else {
+      status = explicit === "failed" ? "error" : "success";
+    }
+    const description = status === "loading"
+      ? explicit === "retrying"
+        ? "正在重试该步骤"
+        : live && live.chars > 0
+          ? `已接收 ${live.chars} 字符`
+          : step.criteria
+            ? `完成标准：${step.criteria}`
+            : undefined
+      : step.criteria
+        ? `完成标准：${step.criteria}`
+        : undefined;
     return {
       key: `${run.id}-${i}`,
-      title: step,
+      title: step.title,
       status,
-      blink: running && isLast,
-      description: running && isLast && live && live.chars > 0 ? `已接收 ${live.chars} 字符` : undefined,
+      blink: running && status === "loading",
+      description,
     };
   });
 

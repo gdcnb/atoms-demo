@@ -9,7 +9,7 @@ import Sidebar from "./workspace/Sidebar";
 import Thread from "./workspace/Thread";
 import { buildTurns } from "./workspace/turns";
 import { useAppBridge } from "./workspace/useAppBridge";
-import type { LiveRun, Project, ProjectDetail, Run, RunKind, Seed, Version } from "./workspace/types";
+import type { LiveRun, PlanStep, Project, ProjectDetail, Run, RunKind, Seed, Version } from "./workspace/types";
 import { cn } from "./workspace/utils";
 
 type OnEvent = (event: string, data: Record<string, unknown>) => void;
@@ -34,12 +34,12 @@ export default function Workspace() {
   const [seeds, setSeeds] = useState<Seed[]>([]);
   const [detail, setDetail] = useState<ProjectDetail | null>(null);
   const [composer, setComposer] = useState("");
-  const [planDraft, setPlanDraft] = useState<string[] | null>(null);
+  const [planDraft, setPlanDraft] = useState<PlanStep[] | null>(null);
   const [viewVersionId, setViewVersionId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [runId, setRunId] = useState("");
   const [activeKind, setActiveKind] = useState<RunKind | null>(null);
-  const [steps, setSteps] = useState<string[]>([]);
+  const [steps, setSteps] = useState<PlanStep[]>([]);
   const [chars, setChars] = useState(0);
   const [liveUserText, setLiveUserText] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
@@ -126,7 +126,6 @@ export default function Workspace() {
 
   async function run(id: string, body?: object, onEvent?: OnEvent, opts?: { userText?: string | null }) {
     setBusy(true);
-    setSteps([]);
     setChars(0);
     setNotice("");
     setAppError("");
@@ -136,6 +135,12 @@ export default function Workspace() {
       ? ((body as { kind: RunKind }).kind)
       : "generate";
     setActiveKind(kind);
+    // generate 带计划时，执行过程按计划步骤展示进度；其余场景沿用过程文本
+    const plan = body && Array.isArray((body as { plan?: unknown }).plan)
+      ? ((body as { plan: PlanStep[] }).plan.filter((s) => s && s.title).map((s) => ({ ...s, status: "pending" as const })))
+      : [];
+    const hasPlanSteps = kind === "generate" && plan.length > 0;
+    setSteps(hasPlanSteps ? plan : []);
     let failure = "";
     let streamReported = false;
     try {
@@ -155,7 +160,25 @@ export default function Workspace() {
           if (!event) continue;
           const data = JSON.parse(json);
           if (event === "run") setRunId(data.id);
-          if (event === "step") { setSteps((s) => [...s, data.text]); setChars(0); }
+          if (event === "step") {
+            // 不带状态：让 RunBlock 按位置推断（最后一项 loading + 字符数），保持原有行为
+            if (!hasPlanSteps) setSteps((s) => [...s, { title: String(data.text) }]);
+            setChars(0);
+          }
+          if (event === "step_progress" && typeof data.index === "number") {
+            const index = data.index as number;
+            setSteps((prev) => prev.map((s, i) => (s.status === "failed" ? s
+              : { ...s, status: i < index ? "success" as const : i === index ? "running" as const : "pending" as const })));
+            setChars(0);
+          }
+          if (event === "step_failed" && typeof data.index === "number") {
+            const index = data.index as number;
+            setSteps((prev) => prev.map((s, i) => (i === index ? { ...s, status: "failed" as const } : s)));
+          }
+          if (event === "step_retrying" && typeof data.index === "number") {
+            const index = data.index as number;
+            setSteps((prev) => prev.map((s, i) => (i === index ? { ...s, status: "retrying" as const } : s)));
+          }
           if (event === "delta") setChars((n) => n + data.length);
           if (event === "error") { failure = data.message; finished = true; streamReported = true; }
           if (event === "done") finished = true;
@@ -175,9 +198,11 @@ export default function Workspace() {
   }
 
   async function planFor(id: string) {
-    let stepsFromEvent: string[] = [];
+    let stepsFromEvent: PlanStep[] = [];
     const failure = await run(id, { kind: "plan" }, (event, data) => {
-      if (event === "plan" && Array.isArray(data.steps)) stepsFromEvent = data.steps.map(String);
+      if (event === "plan" && Array.isArray(data.steps)) {
+        stepsFromEvent = (data.steps as PlanStep[]).filter((s) => s && s.title);
+      }
     });
     if (!failure && stepsFromEvent.length) setPlanDraft(stepsFromEvent);
     return failure;
@@ -207,9 +232,12 @@ export default function Workspace() {
     if (failure) setComposer(text);
   }
 
-  async function confirmPlan(steps: string[]) {
+  async function confirmPlan(steps: PlanStep[]) {
     if (!detail) return;
-    const clean = steps.map((s) => s.trim()).filter(Boolean).slice(0, 8);
+    const clean = steps
+      .map((s) => ({ title: s.title.trim(), criteria: s.criteria?.trim() || undefined }))
+      .filter((s) => s.title)
+      .slice(0, 8);
     if (!clean.length) return;
     const draft = planDraft ?? clean;
     const failure = await run(detail.project.id, { kind: "generate", plan: clean });

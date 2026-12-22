@@ -3,10 +3,20 @@ import { getProjectPublication } from "./publications";
 
 export const MAX_PROMPT = 2000;
 
-function parseSteps(raw: unknown): string[] {
+// runs.steps 支持两种历史格式：旧的行式字符串（无状态，UI 按位置推断）、新的步骤对象 {title, criteria?, status?}
+function parseSteps(raw: unknown): { title: string; criteria?: string; status?: string }[] {
   try {
     const parsed = JSON.parse(String(raw ?? "[]"));
-    return Array.isArray(parsed) ? parsed.filter((s): s is string => typeof s === "string") : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((s) => typeof s === "string"
+        ? { title: s }
+        : {
+          title: String(s?.title ?? "").slice(0, 300),
+          criteria: typeof s?.criteria === "string" && s.criteria ? s.criteria.slice(0, 300) : undefined,
+          status: typeof s?.status === "string" ? s.status : undefined,
+        })
+      .filter((s) => s.title);
   } catch {
     return [];
   }

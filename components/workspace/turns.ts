@@ -1,7 +1,7 @@
-import type { Message, ProjectDetail, Run, Version } from "./types";
+import type { Message, PlanStep, ProjectDetail, Run, Version } from "./types";
 
 export type AssistantBlock =
-  | { type: "plan"; run: Run; steps: string[]; confirmed: boolean }
+  | { type: "plan"; run: Run; steps: PlanStep[]; confirmed: boolean }
   | { type: "run"; run: Run; version?: Version }
   | { type: "version"; version: Version; kind: "seed" | "rollback" }
   | { type: "message"; message: Message };

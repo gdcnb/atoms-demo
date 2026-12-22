@@ -6,19 +6,19 @@ import { Sparkles } from "lucide-react";
 import PlanCard from "./PlanCard";
 import RunBlock, { VersionCard } from "./RunBlock";
 import type { AssistantBlock, Turn } from "./turns";
-import type { LiveRun, ProjectDetail, Run, RunKind, Version } from "./types";
+import type { LiveRun, PlanStep, ProjectDetail, Run, RunKind, Version } from "./types";
 
 type Props = {
   turns: Turn[];
   detail: ProjectDetail | null;
-  planDraft: string[] | null;
+  planDraft: PlanStep[] | null;
   busy: boolean;
   activeKind: RunKind | null;
   live: LiveRun | null;
   currentVersionId?: string | null;
   publishedVersionId?: string | null;
-  onPlanChange: (steps: string[]) => void;
-  onConfirmPlan: (steps: string[]) => void;
+  onPlanChange: (steps: PlanStep[]) => void;
+  onConfirmPlan: (steps: PlanStep[]) => void;
   onReplan: () => void;
   onViewVersion: (id: string) => void;
   onRequestRollback: (version: Version) => void;

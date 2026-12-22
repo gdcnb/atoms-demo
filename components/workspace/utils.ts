@@ -2,10 +2,6 @@ export function cn(...classes: (string | false | null | undefined)[]) {
   return classes.filter(Boolean).join(" ");
 }
 
-export function parsePlanText(text: string) {
-  return text.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-}
-
 export function formatTime(ts: number | string | null | undefined) {
   if (!ts) return "";
   const d = new Date(Number(ts));

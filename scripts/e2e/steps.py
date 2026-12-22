@@ -1,0 +1,105 @@
+# 步骤级进度与失败重试阶梯的 e2e：慢速标记流、补丁路径、回退路径、双失败、刷新还原
+import json
+import os
+import urllib.request
+
+from playwright.sync_api import sync_playwright
+
+BASE = os.environ.get("BASE_URL", "http://127.0.0.1:3100")
+MOCK = os.environ.get("MOCK_URL", "http://127.0.0.1:3199")
+
+
+def mock_requests():
+    with urllib.request.urlopen(MOCK + "/__requests") as r:
+        return json.load(r)
+
+
+def project_detail(page, pid):
+    # 走页面 fetch 带上浏览器 Cookie（接口按 owner_id 归属校验）
+    return page.evaluate("async (id) => (await (await fetch(`/api/projects/${id}`)).json())", pid)
+
+
+def new_project_with_plan(page, prompt):
+    page.goto("about:blank")
+    page.goto(BASE)
+    composer = page.get_by_placeholder("描述你想做的应用")
+    composer.fill(prompt)
+    composer.press("Enter")
+    page.get_by_role("textbox", name="步骤 1", exact=True).wait_for(timeout=10000)
+
+
+with sync_playwright() as p:
+    browser = p.chromium.launch()
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
+    page.on("console", lambda m: print("console:", m.type, m.text) if m.type == "error" else None)
+
+    # 场景 1：慢速标记应用 → 生成过程中按计划步骤展示进度，完成后状态持久化
+    new_project_with_plan(page, "慢速标记应用")
+    page.get_by_role("button", name="确认并生成").click()
+    page.wait_for_function("document.body.innerText.includes('已接收')", timeout=10000)
+    frame = page.frame_locator("iframe")
+    frame.locator("h1").filter(has_text="slow").wait_for(timeout=20000)
+    pid = page.evaluate("location.hash.slice(1)")
+    detail = project_detail(page, pid)
+    gen = [r for r in detail["runs"] if r["kind"] == "generate"][-1]
+    assert gen["status"] == "succeeded", gen
+    assert [s["title"] for s in gen["steps"]] == ["添加记录", "展示统计", "删除记录"], gen["steps"]
+    assert all(s.get("status") == "success" for s in gen["steps"]), gen["steps"]
+    assert "STEP:" not in detail["versions"][0]["html"]
+    print("1. live per-step progress during slow stream; steps persisted with success status, markers stripped")
+
+    # 场景 2：补丁路径（失败修复应用：首次生成带 localStorage，补丁定向修复步骤 2 成功）
+    new_project_with_plan(page, "失败修复应用")
+    before = len(mock_requests())
+    page.get_by_role("button", name="确认并生成").click()
+    frame = page.frame_locator("iframe")
+    frame.locator("h1").filter(has_text="v1").wait_for(timeout=15000)
+    reqs = mock_requests()[before:]
+    patch_req = [r for r in reqs if "SEARCH/REPLACE" in r["messages"][0]["content"]]
+    assert len(patch_req) == 1, [r["messages"][0]["content"] for r in reqs]
+    patch_user = patch_req[0]["messages"][1]["content"]
+    assert "步骤 2" in patch_user and "使用了浏览器存储" in patch_user, patch_user
+    pid2 = page.evaluate("location.hash.slice(1)")
+    detail2 = project_detail(page, pid2)
+    assert len(detail2["versions"]) == 1
+    assert "localStorage" not in detail2["versions"][0]["html"]
+    print("2. patch retry targeted step 2, patched version saved")
+
+    # 场景 3：回退路径（失败回退应用：补丁不可用 → 定向全量重试成功）
+    new_project_with_plan(page, "失败回退应用")
+    before = len(mock_requests())
+    page.get_by_role("button", name="确认并生成").click()
+    frame.locator("h1").filter(has_text="fallback").wait_for(timeout=15000)
+    reqs = mock_requests()[before:]
+    assert any("SEARCH/REPLACE" in r["messages"][0]["content"] for r in reqs)
+    assert any("请修正后重新输出完整 HTML" in r["messages"][-1]["content"] for r in reqs)
+    pid3 = page.evaluate("location.hash.slice(1)")
+    detail3 = project_detail(page, pid3)
+    assert len(detail3["versions"]) == 1
+    gen3 = [r for r in detail3["runs"] if r["kind"] == "generate"][-1]
+    assert all(s.get("status") == "success" for s in gen3["steps"]), gen3["steps"]
+    print("3. patch unavailable -> focused full regen succeeded, version saved")
+
+    # 场景 4：双失败应用：补丁失败 + 全量重试仍失败 → run 失败、无版本、报错含步骤名
+    new_project_with_plan(page, "双失败应用")
+    page.get_by_role("button", name="确认并生成").click()
+    alert = page.get_by_role("alert").filter(has_text="步骤 2")
+    alert.wait_for(timeout=15000)
+    assert "未通过检查" in alert.inner_text()
+    pid4 = page.evaluate("location.hash.slice(1)")
+    detail4 = project_detail(page, pid4)
+    assert detail4["versions"] == [], detail4["versions"]
+    gen4 = [r for r in detail4["runs"] if r["kind"] == "generate"][-1]
+    assert gen4["status"] == "failed", gen4
+    assert "步骤 2" in (gen4["error"] or ""), gen4
+    assert gen4["steps"][1]["status"] == "failed", gen4["steps"]
+    assert gen4["steps"][0]["status"] == "success", gen4["steps"]
+    print("4. double failure: no version, error names step 2, per-step status persisted")
+
+    # 刷新还原失败状态与步骤标记
+    page.reload()
+    alert.wait_for(timeout=10000)
+    page.get_by_text("完成标准：数据不丢失").first.wait_for(timeout=5000)
+    print("5. reload restores failed run, step statuses and error message")
+
+    print("steps e2e 全部通过")

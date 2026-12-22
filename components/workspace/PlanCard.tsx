@@ -1,19 +1,20 @@
 "use client";
 
 import { Check, ListChecks, Plus, RefreshCw, Sparkles, Trash2 } from "lucide-react";
+import type { PlanStep } from "./types";
 
 type Props = {
-  steps: string[];
+  steps: PlanStep[];
   editable?: boolean;
   confirming?: boolean;
   busy?: boolean;
-  onChange?: (steps: string[]) => void;
-  onConfirm?: (steps: string[]) => void;
+  onChange?: (steps: PlanStep[]) => void;
+  onConfirm?: (steps: PlanStep[]) => void;
   onReplan?: () => void;
 };
 
 export default function PlanCard({ steps, editable = false, confirming = false, busy = false, onChange, onConfirm, onReplan }: Props) {
-  const cleanSteps = steps.map((s) => s.trim()).filter(Boolean);
+  const cleanSteps = steps.map((s) => ({ ...s, title: s.title.trim() })).filter((s) => s.title);
   const canConfirm = !busy && cleanSteps.length > 0;
 
   return (
@@ -50,27 +51,32 @@ export default function PlanCard({ steps, editable = false, confirming = false, 
           <p className="mt-2 text-xs leading-relaxed text-muted">可以修改、增删步骤，确认后开始生成应用。</p>
           <ol className="mt-3 flex flex-col gap-2">
             {steps.map((step, i) => (
-              <li key={i} className="flex items-center gap-2">
-                <span className="grid size-5 shrink-0 place-items-center rounded-full bg-subtle text-[11px] font-medium text-muted">
+              <li key={i} className="flex items-start gap-2">
+                <span className="mt-1.5 grid size-5 shrink-0 place-items-center rounded-full bg-subtle text-[11px] font-medium text-muted">
                   {i + 1}
                 </span>
-                <input
-                  aria-label={`步骤 ${i + 1}`}
-                  value={step}
-                  disabled={busy}
-                  onChange={(e) => onChange?.(steps.map((s, idx) => (idx === i ? e.target.value : s)))}
-                  className="min-w-0 flex-1 rounded-lg border border-line bg-white px-3 py-1.5 text-sm text-ink outline-none transition placeholder:text-faint focus:border-brand focus:ring-2 focus:ring-brand/15"
-                  placeholder="描述这一步要做什么"
-                />
-                <button
-                  type="button"
-                  aria-label={`删除步骤 ${i + 1}`}
-                  disabled={busy || steps.length <= 1}
-                  onClick={() => onChange?.(steps.filter((_, idx) => idx !== i))}
-                  className="grid size-7 shrink-0 place-items-center rounded-lg text-faint transition hover:bg-danger-soft hover:text-danger disabled:opacity-30"
-                >
-                  <Trash2 size={14} aria-hidden="true" />
-                </button>
+                <div className="flex min-w-0 flex-1 flex-col gap-1">
+                  <div className="flex items-center gap-2">
+                    <input
+                      aria-label={`步骤 ${i + 1}`}
+                      value={step.title}
+                      disabled={busy}
+                      onChange={(e) => onChange?.(steps.map((s, idx) => (idx === i ? { ...s, title: e.target.value } : s)))}
+                      className="min-w-0 flex-1 rounded-lg border border-line bg-white px-3 py-1.5 text-sm text-ink outline-none transition placeholder:text-faint focus:border-brand focus:ring-2 focus:ring-brand/15"
+                      placeholder="描述这一步要做什么"
+                    />
+                    <button
+                      type="button"
+                      aria-label={`删除步骤 ${i + 1}`}
+                      disabled={busy || steps.length <= 1}
+                      onClick={() => onChange?.(steps.filter((_, idx) => idx !== i))}
+                      className="grid size-7 shrink-0 place-items-center rounded-lg text-faint transition hover:bg-danger-soft hover:text-danger disabled:opacity-30"
+                    >
+                      <Trash2 size={14} aria-hidden="true" />
+                    </button>
+                  </div>
+                  {step.criteria && <p className="px-1 text-[11px] leading-snug text-faint">完成标准：{step.criteria}</p>}
+                </div>
               </li>
             ))}
           </ol>
@@ -78,7 +84,7 @@ export default function PlanCard({ steps, editable = false, confirming = false, 
             <button
               type="button"
               disabled={busy || steps.length >= 8}
-              onClick={() => onChange?.([...steps, ""])}
+              onClick={() => onChange?.([...steps, { title: "" }])}
               className="inline-flex items-center gap-1 rounded-lg border border-line bg-white px-2.5 py-1.5 text-xs font-medium text-muted transition hover:border-line-strong hover:text-ink disabled:opacity-40"
             >
               <Plus size={13} aria-hidden="true" />
@@ -98,10 +104,13 @@ export default function PlanCard({ steps, editable = false, confirming = false, 
         </>
       ) : (
         <ol className="mt-3 flex flex-col gap-2">
-          {(cleanSteps.length ? cleanSteps : steps).map((step, i) => (
-            <li key={i} className="flex items-start gap-2 text-sm leading-relaxed text-ink">
+          {cleanSteps.map((step, i) => (
+            <li key={i} className="flex items-start gap-2">
               <Check size={15} className="mt-0.5 shrink-0 text-brand" aria-hidden="true" />
-              <span>{step}</span>
+              <div className="flex min-w-0 flex-col">
+                <span className="text-sm leading-relaxed text-ink">{step.title}</span>
+                {step.criteria && <span className="text-[11px] leading-snug text-faint">完成标准：{step.criteria}</span>}
+              </div>
             </li>
           ))}
         </ol>

@@ -1,33 +1,62 @@
 // 本地模拟 OpenAI 兼容流式接口，供 e2e 测试使用，不依赖真实模型密钥
+// 支持：步骤进度标记、按需求关键词注入校验失败（localStorage）、SEARCH/REPLACE 补丁响应、慢速流
 import http from "node:http";
 
 const PORT = Number(process.env.MOCK_PORT || 3199);
 const requests = [];
 
-const page = (label) => `<!DOCTYPE html>
-<html><head><meta charset="utf-8"><title>test</title></head>
+// 带步骤标记的页面；withViolation 时在步骤 2 段落注入 localStorage 违规
+const marked = (label, withViolation = false) => `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>${label}</title></head>
 <body>
 <h1>${label}</h1>
+<!--STEP:1-->
 <p id="out">loading</p>
 <button id="save">save</button>
+<!--STEP:2-->
 <script>
 (async () => {
   const out = document.getElementById("out");
   const show = (v) => { out.textContent = "loaded:" + JSON.stringify(v); };
   show(await window.appStorage.get("notes"));
   document.getElementById("save").onclick = async () => {
-    await window.appStorage.set("notes", { text: "hello", count: 1 });
+${withViolation ? '    localStorage.setItem("notes", "x");\n' : ""}    await window.appStorage.set("notes", { text: "hello", count: 1 });
     out.textContent = "saved";
   };
 })();
 </script>
 </body></html>`;
 
+// 修复 localStorage 违规的最小补丁（替换为空）
+const GOOD_PATCH = `<<<<<<< SEARCH
+localStorage.setItem("notes", "x");
+=======
+>>>>>>> REPLACE`;
+
+const BAD_PATCH = "抱歉，这里没有可用的补丁。";
+
 function sse(res, content) {
   res.write(`data: ${JSON.stringify({ choices: [{ delta: { content }, finish_reason: null }] })}\n\n`);
   res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 10, completion_tokens: 5 } })}\n\n`);
   res.write("data: [DONE]\n\n");
   res.end();
+}
+
+function slowSse(req, res, content, interval = 100) {
+  const chunks = content.match(/[\s\S]{1,20}/g) ?? [];
+  let i = 0;
+  const timer = setInterval(() => {
+    if (i < chunks.length) {
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: chunks[i++] }, finish_reason: null }] })}\n\n`);
+    } else {
+      clearInterval(timer);
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 10, completion_tokens: 5 } })}\n\n`);
+      res.write("data: [DONE]\n\n");
+      res.end();
+    }
+  }, interval);
+  req.on("close", () => clearInterval(timer));
+  return res;
 }
 
 http.createServer(async (req, res) => {
@@ -40,36 +69,39 @@ http.createServer(async (req, res) => {
   const body = JSON.parse(raw);
   requests.push(body);
   const system = body.messages[0]?.content ?? "";
-  const user = body.messages[1]?.content ?? "";
+  const firstUser = body.messages.find((m) => m.role === "user")?.content ?? "";
+  const allUser = body.messages.filter((m) => m.role === "user").map((m) => m.content).join("\n");
+  const isRetry = allUser.includes("请修正后重新输出完整 HTML");
   res.writeHead(200, { "content-type": "text/event-stream" });
 
-  // 规划请求：返回 3 条步骤
+  // 规划请求：返回「标题｜验收标准」格式；失败注入场景把数据步骤放在第 2 步
   if (system.includes("产品经理")) {
-    return sse(res, "添加记录\n展示统计\n删除记录");
+    if (firstUser.includes("失败") || firstUser.includes("双失败")) {
+      return sse(res, "界面布局｜页面结构完整\n保存数据｜数据不丢失\n展示内容｜显示列表");
+    }
+    return sse(res, "添加记录｜保存内容刷新仍在\n展示统计｜显示记录总数\n删除记录｜可删除任意一条");
+  }
+
+  // 补丁请求：返回 SEARCH/REPLACE 块
+  if (system.includes("SEARCH/REPLACE")) {
+    if (firstUser.includes("失败修复应用")) return sse(res, GOOD_PATCH);
+    return sse(res, BAD_PATCH); // 失败回退应用 / 双失败应用：补丁不可用
   }
 
   const isFix = system.includes("运行时错误");
   const isModify = system.includes("修改要求");
-  const broken = `<!DOCTYPE html><html><body><h1>broken</h1><script>throw new Error("测试报错")</script></body></html>`;
-  const html = isFix ? page("fixed") : isModify ? page("modified") : user.includes("出错应用") ? broken : page("v1");
+  if (isFix) return sse(res, marked("fixed"));
+  if (isModify) return sse(res, marked("modified"));
 
-  // 慢速请求：用于测试停止生成
-  if (user.includes("慢速应用")) {
-    const chunks = html.match(/[\s\S]{1,20}/g) ?? [];
-    let i = 0;
-    const timer = setInterval(() => {
-      if (i < chunks.length) {
-        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: chunks[i++] }, finish_reason: null }] })}\n\n`);
-      } else {
-        clearInterval(timer);
-        res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 10, completion_tokens: 5 } })}\n\n`);
-        res.write("data: [DONE]\n\n");
-        res.end();
-      }
-    }, 100);
-    req.on("close", () => clearInterval(timer));
-    return;
+  // 生成请求：按需求关键词注入场景
+  if (firstUser.includes("慢速标记应用")) return slowSse(req, res, marked("slow", false));
+  if (firstUser.includes("慢速应用")) {
+    // 保留旧的无标记慢速场景，用于测试停止生成
+    return slowSse(req, res, marked("v1").replace(/<!--STEP:\d+-->\n/g, ""));
   }
-
-  sse(res, html);
+  if (firstUser.includes("失败修复应用")) return sse(res, isRetry ? marked("fixed2") : marked("v1", true));
+  if (firstUser.includes("失败回退应用")) return sse(res, isRetry ? marked("fallback") : marked("v1", true));
+  if (firstUser.includes("双失败应用")) return sse(res, marked("v1", true)); // 重试也违规 → 最终失败
+  if (firstUser.includes("出错应用")) return sse(res, `<!DOCTYPE html><html><body><h1>broken</h1><script>throw new Error("测试报错")</script></body></html>`);
+  return sse(res, marked("v1"));
 }).listen(PORT, () => console.log(`mock llm on ${PORT}`));

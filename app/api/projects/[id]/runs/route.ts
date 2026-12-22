@@ -1,9 +1,11 @@
 import { headers } from "next/headers";
 import { fix, generate, modify } from "@/lib/agent/generate";
-import { plan } from "@/lib/agent/plan";
+import { plan, type PlanStep } from "@/lib/agent/plan";
 import { getOwnerId } from "@/lib/auth";
 import { getProject, MAX_PROMPT } from "@/lib/projects";
 import { failRun, registerRun, saveVersion, startRun, succeedRun, unregisterRun, updateRunSteps, type RunKind } from "@/lib/runs";
+
+type RunStep = PlanStep & { status?: "pending" | "running" | "success" | "failed" | "retrying" };
 
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const ownerId = await getOwnerId();
@@ -18,7 +20,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
 
   let prompt = "";
   let currentHtml = "";
-  let planSteps: string[] | undefined;
+  let planSteps: PlanStep[] | undefined;
   if (kind === "modify" || kind === "fix") {
     const raw = kind === "fix" ? body?.error : body?.prompt;
     prompt = typeof raw === "string" ? raw.trim() : "";
@@ -35,10 +37,14 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     if (!first) return Response.json({ error: "项目没有需求内容" }, { status: 400 });
     prompt = String(first.content);
     if (kind === "generate" && Array.isArray(body?.plan)) {
-      const cleanPlan: string[] = body.plan
-        .filter((s: unknown): s is string => typeof s === "string")
-        .map((s: string) => s.trim().slice(0, 300))
-        .filter(Boolean)
+      // 兼容字符串与对象两种计划格式
+      const rawPlan: unknown[] = body.plan;
+      const cleanPlan: PlanStep[] = rawPlan
+        .filter((s: unknown): s is string | PlanStep => typeof s === "string" || (typeof s === "object" && s !== null))
+        .map((s) => typeof s === "string"
+          ? { title: s.trim().slice(0, 300) }
+          : { title: String(s.title ?? "").trim().slice(0, 300), criteria: String(s.criteria ?? "").trim().slice(0, 300) || undefined })
+        .filter((s) => Boolean(s.title))
         .slice(0, 8);
       if (cleanPlan.length) {
         planSteps = cleanPlan;
@@ -62,11 +68,32 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   const stream = new ReadableStream({
     async start(controller) {
       const recordedSteps: string[] = [];
+      // generate 的 run.steps 存计划步骤对象（含每步状态），其余 kind 存过程文本
+      const runSteps: RunStep[] = (planSteps ?? []).map((s) => ({ ...s, status: "pending" }));
+      if (kind === "generate" && runSteps.length) updateRunSteps(runId, runSteps);
+      const persistRunSteps = () => { if (kind === "generate" && runSteps.length) updateRunSteps(runId, runSteps); };
       // 浏览器断开后继续生成并保存，只是不再推送
       const emit = (event: string, payload: object) => {
         if (event === "step" && typeof (payload as { text?: unknown }).text === "string") {
           recordedSteps.push((payload as { text: string }).text);
-          updateRunSteps(runId, recordedSteps);
+          if (kind !== "generate") updateRunSteps(runId, recordedSteps);
+        }
+        if (event === "step_progress" && typeof (payload as { index?: unknown }).index === "number") {
+          const index = (payload as { index: number }).index;
+          runSteps.forEach((s, i) => {
+            if (s.status !== "failed") s.status = i < index ? "success" : i === index ? "running" : "pending";
+          });
+          persistRunSteps();
+        }
+        if (event === "step_failed" && typeof (payload as { index?: unknown }).index === "number") {
+          const index = (payload as { index: number }).index;
+          if (runSteps[index]) runSteps[index].status = "failed";
+          persistRunSteps();
+        }
+        if (event === "step_retrying" && typeof (payload as { index?: unknown }).index === "number") {
+          const index = (payload as { index: number }).index;
+          if (runSteps[index]) runSteps[index].status = "retrying";
+          persistRunSteps();
         }
         try { controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`)); } catch {}
       };
@@ -74,7 +101,6 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         emit("run", { id: runId });
         if (kind === "plan") {
           const steps = await plan({ prompt, ownerId, ip, runId, signal: abortController.signal }, emit);
-          recordedSteps.splice(0, recordedSteps.length, ...steps);
           updateRunSteps(runId, steps);
           succeedRun(runId);
           emit("plan", { steps });
@@ -84,6 +110,10 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             : kind === "fix"
               ? await fix({ error: prompt, html: currentHtml, history, ownerId, ip, runId, signal: abortController.signal }, emit)
               : await generate({ prompt, plan: planSteps, ownerId, ip, runId, signal: abortController.signal }, emit);
+          if (kind === "generate") {
+            runSteps.forEach((s) => { s.status = "success"; });
+            persistRunSteps();
+          }
           const version = saveVersion(id, runId, html, kind === "generate" ? {} : { kind, instruction: prompt });
           emit("version", version);
         }
@@ -92,6 +122,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         const aborted = abortController.signal.aborted;
         const message = aborted ? "已停止生成" : error instanceof Error ? error.message : "生成失败";
         if (!aborted) console.error("run failed", runId, message);
+        // 最终失败：进行中的步骤（含重试中）落定为失败，刷新后状态可还原
+        runSteps.forEach((s) => { if (s.status === "retrying" || s.status === "running") s.status = "failed"; });
+        persistRunSteps();
         failRun(runId, message);
         emit("error", { message });
       } finally {

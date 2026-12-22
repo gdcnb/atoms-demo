@@ -59,7 +59,7 @@ export function startRun(ownerId: string, projectId: string, kind: RunKind = "ge
   return id;
 }
 
-export function updateRunSteps(runId: string, steps: string[]) {
+export function updateRunSteps(runId: string, steps: unknown[]) {
   getDb().prepare("UPDATE runs SET steps = ? WHERE id = ?").run(JSON.stringify(steps), runId);
 }
 
