@@ -13,7 +13,8 @@ AI 应用生成器：输入需求 → 智能体规划并生成单文件 HTML 应
 - 结果校验：结构完整、未被截断、大小上限、无外部资源、未使用浏览器存储；不通过带问题自动重试 1 次
 - 版本管理：每次生成/修改/修复/回滚都产生新版本，旧版本不可变；对话中的版本卡片与预览区版本时间线可切换历史版本，回滚前确认（复制旧版本为新版本且数据保留）
 - 对话修改：统一 Composer 提交修改要求，基于当前版本 HTML + 最近对话 + 修改要求生成新版本
-- 应用数据持久化：生成的应用通过 `window.appStorage` 读写数据，数据跟项目走，跨版本、回滚、刷新都保留
+- 发布与生产访问：显式发布当前版本为公开链接 `/a/{slug}`；修改/回滚不会自动上线，需重新发布；可取消发布（重新发布复用原 slug）。公开页使用全屏沙箱 iframe（无 `allow-same-origin` + CSP）承载已发布 HTML，不直接暴露生成代码到主站同源
+- 应用数据持久化：生成的应用通过 `window.appStorage` 读写数据，数据跟项目走，跨版本、回滚、刷新都保留；公开页里所有者看到自己的预览数据，其他访客按匿名 Cookie 拥有独立数据空间
 - 一键修复：预览捕获运行时报错，提交报错信息生成修复版本
 - 安全预览：`srcdoc` + sandbox（无 `allow-same-origin`）+ CSP 禁止外部请求；`postMessage` 校验来源
 - 限流与用量：每访客每天 20 次模型调用、每 IP 40 次、全站 200 次，同一访客同时 1 个任务；`usage_log` 记录 token 和耗时
@@ -38,10 +39,11 @@ AI 应用生成器：输入需求 → 智能体规划并生成单文件 HTML 应
 主要目录：
 
 - `app/page.tsx`、`components/Workspace.tsx`：工作台外壳与状态（当前项目 ID 记在地址栏 `#` 后）
-- `components/workspace/`：Sidebar、HomeWelcome、Thread、PlanCard、RunBlock、Composer、PreviewPane、`turns.ts`（对话轮次还原）；UI 组件使用 Ant Design X + antd + lucide-react
-- `app/api/`：项目、运行（SSE）、取消、回滚、数据、预置项目接口
+- `components/workspace/`：Sidebar、HomeWelcome、Thread、PlanCard、RunBlock、Composer、PreviewPane、PublishControl、`turns.ts`（对话轮次还原）、`useAppBridge.ts`（预览/公开页共用桥接）；UI 组件使用 Ant Design X + antd + lucide-react
+- `components/published/PublishedApp.tsx` + `app/a/[slug]/page.tsx`：公开应用全屏沙箱壳
+- `app/api/`：项目、运行（SSE）、取消、回滚、数据、预置项目、发布/公开应用接口
 - `lib/agent/`：`plan.ts`、`generate.ts`（生成/修改/修复共用校验与重试）
-- `lib/preview.ts`：预览注入（CSP、`appStorage` 桥接、错误捕获）；`lib/bridge.ts`：服务端数据读写
+- `lib/publications.ts`：发布记录、slug 生成与查询；`lib/preview.ts`：预览注入（CSP、`appStorage` 桥接、错误捕获）；`lib/bridge.ts`：服务端所有者/访客数据读写
 - `lib/db.ts`、`projects.ts`、`runs.ts`、`llm.ts`、`limit.ts`、`seeds.ts`
 - `seeds/`：预置示例应用 HTML
 
@@ -92,7 +94,8 @@ SKIP_BUILD=1 pnpm test:e2e   # 已构建过可跳过构建
 
 - `scripts/mock-llm.mjs`：模拟 OpenAI 兼容流式接口（支持规划、生成、修改、修复、慢速停止）
 - `scripts/e2e/flows.py`：计划检查清单确认、生成、数据桥接、统一 Composer 修改、版本时间线、回滚确认、刷新还原步骤、停止
-- `scripts/e2e/features.py`：预置项目副本与隔离、一键修复、其余预置应用冒烟、移动端对话/预览切换
+- `scripts/e2e/features.py`：预置项目副本与隔离、一键修复、其余预置应用冒烟、桌面侧栏折叠、移动端对话/预览切换
+- `scripts/e2e/publish.py`：发布/重新发布/取消发布复用 slug、公开页访客数据隔离、所有者数据一致、显式快照与回滚不自动上线、sandbox/CSP/noindex
 - `scripts/e2e/a11y.py`：axe WCAG AA 扫描（首页/计划确认/项目工作台）与键盘焦点检查
 - `scripts/e2e/run.mjs`：一键运行器，测试结束自动关闭子进程并删除临时数据库
 
@@ -110,8 +113,9 @@ SKIP_BUILD=1 pnpm test:e2e   # 已构建过可跳过构建
 8. 预置项目同一访客复用副本、不同访客互相隔离
 9. 越权访问其他访客的项目/版本/数据返回 404
 10. 伪造的 `running` 任务在进程重启后被标记为失败
-11. 移动端对话/预览切换正常
+11. 移动端对话/预览切换正常、桌面侧栏可折叠并记忆状态
 12. axe WCAG AA 扫描无严重问题、键盘可聚焦到发送按钮并 Enter 发送
+13. 发布应用为公开链接：访客数据隔离、所有者数据一致、修改/回滚需重新发布才上线、取消发布失效并复用 slug、公开页 sandbox/CSP/noindex 生效
 
 **真实模型验证（2026-12-22，本地，模型 `deepseek-flash`）**：
 

@@ -34,6 +34,14 @@ export type Project = {
   updated_at?: number;
 };
 
+export type Publication = {
+  slug: string;
+  version_id: string;
+  version_seq: number;
+  published_at: number;
+  updated_at: number;
+};
+
 export type ProjectDetail = {
   project: {
     id: string;
@@ -45,6 +53,7 @@ export type ProjectDetail = {
   messages: Message[];
   versions: Version[];
   runs: Run[];
+  publication?: Publication | null;
 };
 
 export type Seed = { slug: string; title: string; description: string };

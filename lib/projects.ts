@@ -1,4 +1,5 @@
 import { getDb } from "./db";
+import { getProjectPublication } from "./publications";
 
 export const MAX_PROMPT = 2000;
 
@@ -59,5 +60,5 @@ export function getProject(ownerId: string, id: string) {
     .prepare("SELECT id, kind, status, steps, error, created_at FROM runs WHERE project_id = ? ORDER BY created_at, rowid")
     .all(id)
     .map((run) => ({ ...run, steps: parseSteps(run.steps) }));
-  return { project, messages, versions, runs };
+  return { project, messages, versions, runs, publication: getProjectPublication(id) };
 }

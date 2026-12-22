@@ -32,6 +32,19 @@ CREATE INDEX IF NOT EXISTS usage_day ON usage_log(day, owner_id, ip);
 CREATE TABLE IF NOT EXISTS seed_copies (
   owner_id TEXT NOT NULL, slug TEXT NOT NULL, project_id TEXT NOT NULL REFERENCES projects(id),
   created_at INTEGER NOT NULL, PRIMARY KEY(owner_id, slug));
+CREATE TABLE IF NOT EXISTS publications (
+  project_id TEXT PRIMARY KEY REFERENCES projects(id),
+  slug TEXT UNIQUE NOT NULL,
+  version_id TEXT NOT NULL REFERENCES versions(id),
+  published_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS app_visitor_data (
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  visitor_id TEXT NOT NULL,
+  key TEXT NOT NULL,
+  value TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY(project_id, visitor_id, key));
 `;
 
 const globalForDb = globalThis as unknown as { db?: DatabaseSync };

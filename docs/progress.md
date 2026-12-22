@@ -15,6 +15,13 @@
 
 落后时依次砍：录屏、一键修复、计划确认。限流和数据桥接不能砍。
 
+## 发布与生产访问（2026-12-23）
+- 已完成：显式发布版本快照（`publications` 表）、取消发布/重新发布复用 slug、公开访问路径 `/a/{slug}`
+- 公开页使用全屏沙箱壳（复用 `lib/preview.ts` 的 CSP/appStorage/错误捕获注入，无 `allow-same-origin`）；标 `noindex`
+- 数据隔离：所有者走现有 `app_data`（与预览一致），其他访客按 `app_visitor_id` 写入 `app_visitor_data`，互不影响；桥接逻辑抽取为 `components/workspace/useAppBridge.ts` 供预览和公开页共用
+- 工作台预览工具栏新增发布控件：发布/重新发布、已发布版本与「有更新」提示、复制链接、打开线上页、取消发布二次确认
+- 验证：`pnpm lint`、`pnpm run build`、`pnpm test:e2e`（flows/features/publish/a11y）通过；发布 e2e 覆盖访客隔离、所有者数据、显式发布、回滚不自动上线、取消/复用 slug、无效 slug、sandbox/CSP
+
 ## 工作台交互深化（2026-12-22）
 - 已完成：三栏布局（项目导航 / 对话线程 / 预览画布）+ 移动端对话/预览切换；左侧项目栏可折叠为图标栏（记住状态），折叠后对话与预览自适应加宽；引入 Ant Design X + antd + lucide-react
 - 对话线程：从 messages/runs/versions 还原轮次；计划检查清单可编辑/增删/重新规划；ThoughtChain 执行过程可折叠；版本产物卡片（查看/回滚）与预览版本时间线、历史版本提示、回滚确认对话框

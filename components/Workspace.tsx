@@ -1,14 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { CircleAlert, X } from "lucide-react";
-import { APP_KEY_MAX, APP_VALUE_MAX } from "@/lib/preview";
+import { CheckCircle2, CircleAlert, X } from "lucide-react";
 import Composer from "./workspace/Composer";
 import HomeWelcome from "./workspace/HomeWelcome";
 import PreviewPane from "./workspace/PreviewPane";
 import Sidebar from "./workspace/Sidebar";
 import Thread from "./workspace/Thread";
 import { buildTurns } from "./workspace/turns";
+import { useAppBridge } from "./workspace/useAppBridge";
 import type { LiveRun, Project, ProjectDetail, Run, RunKind, Seed, Version } from "./workspace/types";
 import { cn } from "./workspace/utils";
 
@@ -47,13 +47,13 @@ export default function Workspace() {
   const [showCode, setShowCode] = useState(false);
   const [rollbackTarget, setRollbackTarget] = useState<Version | null>(null);
   const [previewNonce, setPreviewNonce] = useState(0);
+  const [publishing, setPublishing] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const sidebarCollapsed = useSyncExternalStore(subscribeSidebar, getSidebarSnapshot, getSidebarServerSnapshot);
   const [mobileTab, setMobileTab] = useState<"chat" | "preview">("chat");
 
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const appData = useRef<Record<string, unknown>>({});
-  const writes = useRef<Promise<void>>(Promise.resolve());
 
   const refresh = useCallback(async () => {
     const res = await fetch("/api/projects");
@@ -95,57 +95,13 @@ export default function Workspace() {
   }, []);
 
   const projectId = detail?.project.id;
-  useEffect(() => {
-    if (!projectId) return;
-    const reply = (id: unknown, payload: object) => {
-      iframeRef.current?.contentWindow?.postMessage({ type: "app-storage-result", id, ...payload }, "*");
-    };
-    async function onMessage(event: MessageEvent) {
-      const frame = iframeRef.current;
-      if (!frame || event.source !== frame.contentWindow) return;
-      const msg = event.data;
-      if (!msg || typeof msg !== "object") return;
-
-      if (msg.type === "app-error") {
-        const text = typeof msg.message === "string" && msg.message.trim() ? msg.message.trim().slice(0, 500) : "脚本执行出错";
-        setAppError(text);
-        return;
-      }
-
-      if (msg.type === "app-storage-get") {
-        const key = msg.key;
-        if (typeof key !== "string" || !key || key.length > APP_KEY_MAX) return reply(msg.id, { ok: false, error: "无效的数据键" });
-        const value = Object.prototype.hasOwnProperty.call(appData.current, key) ? appData.current[key] : null;
-        return reply(msg.id, { ok: true, value });
-      }
-
-      if (msg.type === "app-storage-set") {
-        const { id, key, value } = msg;
-        if (typeof key !== "string" || !key || key.length > APP_KEY_MAX) return reply(id, { ok: false, error: "无效的数据键" });
-        let serialized: string | undefined;
-        try { serialized = JSON.stringify(value); } catch {}
-        if (serialized === undefined) return reply(id, { ok: false, error: "数据无法保存" });
-        if (serialized.length > APP_VALUE_MAX) return reply(id, { ok: false, error: "单条数据过大" });
-        const task = writes.current.then(async () => {
-          try {
-            const res = await fetch(`/api/projects/${projectId}/data`, {
-              method: "PUT",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify({ key, value }),
-            });
-            if (!res.ok) throw new Error((await res.json().catch(() => null))?.error ?? "保存失败");
-            appData.current[key] = JSON.parse(serialized!);
-            reply(id, { ok: true, value: null });
-          } catch (e) {
-            reply(id, { ok: false, error: e instanceof Error ? e.message : "保存失败" });
-          }
-        });
-        writes.current = task.catch(() => {});
-      }
-    }
-    window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
-  }, [projectId]);
+  useAppBridge({
+    iframeRef,
+    dataRef: appData,
+    enabled: !!projectId,
+    putUrl: projectId ? `/api/projects/${projectId}/data` : "",
+    onAppError: setAppError,
+  });
 
   useEffect(() => {
     const timer = setTimeout(() => { refresh(); open(location.hash.slice(1)); }, 0);
@@ -308,6 +264,48 @@ export default function Workspace() {
     if (failure) setNotice(failure);
     setBusy(false);
     setMobileTab("preview");
+    refresh();
+  }
+
+  async function publishVersion() {
+    if (!detail || publishing || busy) return;
+    setPublishing(true);
+    try {
+      const res = await fetch(`/api/projects/${detail.project.id}/publish`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setNotice(data?.error ?? "发布失败");
+      } else {
+        await open(detail.project.id);
+        setNotice(`已发布版本 ${data.version_seq}，可以复制链接分享`);
+      }
+    } catch {
+      setNotice("发布失败，请稍后再试");
+    }
+    setPublishing(false);
+    refresh();
+  }
+
+  async function unpublishVersion() {
+    if (!detail || publishing || busy) return;
+    setPublishing(true);
+    try {
+      const res = await fetch(`/api/projects/${detail.project.id}/publish`, { method: "DELETE" });
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        setNotice(data?.error ?? "取消发布失败");
+      } else {
+        await open(detail.project.id);
+        setNotice("已取消发布，原链接已失效");
+      }
+    } catch {
+      setNotice("取消发布失败，请稍后再试");
+    }
+    setPublishing(false);
     refresh();
   }
 
@@ -483,18 +481,28 @@ export default function Workspace() {
                 </div>
               )}
 
-              {notice && (
-                <div
-                  role="alert"
-                  className="mx-3 mb-2 flex items-start gap-2 rounded-xl border border-danger/15 bg-danger-soft px-3 py-2 text-xs text-danger sm:mx-4"
-                >
-                  <CircleAlert size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
-                  <span className="flex-1 leading-relaxed">{notice}</span>
-                  <button type="button" aria-label="关闭提示" onClick={() => setNotice("")} className="rounded p-0.5 hover:bg-danger/10">
-                    <X size={13} aria-hidden="true" />
-                  </button>
-                </div>
-              )}
+              {notice && (() => {
+                const success = notice.startsWith("已发布") || notice.startsWith("已取消发布");
+                return (
+                  <div
+                    role={success ? "status" : "alert"}
+                    className={cn(
+                      "mx-3 mb-2 flex items-start gap-2 rounded-xl border px-3 py-2 text-xs sm:mx-4",
+                      success ? "border-brand/20 bg-brand-soft text-brand" : "border-danger/15 bg-danger-soft text-danger",
+                    )}
+                  >
+                    {success ? (
+                      <CheckCircle2 size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <CircleAlert size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
+                    )}
+                    <span className="flex-1 leading-relaxed">{notice}</span>
+                    <button type="button" aria-label="关闭提示" onClick={() => setNotice("")} className="rounded p-0.5 hover:bg-black/5">
+                      <X size={13} aria-hidden="true" />
+                    </button>
+                  </div>
+                );
+              })()}
 
               <Composer
                 value={composer}
@@ -553,6 +561,10 @@ export default function Workspace() {
               onRequestRollback={setRollbackTarget}
               appError={appError}
               onFixError={fixError}
+              publication={detail?.publication ?? null}
+              publishing={publishing}
+              onPublish={publishVersion}
+              onUnpublish={unpublishVersion}
               onRefreshPreview={() => setPreviewNonce((n) => n + 1)}
               previewKey={shown ? `${shown.id}-${previewNonce}` : "empty"}
               iframeRef={iframeRef}

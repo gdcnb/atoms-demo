@@ -15,7 +15,8 @@ import {
   Wrench,
 } from "lucide-react";
 import { withRuntime } from "@/lib/preview";
-import type { ProjectDetail, Version } from "./types";
+import PublishControl from "./PublishControl";
+import type { ProjectDetail, Publication, Version } from "./types";
 import { cn, formatTime } from "./utils";
 
 type Props = {
@@ -32,6 +33,10 @@ type Props = {
   onRequestRollback: (version: Version) => void;
   appError: string;
   onFixError: () => void;
+  publication?: Publication | null;
+  publishing: boolean;
+  onPublish: () => void | Promise<void>;
+  onUnpublish: () => void | Promise<void>;
   onRefreshPreview: () => void;
   previewKey: string;
   iframeRef: React.RefObject<HTMLIFrameElement | null>;
@@ -51,6 +56,10 @@ export default function PreviewPane({
   onRequestRollback,
   appError,
   onFixError,
+  publication,
+  publishing,
+  onPublish,
+  onUnpublish,
   onRefreshPreview,
   previewKey,
   iframeRef,
@@ -148,6 +157,13 @@ export default function PreviewPane({
         </div>
 
         <div className="ml-auto flex shrink-0 items-center gap-1">
+          <PublishControl
+            publication={publication}
+            current={current}
+            busy={busy || publishing}
+            onPublish={onPublish}
+            onUnpublish={onUnpublish}
+          />
           <button
             type="button"
             aria-label="刷新预览"

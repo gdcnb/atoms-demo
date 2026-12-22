@@ -24,12 +24,21 @@
 表结构以 `lib/db.ts` 为准。
 
 ## 接口
-- GET/POST `/api/projects`，GET `/api/projects/:id`（已实现）
+- GET/POST `/api/projects`，GET `/api/projects/:id`（含 publication 元数据）
 - POST `/api/projects/:id/runs`：plan/generate/modify/fix，返回 SSE（事件 run、step、delta、version、plan、error、done）
 - POST `/api/runs/:id/cancel`
 - POST `/api/projects/:id/rollback`
 - GET/PUT `/api/projects/:id/data`
-所有接口按 Cookie 里的 `owner_id` 校验归属。
+- POST/DELETE `/api/projects/:id/publish`：显式发布当前/指定版本快照、取消发布（保留 slug 以便重新发布复用）
+- GET `/api/apps/:slug`：公开应用已发布版本（标题/HTML/版本号），未发布或取消发布返回 404
+- GET/PUT `/api/apps/:slug/data`：公开应用数据；owner_id Cookie 匹配所有者时读写 `app_data`，否则按 `app_visitor_id` 匿名 Cookie 读写 `app_visitor_data`
+所有接口按 Cookie 里的 `owner_id` 校验归属（公开应用接口按发布状态 + 所有者/访客身份校验）。
+
+## 发布与公开访问
+- 发布是显式版本快照：`publications` 表记录 `project_id / slug / version_id / published_at / updated_at`；修改、修复、回滚不会自动上线，需重新发布；取消发布保留记录并把 `updated_at` 置 0，重新发布复用原 slug
+- 公开页 `/a/:slug` 仍是 Next.js 壳页面，内部用与预览相同的 sandbox iframe（无 `allow-same-origin`、注入 CSP 与 `appStorage` 桥接）承载已发布 HTML，不把生成 HTML 直接作为主站同源顶层文档返回
+- 公开页标 `noindex`；隐藏 slug 为 10 位随机 Base62；未知/已取消发布返回友好提示页
+- 应用数据跟项目走：所有者打开公开页看到 `app_data`（与工作台预览一致）；其他访客按 `app_visitor_id` 隔离到 `app_visitor_data`，复用 32KB/键长度/最多 100 项限制
 
 ## 智能体流程
 - 新项目：需求 → 规划 3–5 条 → 用户确认或编辑 → 生成 → 校验 → 存版本
