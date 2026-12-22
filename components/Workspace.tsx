@@ -4,10 +4,11 @@ import { useCallback, useEffect, useState } from "react";
 import { withRuntime } from "@/lib/preview";
 
 type Project = { id: string; title: string };
+type Version = { id: string; seq: number; summary: string; html: string };
 type Detail = {
-  project: Project;
+  project: Project & { current_version_id: string | null };
   messages: { id: string; role: string; content: string }[];
-  versions: { id: string; seq: number; html: string }[];
+  versions: Version[];
 };
 
 const EXAMPLES = ["做一个记账应用，可以添加、删除支出并统计总额", "做一个番茄钟，带任务清单", "做一个习惯打卡工具，按天记录"];
@@ -17,6 +18,8 @@ export default function Workspace() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [prompt, setPrompt] = useState("");
+  const [modifyPrompt, setModifyPrompt] = useState("");
+  const [viewVersionId, setViewVersionId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [steps, setSteps] = useState<string[]>([]);
   const [chars, setChars] = useState(0);
@@ -31,6 +34,7 @@ export default function Workspace() {
   const open = useCallback(async (id: string) => {
     setError("");
     setSteps([]);
+    setViewVersionId(null);
     history.replaceState(null, "", id ? `#${id}` : location.pathname);
     if (!id) return setDetail(null);
     const res = await fetch(`/api/projects/${id}`);
@@ -43,11 +47,15 @@ export default function Workspace() {
     return () => clearTimeout(timer);
   }, [refresh, open]);
 
-  async function generate(id: string) {
+  async function run(id: string, body?: object) {
     setBusy(true); setSteps([]); setChars(0); setError("");
     let failure = "";
     try {
-      const res = await fetch(`/api/projects/${id}/runs`, { method: "POST" });
+      const res = await fetch(`/api/projects/${id}/runs`, {
+        method: "POST",
+        headers: body ? { "content-type": "application/json" } : undefined,
+        body: body ? JSON.stringify(body) : undefined,
+      });
       if (!res.ok || !res.body) throw new Error((await res.json().catch(() => null))?.error ?? "请求失败");
       let buffer = "", finished = false;
       for await (const chunk of res.body.pipeThrough(new TextDecoderStream()) as unknown as AsyncIterable<string>) {
@@ -72,6 +80,7 @@ export default function Workspace() {
     setError(failure);
     setBusy(false);
     refresh();
+    return failure;
   }
 
   async function create() {
@@ -81,10 +90,36 @@ export default function Workspace() {
     if (!res.ok) { setError(data?.error ?? "创建失败"); setBusy(false); return; }
     setPrompt("");
     await open(data.id);
-    await generate(data.id);
+    await run(data.id);
   }
 
-  const version = detail?.versions.at(-1);
+  async function modify() {
+    if (!detail) return;
+    const text = modifyPrompt.trim();
+    setModifyPrompt("");
+    const failure = await run(detail.project.id, { kind: "modify", prompt: text });
+    if (failure) setModifyPrompt(text);
+  }
+
+  async function rollback(versionId: string) {
+    if (!detail) return;
+    setBusy(true); setError(""); setSteps([]);
+    let failure = "";
+    const res = await fetch(`/api/projects/${detail.project.id}/rollback`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ versionId }),
+    });
+    if (!res.ok) failure = (await res.json().catch(() => null))?.error ?? "回滚失败";
+    await open(detail.project.id);
+    setError(failure);
+    setBusy(false);
+    refresh();
+  }
+
+  const versions = detail?.versions ?? [];
+  const current = versions.find((v) => v.id === detail?.project.current_version_id) ?? versions.at(-1);
+  const shown = versions.find((v) => v.id === viewVersionId) ?? current;
 
   return (
     <main className="flex min-h-screen flex-col md:h-screen md:flex-row">
@@ -118,23 +153,43 @@ export default function Workspace() {
           </ol>
         )}
         {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+
+        {detail && versions.length > 0 && (
+          <div className="flex flex-col gap-2">
+            <textarea className="h-20 rounded-md border border-slate-300 p-2 text-sm" maxLength={2000} value={modifyPrompt}
+              disabled={busy} onChange={(e) => setModifyPrompt(e.target.value)} placeholder="描述要修改的地方，如：增加按月份筛选" />
+            <button className={button} disabled={busy || !modifyPrompt.trim()} onClick={modify}>
+              {busy ? "处理中…" : "发送修改"}
+            </button>
+          </div>
+        )}
         {detail && (
-          <button className={button} disabled={busy} onClick={() => generate(detail.project.id)}>
-            {busy ? "生成中…" : version ? "重新生成" : "开始生成"}
+          <button className="text-sm text-teal-700 disabled:opacity-40" disabled={busy} onClick={() => run(detail.project.id)}>
+            {current ? "从头重新生成" : "开始生成"}
           </button>
         )}
       </aside>
 
       <section className="flex min-h-[70vh] flex-1 flex-col">
-        {version ? (
+        {shown ? (
           <>
-            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-2 text-sm">
-              <span>版本 {version.seq}</span>
+            <div className="flex flex-wrap items-center gap-3 border-b border-slate-200 px-4 py-2 text-sm">
+              <select className="rounded border border-slate-300 bg-white px-2 py-1" aria-label="选择版本"
+                disabled={busy} value={shown.id} onChange={(e) => setViewVersionId(e.target.value)}>
+                {versions.map((v) => (
+                  <option key={v.id} value={v.id}>版本 {v.seq}{v.id === current?.id ? "（当前）" : ""}</option>
+                ))}
+              </select>
+              <span className="min-w-0 flex-1 truncate text-slate-500" title={shown.summary}>{shown.summary}</span>
+              {shown.id !== current?.id && (
+                <button className="rounded-md bg-amber-600 px-3 py-1 text-white disabled:opacity-40" disabled={busy}
+                  onClick={() => rollback(shown.id)}>回滚到此版本</button>
+              )}
               <button className="text-teal-700" onClick={() => setShowCode(!showCode)}>{showCode ? "看预览" : "看代码"}</button>
             </div>
             {showCode
-              ? <pre className="flex-1 overflow-auto p-4 text-xs">{version.html}</pre>
-              : <iframe key={version.id} title="应用预览" className="w-full flex-1 bg-white text-black" sandbox="allow-scripts allow-forms allow-modals" srcDoc={withRuntime(version.html)} />}
+              ? <pre className="flex-1 overflow-auto p-4 text-xs">{shown.html}</pre>
+              : <iframe key={shown.id} title="应用预览" className="w-full flex-1 bg-white text-black" sandbox="allow-scripts allow-forms allow-modals" srcDoc={withRuntime(shown.html)} />}
           </>
         ) : (
           <p className="m-auto p-8 text-slate-500">{busy ? "正在生成，通常需要一到两分钟" : "生成的应用会显示在这里"}</p>

@@ -1,19 +1,39 @@
 import { headers } from "next/headers";
-import { generate } from "@/lib/agent/generate";
+import { generate, modify } from "@/lib/agent/generate";
 import { getOwnerId } from "@/lib/auth";
-import { getProject } from "@/lib/projects";
-import { failRun, saveVersion, startRun } from "@/lib/runs";
+import { getProject, MAX_PROMPT } from "@/lib/projects";
+import { addMessage, failRun, saveVersion, startRun } from "@/lib/runs";
 
-export async function POST(_request: Request, { params }: { params: Promise<{ id: string }> }) {
+export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const ownerId = await getOwnerId();
   const { id } = await params;
   const data = getProject(ownerId, id);
   if (!data) return Response.json({ error: "项目不存在" }, { status: 404 });
-  const first = data.messages.find((m) => m.role === "user");
-  if (!first) return Response.json({ error: "项目没有需求内容" }, { status: 400 });
-  const runId = startRun(ownerId, id);
+  const body = await request.json().catch(() => null);
+  const kind = body?.kind === "modify" ? "modify" : "generate";
+
+  let prompt = "";
+  let currentHtml = "";
+  if (kind === "modify") {
+    prompt = typeof body?.prompt === "string" ? body.prompt.trim() : "";
+    if (!prompt || prompt.length > MAX_PROMPT) {
+      return Response.json({ error: `请输入 1–${MAX_PROMPT} 字的修改要求` }, { status: 400 });
+    }
+    const versions = data.versions as unknown as { id: string; html: string }[];
+    const current = versions.find((v) => v.id === data.project.current_version_id) ?? versions.at(-1);
+    if (!current) return Response.json({ error: "请先生成初版再修改" }, { status: 400 });
+    currentHtml = current.html;
+  } else {
+    const first = data.messages.find((m) => m.role === "user");
+    if (!first) return Response.json({ error: "项目没有需求内容" }, { status: 400 });
+    prompt = String(first.content);
+  }
+
+  const runId = startRun(ownerId, id, kind);
   if (!runId) return Response.json({ error: "上一个任务还在生成中，请稍候刷新" }, { status: 409 });
   const ip = (await headers()).get("x-forwarded-for")?.split(",")[0].trim() || "local";
+  const history = data.messages.map((m) => ({ role: String(m.role), content: String(m.content) }));
+  if (kind === "modify") addMessage(id, "user", prompt);
 
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
@@ -24,8 +44,11 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
       };
       try {
         emit("run", { id: runId });
-        const html = await generate({ prompt: String(first.content), ownerId, ip, runId }, emit);
-        saveVersion(id, runId, html);
+        const html = kind === "modify"
+          ? await modify({ instruction: prompt, html: currentHtml, history, ownerId, ip, runId }, emit)
+          : await generate({ prompt, ownerId, ip, runId }, emit);
+        const version = saveVersion(id, runId, html, kind === "modify" ? { kind, instruction: prompt } : {});
+        emit("version", version);
         emit("done", {});
       } catch (error) {
         const message = error instanceof Error ? error.message : "生成失败";
