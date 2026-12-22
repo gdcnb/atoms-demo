@@ -1,36 +1,116 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Atoms Demo
 
-## Getting Started
+AI 应用生成器：输入需求 → 智能体规划并生成单文件 HTML 应用 → 网页内预览、对话修改、版本回滚。无需注册，访客匿名使用。
 
-First, run the development server:
+核心演示链路：**在生成的应用里记数据 → 让 AI 改版 → 数据还在 → 一键回滚。**
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+## 功能
+
+- 需求输入：示例需求、预置项目（每位访客一份独立副本）
+- 新项目先规划 3–5 条实现步骤，可编辑确认后再生成
+- 流式生成：实时展示步骤和已接收字符数，可随时停止
+- 结果校验：结构完整、未被截断、大小上限、无外部资源、未使用浏览器存储；不通过带问题自动重试 1 次
+- 版本管理：每次生成/修改/修复/回滚都产生新版本，旧版本不可变；可查看任意历史版本，回滚 = 复制旧版本为新版本
+- 对话修改：基于当前版本 HTML + 最近对话 + 修改要求生成新版本
+- 应用数据持久化：生成的应用通过 `window.appStorage` 读写数据，数据跟项目走，跨版本、回滚、刷新都保留
+- 一键修复：预览捕获运行时报错，提交报错信息生成修复版本
+- 安全预览：`srcdoc` + sandbox（无 `allow-same-origin`）+ CSP 禁止外部请求；`postMessage` 校验来源
+- 限流与用量：每访客每天 20 次模型调用、每 IP 40 次、全站 200 次，同一访客同时 1 个任务；`usage_log` 记录 token 和耗时
+
+## 实现思路
+
+```
+浏览器（工作台 + 沙箱 iframe，postMessage 通信）
+  → HTTPS / SSE
+  → Next.js Route Handlers（单进程）
+  → SQLite（node:sqlite）+ OpenAI 兼容模型接口
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+- **新项目**：需求 → 规划 3–5 条步骤 → 用户确认/编辑 → 生成完整 HTML → 校验 → 存版本
+- **修改/修复**：指令或报错 + 当前 HTML + 最近几条消息 → 完整 HTML → 校验 → 存版本
+- **停止**：每个任务注册 `AbortController`，`POST /api/runs/:id/cancel` 中断模型请求；停止或失败不产生新版本。进程重启时由 `instrumentation.ts` 把遗留的 `running` 任务标记为失败
+- **版本与回滚**：`versions` 表只增不改；`projects.current_version_id` 指向当前版本；回滚把旧版本 HTML 复制为新版本并更新指针
+- **数据桥接**：预览注入脚本把 `appStorage.get/set` 转成 `postMessage`；父页面校验 `event.source`，项目 ID 取自父页面状态，写入前校验键长度与单条数据大小（32KB，最多 100 项），通过 `PUT /api/projects/:id/data` 存入 `app_data`
+- **预置项目**：`seeds/*.html` 是可直接运行的示例应用；`POST /api/seeds/:slug` 为访客创建副本，`seed_copies` 保证同一访客重复打开复用同一份
+- **限流**：调用模型前先写 `usage_log` 占额度（重试也计），返回后补 token 和耗时；日界线按北京时间
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+主要目录：
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+- `app/page.tsx`、`components/Workspace.tsx`：单页工作台（当前项目 ID 记在地址栏 `#` 后）
+- `app/api/`：项目、运行（SSE）、取消、回滚、数据、预置项目接口
+- `lib/agent/`：`plan.ts`、`generate.ts`（生成/修改/修复共用校验与重试）
+- `lib/preview.ts`：预览注入（CSP、`appStorage` 桥接、错误捕获）；`lib/bridge.ts`：服务端数据读写
+- `lib/db.ts`、`projects.ts`、`runs.ts`、`llm.ts`、`limit.ts`、`seeds.ts`
+- `seeds/`：预置示例应用 HTML
 
-## Learn More
+## 关键取舍
 
-To learn more about Next.js, take a look at the following resources:
+- **为什么选 TypeScript**：前后端共用一种语言和一套类型（接口、事件、校验问题清单），与 Next.js App Router 原生契合，部署只需 Node 24 单进程，不需要 Python 后端、容器或额外运行时；对 2 核 2G 的演示服务器最省资源。
+- **SQLite（`node:sqlite`）**：Node 24 内置，无原生扩展依赖；单进程下同步写入天然串行，适合匿名演示和低并发。
+- **单文件 HTML + 注入运行时**：生成物零外部依赖，便于完整存入单个版本、校验（无外链/无浏览器存储）和隔离预览；应用数据通过 `appStorage` 桥接存在服务端，而不是 localStorage，因此换版本、回滚、换设备后数据都在。
+- **版本不可变 + 回滚复制**：历史版本只读，回滚副作用小、可再回滚；所有操作（生成/修改/修复/回滚）统一表现为“新版本”。
+- **SSE 而非 WebSocket**：单向流式输出足够，兼容反向代理，实现更简单；浏览器断开后服务端仍继续完成并保存。
+- **校验后重试 1 次**：控制成本和延迟；仍失败或用户停止时保留当前版本，不写坏版本。
+- **计划确认仅限新建**：首次明确步骤，后续修改/修复直接执行，避免每次被打断。
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## 本地运行
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+环境：Node 24、pnpm。
 
-## Deploy on Vercel
+```bash
+pnpm install --frozen-lockfile
+cp .env.example .env.local   # 填入模型接口配置
+pnpm dev                     # http://localhost:3000
+```
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+环境变量（见 `.env.example`）：
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- `LLM_BASE_URL`：OpenAI 兼容接口地址（如 `https://.../v1`）
+- `LLM_API_KEY`：接口密钥
+- `LLM_MODEL`：模型名
+- `DB_PATH`：SQLite 文件路径，默认 `data/dev.db`
+- `LLM_REASONING_EFFORT`：可选，默认对 DeepSeek 接口关闭思考（`none`）以加快生成
+
+生产构建：
+
+```bash
+pnpm run build
+pnpm start
+```
+
+## 验证情况
+
+本地已用模拟模型接口 + Playwright 真实浏览器端到端验证通过：
+
+1. 规划 → 编辑步骤 → 确认生成 → 预览
+2. 在预置/生成的应用里通过 `appStorage` 写入数据并持久化
+3. 对话修改生成新版本，数据保留
+4. 查看旧版本并回滚，数据保留
+5. 刷新后项目、版本、数据都在
+6. 慢速生成中途停止，不产生新版本
+7. 运行时报错被捕获，一键修复生成新版本
+8. 预置项目同一访客复用副本、不同访客互相隔离
+9. 越权访问其他访客的项目/版本/数据返回 404
+10. 伪造的 `running` 任务在进程重启后被标记为失败
+
+**待补充（需要服务器真实模型环境）**：
+
+- 5 条示例需求的真实模型成功率 / 耗时 / 花费
+
+| 示例需求 | 结果 | 耗时 | 花费 |
+|---|---|---|---|
+| 做一个记账应用，可以添加、删除支出并统计总额 | 待实测 | — | — |
+| 做一个番茄钟，带任务清单 | 待实测 | — | — |
+| 做一个习惯打卡工具，按天记录 | 待实测 | — | — |
+| 做一个待办清单，可以勾选完成和按状态筛选 | 待实测 | — | — |
+| 做一个体重记录工具，记录每天体重并显示变化 | 待实测 | — | — |
+
+- 线上部署验证与演示录屏
+
+## 扩展优先级
+
+1. 用真实模型跑 5 条示例，根据失败样例调整提示词、校验规则和重试策略
+2. 生成步骤更细的进度展示（按计划步骤推进）与失败后的单步重试
+3. 用量统计面板/预算告警，便于公开演示时控制成本
+4. 版本列表分页与 HTML 差异对比，减少多版本时的加载量
+5. 可选的数据导出/导入（保留项目数据迁移能力）
