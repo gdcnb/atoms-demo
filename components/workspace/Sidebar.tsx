@@ -1,20 +1,83 @@
 "use client";
 
 import { Conversations } from "@ant-design/x";
-import { Atom, MessageSquare, Plus, X } from "lucide-react";
+import { Atom, MessageSquare, PanelLeftClose, PanelLeftOpen, Plus, X } from "lucide-react";
 import type { Project } from "./types";
-import { formatRelative } from "./utils";
+import { cn, formatRelative } from "./utils";
 
 type Props = {
   projects: Project[];
   activeId: string | null;
   busy: boolean;
+  collapsed?: boolean;
+  onToggle?: () => void;
   onNew: () => void;
   onOpen: (id: string) => void;
   onClose?: () => void;
 };
 
-export default function Sidebar({ projects, activeId, busy, onNew, onOpen, onClose }: Props) {
+export default function Sidebar({
+  projects,
+  activeId,
+  busy,
+  collapsed = false,
+  onToggle,
+  onNew,
+  onOpen,
+  onClose,
+}: Props) {
+  if (collapsed && onToggle) {
+    return (
+      <div className="flex h-full min-h-0 flex-col items-center gap-2 bg-panel py-3">
+        <button
+          type="button"
+          aria-label="展开侧栏"
+          title="展开侧栏"
+          onClick={onToggle}
+          className="grid size-9 shrink-0 place-items-center rounded-xl text-muted transition hover:bg-subtle hover:text-ink"
+        >
+          <PanelLeftOpen size={17} aria-hidden="true" />
+        </button>
+        <div className="grid size-8 shrink-0 place-items-center rounded-xl bg-ink text-white" aria-hidden="true">
+          <Atom size={17} />
+        </div>
+        <button
+          type="button"
+          aria-label="新建应用"
+          title="新建应用"
+          disabled={busy}
+          onClick={onNew}
+          className="grid size-9 shrink-0 place-items-center rounded-xl border border-line bg-white text-ink shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition hover:bg-subtle disabled:opacity-40"
+        >
+          <Plus size={17} aria-hidden="true" />
+        </button>
+        {projects.length > 0 && (
+          <div className="scroll-thin flex min-h-0 flex-1 flex-col items-center gap-1.5 overflow-y-auto px-1 pt-1">
+            {projects.map((p) => {
+              const active = p.id === activeId;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  aria-label={`打开项目：${p.title}`}
+                  title={p.title}
+                  disabled={busy}
+                  onClick={() => onOpen(p.id)}
+                  className={cn(
+                    "grid size-9 shrink-0 place-items-center rounded-xl text-xs font-semibold transition disabled:opacity-40",
+                    active ? "bg-ink text-white" : "bg-subtle text-muted hover:bg-line hover:text-ink",
+                  )}
+                >
+                  {p.title.trim().slice(0, 1).toUpperCase() || <MessageSquare size={15} aria-hidden="true" />}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  }
+
   const items = projects.map((p) => ({
     key: p.id,
     label: (
@@ -38,6 +101,17 @@ export default function Sidebar({ projects, activeId, busy, onNew, onOpen, onClo
           <div className="truncate text-[15px] font-semibold tracking-tight">Atoms Demo</div>
           <div className="truncate text-[11px] text-faint">AI 应用工作台</div>
         </div>
+        {onToggle && (
+          <button
+            type="button"
+            aria-label="折叠侧栏"
+            title="折叠侧栏"
+            onClick={onToggle}
+            className="grid size-8 shrink-0 place-items-center rounded-lg text-muted transition hover:bg-subtle hover:text-ink"
+          >
+            <PanelLeftClose size={17} aria-hidden="true" />
+          </button>
+        )}
         {onClose && (
           <button
             type="button"

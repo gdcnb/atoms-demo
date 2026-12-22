@@ -104,6 +104,14 @@ with sync_playwright() as p:
     assert page.get_by_role("alert").filter(has_text="应用运行出错").count() == 0
     print("7. pomodoro and habit seeds smoke ok")
 
+    # 桌面端侧栏折叠/展开
+    page.get_by_role("button", name="折叠侧栏").click()
+    page.get_by_role("button", name="展开侧栏").wait_for(timeout=5000)
+    assert page.get_by_role("button", name="折叠侧栏").count() == 0
+    page.get_by_role("button", name="展开侧栏").click()
+    page.get_by_role("button", name="折叠侧栏").wait_for(timeout=5000)
+    print("8. desktop sidebar collapse/expand ok")
+
     # 移动端：三栏折叠为对话/预览切换
     mobile = browser.new_context(viewport={"width": 390, "height": 844})
     mp = mobile.new_page()
@@ -117,6 +125,6 @@ with sync_playwright() as p:
     tabs.get_by_role("tab", name="对话").click()
     mp.get_by_text("版本 1").first.wait_for(timeout=5000)
     mobile.close()
-    print("8. mobile chat/preview tabs work")
+    print("9. mobile chat/preview tabs work")
 
     browser.close()

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { CircleAlert, X } from "lucide-react";
 import { APP_KEY_MAX, APP_VALUE_MAX } from "@/lib/preview";
 import Composer from "./workspace/Composer";
@@ -13,6 +13,21 @@ import type { LiveRun, Project, ProjectDetail, Run, RunKind, Seed, Version } fro
 import { cn } from "./workspace/utils";
 
 type OnEvent = (event: string, data: Record<string, unknown>) => void;
+
+const SIDEBAR_KEY = "atoms:sidebar-collapsed";
+const sidebarListeners = new Set<() => void>();
+function subscribeSidebar(cb: () => void) {
+  sidebarListeners.add(cb);
+  return () => { sidebarListeners.delete(cb); };
+}
+function getSidebarSnapshot() {
+  try {
+    return localStorage.getItem(SIDEBAR_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+const getSidebarServerSnapshot = () => false;
 
 export default function Workspace() {
   const [projects, setProjects] = useState<Project[]>([]);
@@ -33,6 +48,7 @@ export default function Workspace() {
   const [rollbackTarget, setRollbackTarget] = useState<Version | null>(null);
   const [previewNonce, setPreviewNonce] = useState(0);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const sidebarCollapsed = useSyncExternalStore(subscribeSidebar, getSidebarSnapshot, getSidebarServerSnapshot);
   const [mobileTab, setMobileTab] = useState<"chat" | "preview">("chat");
 
   const iframeRef = useRef<HTMLIFrameElement>(null);
@@ -139,6 +155,11 @@ export default function Workspace() {
   useEffect(() => {
     fetch("/api/seeds").then((r) => (r.ok ? r.json() : null)).then((d) => { if (d?.seeds) setSeeds(d.seeds); }).catch(() => {});
   }, []);
+
+  function toggleSidebarCollapsed() {
+    try { localStorage.setItem(SIDEBAR_KEY, sidebarCollapsed ? "0" : "1"); } catch {}
+    sidebarListeners.forEach((cb) => cb());
+  }
 
   useEffect(() => {
     if (!rollbackTarget) return;
@@ -331,11 +352,18 @@ export default function Workspace() {
 
   return (
     <main className="flex h-dvh w-full overflow-hidden bg-canvas text-ink">
-      <aside className="hidden w-64 shrink-0 border-r border-line lg:block">
+      <aside
+        className={cn(
+          "hidden shrink-0 overflow-hidden border-r border-line transition-[width] duration-200 lg:block",
+          sidebarCollapsed ? "lg:w-14" : "lg:w-64",
+        )}
+      >
         <Sidebar
           projects={projects}
           activeId={detail?.project.id ?? null}
           busy={busy}
+          collapsed={sidebarCollapsed}
+          onToggle={toggleSidebarCollapsed}
           onNew={() => { open(""); setMobileTab("chat"); }}
           onOpen={(id) => { open(id); setMobileTab("chat"); }}
         />
@@ -408,7 +436,10 @@ export default function Workspace() {
         <div className="flex min-h-0 min-w-0 flex-1">
           <section
             className={cn(
-              "min-h-0 min-w-0 flex-col border-r border-line bg-panel lg:flex lg:w-[400px] lg:shrink-0 lg:flex-none xl:w-[460px]",
+              "min-h-0 min-w-0 flex-col border-r border-line bg-panel lg:flex lg:shrink-0 lg:flex-none",
+              sidebarCollapsed
+                ? "lg:w-[clamp(420px,38vw,560px)] xl:w-[clamp(480px,38vw,620px)]"
+                : "lg:w-[400px] xl:w-[460px]",
               mobileTab === "chat" ? "flex flex-1" : "hidden",
             )}
           >

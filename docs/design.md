@@ -18,7 +18,7 @@
 - `lib/preview.ts` 预览注入（CSP + `appStorage` postMessage 桥接脚本）；`lib/bridge.ts` 服务端项目数据读写
 - `lib/` db、auth、projects、llm、agent/（plan、generate、fix、prompts）、bridge、limit
 - `seeds/` 预置项目
-- 工作台采用三栏布局（项目导航 / 对话线程 / 预览画布），移动端「对话 / 预览」切换；执行步骤持久化到 `runs.steps`，`GET /api/projects/:id` 返回 runs 与版本元数据，刷新后可还原计划、执行过程、版本产物卡片
+- 工作台采用三栏布局（项目导航 / 对话线程 / 预览画布），左侧栏可折叠为图标栏（状态存 localStorage）并把空间让给对话与预览，移动端「对话 / 预览」切换；执行步骤持久化到 `runs.steps`，`GET /api/projects/:id` 返回 runs 与版本元数据，刷新后可还原计划、执行过程、版本产物卡片
 
 ## 数据模型
 表结构以 `lib/db.ts` 为准。
