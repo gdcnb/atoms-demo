@@ -78,6 +78,21 @@ pnpm run build
 pnpm start
 ```
 
+## 自动化测试（不需要模型密钥）
+
+仓库自带模拟模型和两套浏览器端到端测试，使用独立临时数据库且随机端口，不会影响本地开发数据：
+
+```bash
+# 依赖：Python 3 + Playwright（首次需要 python3 -m playwright install chromium）
+pnpm test:e2e          # 自动构建、启动模拟模型和应用、跑两套脚本并清理
+SKIP_BUILD=1 pnpm test:e2e   # 已构建过可跳过构建
+```
+
+- `scripts/mock-llm.mjs`：模拟 OpenAI 兼容流式接口（支持规划、生成、修改、修复、慢速停止）
+- `scripts/e2e/flows.py`：规划确认、生成、数据桥接、修改、版本查看、回滚、刷新、停止
+- `scripts/e2e/features.py`：预置项目副本与隔离、一键修复、其余预置应用冒烟
+- `scripts/e2e/run.mjs`：一键运行器，测试结束自动关闭子进程并删除临时数据库
+
 ## 验证情况
 
 本地已用模拟模型接口 + Playwright 真实浏览器端到端验证通过：
