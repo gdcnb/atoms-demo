@@ -13,7 +13,7 @@
 
 ## 目录
 - `app/page.tsx` + `components/Workspace.tsx` 单页工作台（当前项目 ID 记在地址栏 `#` 后）；`app/api/` 接口
-- `lib/preview.ts` 预览注入（`appStorage` 目前是内存版，第 5 步换成持久化桥接）
+- `lib/preview.ts` 预览注入（CSP + `appStorage` postMessage 桥接脚本）；`lib/bridge.ts` 服务端项目数据读写
 - `lib/` db、auth、projects、llm、agent/（plan、generate、fix、prompts）、bridge、limit
 - `seeds/` 预置项目
 
