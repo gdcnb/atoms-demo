@@ -12,8 +12,8 @@
 浏览器（工作台 + 沙箱 iframe，两者用 postMessage 通信）→ HTTPS/SSE → Caddy → Next.js（PM2 单进程）→ SQLite、OpenAI 兼容模型接口（国内模型）。
 
 ## 目录
-- `app/page.tsx` 首页；`app/p/[id]/` 工作台；`app/api/` 接口
-- `components/` Chat、Steps、Preview、Versions
+- `app/page.tsx` + `components/Workspace.tsx` 单页工作台（当前项目 ID 记在地址栏 `#` 后）；`app/api/` 接口
+- `lib/preview.ts` 预览注入（`appStorage` 目前是内存版，第 5 步换成持久化桥接）
 - `lib/` db、auth、projects、llm、agent/（plan、generate、fix、prompts）、bridge、limit
 - `seeds/` 预置项目
 
