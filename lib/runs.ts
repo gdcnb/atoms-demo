@@ -33,7 +33,7 @@ export function failRunningRuns() {
   getDb().prepare("UPDATE runs SET status = 'failed', error = '服务重启，任务已中断' WHERE status = 'running'").run();
 }
 
-export function startRun(ownerId: string, projectId: string, kind: RunKind = "generate") {
+export function startRun(ownerId: string, projectId: string, kind: RunKind = "generate", userMessage?: string) {
   const db = getDb();
   // 超过 10 分钟仍是 running 的视为进程中断遗留
   db.prepare("UPDATE runs SET status = 'failed' WHERE status = 'running' AND created_at < ?").run(Date.now() - 600_000);
@@ -42,9 +42,25 @@ export function startRun(ownerId: string, projectId: string, kind: RunKind = "ge
   ).get(ownerId);
   if (busy) return null;
   const id = crypto.randomUUID();
-  db.prepare("INSERT INTO runs (id, project_id, kind, status, created_at) VALUES (?, ?, ?, 'running', ?)")
-    .run(id, projectId, kind, Date.now());
+  const now = Date.now();
+  db.exec("BEGIN");
+  try {
+    db.prepare("INSERT INTO runs (id, project_id, kind, status, created_at) VALUES (?, ?, ?, 'running', ?)")
+      .run(id, projectId, kind, now);
+    if (userMessage) {
+      db.prepare("INSERT INTO messages (id, project_id, role, content, created_at) VALUES (?, ?, 'user', ?, ?)")
+        .run(crypto.randomUUID(), projectId, userMessage, now);
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
   return id;
+}
+
+export function updateRunSteps(runId: string, steps: string[]) {
+  getDb().prepare("UPDATE runs SET steps = ? WHERE id = ?").run(JSON.stringify(steps), runId);
 }
 
 export function addMessage(projectId: string, role: "user" | "assistant", content: string) {

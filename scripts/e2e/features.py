@@ -14,7 +14,7 @@ def mock_requests():
 
 with sync_playwright() as p:
     browser = p.chromium.launch()
-    ctx = browser.new_context()
+    ctx = browser.new_context(viewport={"width": 1440, "height": 900})
     page = ctx.new_page()
     page.on("console", lambda m: print("console:", m.type, m.text) if m.type == "error" else None)
     page.goto(BASE)
@@ -51,7 +51,7 @@ with sync_playwright() as p:
     print("3. same visitor reopens same copy with data")
 
     # 另一个访客是独立副本
-    ctx2 = browser.new_context()
+    ctx2 = browser.new_context(viewport={"width": 1440, "height": 900})
     page2 = ctx2.new_page()
     page2.goto(BASE)
     page2.locator("button", has_text="记录收支并统计总额").wait_for(timeout=5000)
@@ -68,7 +68,7 @@ with sync_playwright() as p:
     broken_id = page.evaluate("async () => (await (await fetch('/api/projects', {method:'POST', body: JSON.stringify({prompt:'做一个出错应用'})})).json()).id")
     page.goto("about:blank")
     page.goto(BASE + "/#" + broken_id)
-    page.get_by_role("button", name="开始生成").click()
+    page.get_by_role("button", name="直接生成").click()
     frame = page.frame_locator("iframe")
     frame.locator("h1").filter(has_text="broken").wait_for(timeout=10000)
     banner = page.get_by_role("alert").filter(has_text="应用运行出错")
@@ -101,7 +101,22 @@ with sync_playwright() as p:
     frame.get_by_role("button", name="添加").click()
     frame.get_by_role("button", name="打卡").click()
     frame.get_by_role("button", name="已打卡").wait_for(timeout=5000)
-    assert "应用运行出错" not in page.locator("aside").inner_text()
+    assert page.get_by_role("alert").filter(has_text="应用运行出错").count() == 0
     print("7. pomodoro and habit seeds smoke ok")
+
+    # 移动端：三栏折叠为对话/预览切换
+    mobile = browser.new_context(viewport={"width": 390, "height": 844})
+    mp = mobile.new_page()
+    mp.goto(BASE)
+    mp.get_by_role("button", name="打开项目列表").wait_for(timeout=5000)
+    mp.locator("button", has_text="记录收支并统计总额").click()
+    tabs = mp.get_by_role("tablist", name="工作区视图")
+    tabs.get_by_role("tab", name="对话").click()
+    tabs.get_by_role("tab", name="预览").click()
+    mp.frame_locator("iframe").locator("h1").filter(has_text="记账本").wait_for(timeout=10000)
+    tabs.get_by_role("tab", name="对话").click()
+    mp.get_by_text("版本 1").first.wait_for(timeout=5000)
+    mobile.close()
+    print("8. mobile chat/preview tabs work")
 
     browser.close()

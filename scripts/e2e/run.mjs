@@ -82,6 +82,7 @@ try {
   const env = { ...process.env, BASE_URL: baseUrl, MOCK_URL: mockUrl };
   runPython("scripts/e2e/flows.py", env);
   runPython("scripts/e2e/features.py", env);
+  runPython("scripts/e2e/a11y.py", env);
   console.log("\n全部 e2e 测试通过");
 } finally {
   cleanup();

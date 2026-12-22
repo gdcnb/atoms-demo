@@ -1,36 +1,40 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { APP_KEY_MAX, APP_VALUE_MAX, withRuntime } from "@/lib/preview";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CircleAlert, X } from "lucide-react";
+import { APP_KEY_MAX, APP_VALUE_MAX } from "@/lib/preview";
+import Composer from "./workspace/Composer";
+import HomeWelcome from "./workspace/HomeWelcome";
+import PreviewPane from "./workspace/PreviewPane";
+import Sidebar from "./workspace/Sidebar";
+import Thread from "./workspace/Thread";
+import { buildTurns } from "./workspace/turns";
+import type { LiveRun, Project, ProjectDetail, Run, RunKind, Seed, Version } from "./workspace/types";
+import { cn } from "./workspace/utils";
 
-type Project = { id: string; title: string };
-type Seed = { slug: string; title: string; description: string };
-type Version = { id: string; seq: number; summary: string; html: string };
-type Detail = {
-  project: Project & { current_version_id: string | null };
-  messages: { id: string; role: string; content: string }[];
-  versions: Version[];
-};
 type OnEvent = (event: string, data: Record<string, unknown>) => void;
-
-const EXAMPLES = ["做一个记账应用，可以添加、删除支出并统计总额", "做一个番茄钟，带任务清单", "做一个习惯打卡工具，按天记录"];
-const button = "rounded-md bg-teal-700 px-4 py-2 text-white disabled:opacity-40";
 
 export default function Workspace() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [seeds, setSeeds] = useState<Seed[]>([]);
-  const [detail, setDetail] = useState<Detail | null>(null);
-  const [prompt, setPrompt] = useState("");
-  const [modifyPrompt, setModifyPrompt] = useState("");
-  const [planDraft, setPlanDraft] = useState<string | null>(null);
+  const [detail, setDetail] = useState<ProjectDetail | null>(null);
+  const [composer, setComposer] = useState("");
+  const [planDraft, setPlanDraft] = useState<string[] | null>(null);
   const [viewVersionId, setViewVersionId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [runId, setRunId] = useState("");
+  const [activeKind, setActiveKind] = useState<RunKind | null>(null);
   const [steps, setSteps] = useState<string[]>([]);
   const [chars, setChars] = useState(0);
-  const [error, setError] = useState("");
+  const [liveUserText, setLiveUserText] = useState<string | null>(null);
+  const [notice, setNotice] = useState("");
   const [appError, setAppError] = useState("");
   const [showCode, setShowCode] = useState(false);
+  const [rollbackTarget, setRollbackTarget] = useState<Version | null>(null);
+  const [previewNonce, setPreviewNonce] = useState(0);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [mobileTab, setMobileTab] = useState<"chat" | "preview">("chat");
+
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const appData = useRef<Record<string, unknown>>({});
   const writes = useRef<Promise<void>>(Promise.resolve());
@@ -41,23 +45,37 @@ export default function Workspace() {
   }, []);
 
   const open = useCallback(async (id: string) => {
-    setError("");
+    setNotice("");
     setAppError("");
     setSteps([]);
-    setPlanDraft(null);
     setRunId("");
+    setActiveKind(null);
+    setLiveUserText(null);
+    setChars(0);
+    setPlanDraft(null);
     setViewVersionId(null);
+    setShowCode(false);
+    setRollbackTarget(null);
+    setComposer("");
     history.replaceState(null, "", id ? `#${id}` : location.pathname);
     if (!id) {
       appData.current = {};
-      return setDetail(null);
+      setDetail(null);
+      return;
     }
     const [res, dataRes] = await Promise.all([
       fetch(`/api/projects/${id}`),
       fetch(`/api/projects/${id}/data`),
     ]);
-    setDetail(res.ok ? await res.json() : null);
+    const data: ProjectDetail | null = res.ok ? await res.json() : null;
+    setDetail(data);
     appData.current = dataRes.ok ? ((await dataRes.json()).data ?? {}) : {};
+    if (data && data.versions.length === 0) {
+      const lastRun = data.runs.at(-1);
+      if (lastRun && lastRun.kind === "plan" && lastRun.status === "succeeded" && lastRun.steps.length >= 2) {
+        setPlanDraft(lastRun.steps);
+      }
+    }
   }, []);
 
   const projectId = detail?.project.id;
@@ -114,7 +132,6 @@ export default function Workspace() {
   }, [projectId]);
 
   useEffect(() => {
-    // 首次加载：列表 + 地址栏里记住的项目
     const timer = setTimeout(() => { refresh(); open(location.hash.slice(1)); }, 0);
     return () => clearTimeout(timer);
   }, [refresh, open]);
@@ -123,9 +140,27 @@ export default function Workspace() {
     fetch("/api/seeds").then((r) => (r.ok ? r.json() : null)).then((d) => { if (d?.seeds) setSeeds(d.seeds); }).catch(() => {});
   }, []);
 
-  async function run(id: string, body?: object, onEvent?: OnEvent) {
-    setBusy(true); setSteps([]); setChars(0); setError(""); setAppError(""); setRunId("");
+  useEffect(() => {
+    if (!rollbackTarget) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setRollbackTarget(null); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [rollbackTarget]);
+
+  async function run(id: string, body?: object, onEvent?: OnEvent, opts?: { userText?: string | null }) {
+    setBusy(true);
+    setSteps([]);
+    setChars(0);
+    setNotice("");
+    setAppError("");
+    setRunId("");
+    setLiveUserText(opts?.userText ?? null);
+    const kind: RunKind = body && typeof (body as { kind?: unknown }).kind === "string"
+      ? ((body as { kind: RunKind }).kind)
+      : "generate";
+    setActiveKind(kind);
     let failure = "";
+    let streamReported = false;
     try {
       const res = await fetch(`/api/projects/${id}/runs`, {
         method: "POST",
@@ -145,7 +180,7 @@ export default function Workspace() {
           if (event === "run") setRunId(data.id);
           if (event === "step") { setSteps((s) => [...s, data.text]); setChars(0); }
           if (event === "delta") setChars((n) => n + data.length);
-          if (event === "error") { failure = data.message; finished = true; }
+          if (event === "error") { failure = data.message; finished = true; streamReported = true; }
           if (event === "done") finished = true;
           onEvent?.(event, data);
         }
@@ -156,55 +191,67 @@ export default function Workspace() {
     }
     await open(id);
     if (failure === "已停止生成") failure = "已停止生成，当前版本保持不变";
-    setError(failure);
+    if (failure && !streamReported) setNotice(failure);
     setBusy(false);
     refresh();
     return failure;
   }
 
   async function planFor(id: string) {
-    let steps: string[] = [];
+    let stepsFromEvent: string[] = [];
     const failure = await run(id, { kind: "plan" }, (event, data) => {
-      if (event === "plan" && Array.isArray(data.steps)) steps = data.steps.map(String);
+      if (event === "plan" && Array.isArray(data.steps)) stepsFromEvent = data.steps.map(String);
     });
-    if (!failure && steps.length) setPlanDraft(steps.join("\n"));
+    if (!failure && stepsFromEvent.length) setPlanDraft(stepsFromEvent);
     return failure;
   }
 
-  async function create() {
-    setBusy(true); setError("");
-    const res = await fetch("/api/projects", { method: "POST", body: JSON.stringify({ prompt }) });
-    const data = await res.json().catch(() => null);
-    if (!res.ok) { setError(data?.error ?? "创建失败"); setBusy(false); return; }
-    setPrompt("");
-    await open(data.id);
-    await planFor(data.id);
+  async function submitComposer(raw: string) {
+    const text = raw.trim();
+    if (!text || busy) return;
+    if (!detail) {
+      setBusy(true);
+      setNotice("");
+      const res = await fetch("/api/projects", { method: "POST", body: JSON.stringify({ prompt: text }) });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setNotice(data?.error ?? "创建失败");
+        setBusy(false);
+        return;
+      }
+      setComposer("");
+      await open(data.id);
+      await planFor(data.id);
+      return;
+    }
+    if (detail.versions.length === 0) return;
+    setComposer("");
+    const failure = await run(detail.project.id, { kind: "modify", prompt: text }, undefined, { userText: text });
+    if (failure) setComposer(text);
   }
 
-  async function confirmPlan() {
-    if (!detail || planDraft === null) return;
-    const draft = planDraft;
-    const steps = draft.split(/\r?\n/).map((s) => s.trim()).filter(Boolean).slice(0, 8);
-    if (!steps.length) return setError("请至少保留一条步骤");
-    const failure = await run(detail.project.id, { kind: "generate", plan: steps });
+  async function confirmPlan(steps: string[]) {
+    if (!detail) return;
+    const clean = steps.map((s) => s.trim()).filter(Boolean).slice(0, 8);
+    if (!clean.length) return;
+    const draft = planDraft ?? clean;
+    const failure = await run(detail.project.id, { kind: "generate", plan: clean });
     if (failure) setPlanDraft(draft);
   }
 
-  async function modify() {
-    if (!detail) return;
-    const text = modifyPrompt.trim();
-    setModifyPrompt("");
-    const failure = await run(detail.project.id, { kind: "modify", prompt: text });
-    if (failure) setModifyPrompt(text);
-  }
-
   async function openSeed(slug: string) {
-    setBusy(true); setError("");
+    setBusy(true);
+    setNotice("");
     const res = await fetch(`/api/seeds/${slug}`, { method: "POST" });
     const data = await res.json().catch(() => null);
-    if (!res.ok) { setError(data?.error ?? "打开失败"); setBusy(false); return; }
+    if (!res.ok) {
+      setNotice(data?.error ?? "打开失败");
+      setBusy(false);
+      return;
+    }
     await open(data.id);
     setBusy(false);
+    setMobileTab("preview");
     refresh();
   }
 
@@ -212,7 +259,7 @@ export default function Workspace() {
     if (!detail || !appError) return;
     const error = appError;
     setAppError("");
-    const failure = await run(detail.project.id, { kind: "fix", error });
+    const failure = await run(detail.project.id, { kind: "fix", error }, undefined, { userText: `修复运行报错：${error}` });
     if (failure) setAppError(error);
   }
 
@@ -221,136 +268,302 @@ export default function Workspace() {
     await fetch(`/api/runs/${runId}/cancel`, { method: "POST" }).catch(() => {});
   }
 
-  async function rollback(versionId: string) {
-    if (!detail) return;
-    setBusy(true); setError(""); setSteps([]);
+  async function doRollback(version: Version) {
+    if (!detail || busy) return;
+    setRollbackTarget(null);
+    setBusy(true);
+    setNotice("");
+    setSteps([]);
+    setActiveKind(null);
+    setLiveUserText(null);
     let failure = "";
     const res = await fetch(`/api/projects/${detail.project.id}/rollback`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ versionId }),
+      body: JSON.stringify({ versionId: version.id }),
     });
     if (!res.ok) failure = (await res.json().catch(() => null))?.error ?? "回滚失败";
     await open(detail.project.id);
-    setError(failure);
+    if (failure) setNotice(failure);
     setBusy(false);
+    setMobileTab("preview");
     refresh();
+  }
+
+  async function retryRun(runToRetry: Run, userText?: string) {
+    if (!detail || busy) return;
+    if (runToRetry.kind === "plan") {
+      await planFor(detail.project.id);
+      return;
+    }
+    if (runToRetry.kind === "generate") {
+      const plans = detail.runs.filter((r) => r.kind === "plan" && r.status === "succeeded");
+      await run(detail.project.id, { kind: "generate", plan: plans.at(-1)?.steps });
+      return;
+    }
+    if (runToRetry.kind === "modify") {
+      const prompt = (userText ?? "").trim();
+      if (!prompt) return;
+      await run(detail.project.id, { kind: "modify", prompt }, undefined, { userText: prompt });
+      return;
+    }
+    if (runToRetry.kind === "fix") {
+      const error = (userText ?? "").replace(/^修复运行报错：/, "").trim();
+      if (!error) return;
+      await run(detail.project.id, { kind: "fix", error }, undefined, { userText });
+    }
   }
 
   const versions = detail?.versions ?? [];
   const current = versions.find((v) => v.id === detail?.project.current_version_id) ?? versions.at(-1);
   const shown = versions.find((v) => v.id === viewVersionId) ?? current;
+  const turns = useMemo(() => (detail ? buildTurns(detail) : []), [detail]);
+
+  const waitingForPlan = planDraft !== null;
+  const composerMode: "create" | "modify" | "waiting" = !detail
+    ? "create"
+    : versions.length > 0 && !waitingForPlan
+      ? "modify"
+      : "waiting";
+  const live: LiveRun | null = busy && activeKind
+    ? { kind: activeKind, steps, chars, userText: liveUserText }
+    : null;
 
   return (
-    <main className="flex min-h-screen flex-col md:h-screen md:flex-row">
-      <aside className="flex w-full flex-col gap-4 overflow-y-auto border-b border-slate-200 p-4 md:w-96 md:border-b-0 md:border-r">
-        <header className="flex items-center justify-between">
-          <h1 className="text-lg font-semibold">Atoms Demo</h1>
-          <button className="text-sm text-teal-700" disabled={busy} onClick={() => open("")}>新建应用</button>
-        </header>
-
-        {!detail && (
-          <>
-            <textarea className="h-28 rounded-md border border-slate-300 p-3" maxLength={2000} value={prompt}
-              onChange={(e) => setPrompt(e.target.value)} placeholder="描述你想做的应用" />
-            <button className={button} disabled={busy || !prompt.trim()} onClick={create}>生成应用</button>
-            {seeds.length > 0 && (
-              <>
-                <h2 className="mt-2 text-sm font-medium">预置项目</h2>
-                {seeds.map((s) => (
-                  <button key={s.slug} className="rounded-md border border-slate-200 p-2 text-left text-sm disabled:opacity-40"
-                    disabled={busy} onClick={() => openSeed(s.slug)}>
-                    <span className="font-medium">{s.title}</span>
-                    <span className="ml-2 text-slate-500">{s.description}</span>
-                  </button>
-                ))}
-              </>
-            )}
-            <h2 className="text-sm font-medium">示例需求</h2>
-            {EXAMPLES.map((text) => (
-              <button key={text} className="rounded-md border border-slate-200 p-2 text-left text-sm" onClick={() => setPrompt(text)}>{text}</button>
-            ))}
-            {projects.length > 0 && <h2 className="mt-2 text-sm font-medium">我的应用</h2>}
-            {projects.map((p) => (
-              <button key={p.id} className="truncate text-left text-sm hover:underline" onClick={() => open(p.id)}>{p.title}</button>
-            ))}
-          </>
-        )}
-
-        {detail?.messages.map((m) => (
-          <p key={m.id} className={`whitespace-pre-wrap rounded-md p-3 text-sm ${m.role === "user" ? "bg-slate-100" : "bg-teal-50"}`}>{m.content}</p>
-        ))}
-        {steps.length > 0 && (
-          <ol className="list-decimal pl-5 text-sm text-slate-600">
-            {steps.map((s, i) => <li key={i}>{s}{busy && i === steps.length - 1 && chars > 0 && `（已接收 ${chars} 字符）`}</li>)}
-          </ol>
-        )}
-        {busy && (
-          <button className="self-start text-sm text-red-700 disabled:opacity-40" disabled={!runId} onClick={stop}>停止生成</button>
-        )}
-        {error && <p role="alert" className={`text-sm ${error.startsWith("已停止") ? "text-amber-700" : "text-red-700"}`}>{error}</p>}
-
-        {detail && planDraft !== null && (
-          <div className="flex flex-col gap-2 rounded-md border border-teal-200 bg-teal-50/50 p-3">
-            <h2 className="text-sm font-medium">确认实现步骤（每行一步，可修改）</h2>
-            <textarea className="h-32 rounded-md border border-slate-300 bg-white p-2 text-sm" value={planDraft}
-              placeholder="每行一步" disabled={busy} onChange={(e) => setPlanDraft(e.target.value)} />
-            <div className="flex gap-2">
-              <button className={button} disabled={busy || !planDraft.trim()} onClick={confirmPlan}>确认并生成</button>
-              <button className="rounded-md border border-slate-300 px-3 py-2 text-sm disabled:opacity-40" disabled={busy}
-                onClick={() => planFor(detail.project.id)}>重新规划</button>
-            </div>
-          </div>
-        )}
-
-        {detail && versions.length > 0 && (
-          <div className="flex flex-col gap-2">
-            <textarea className="h-20 rounded-md border border-slate-300 p-2 text-sm" maxLength={2000} value={modifyPrompt}
-              disabled={busy} onChange={(e) => setModifyPrompt(e.target.value)} placeholder="描述要修改的地方，如：增加按月份筛选" />
-            <button className={button} disabled={busy || !modifyPrompt.trim()} onClick={modify}>
-              {busy ? "处理中…" : "发送修改"}
-            </button>
-          </div>
-        )}
-        {detail && planDraft === null && (
-          <button className="text-sm text-teal-700 disabled:opacity-40" disabled={busy} onClick={() => run(detail.project.id)}>
-            {current ? "从头重新生成" : "开始生成"}
-          </button>
-        )}
+    <main className="flex h-dvh w-full overflow-hidden bg-canvas text-ink">
+      <aside className="hidden w-64 shrink-0 border-r border-line lg:block">
+        <Sidebar
+          projects={projects}
+          activeId={detail?.project.id ?? null}
+          busy={busy}
+          onNew={() => { open(""); setMobileTab("chat"); }}
+          onOpen={(id) => { open(id); setMobileTab("chat"); }}
+        />
       </aside>
 
-      <section className="flex min-h-[70vh] flex-1 flex-col">
-        {shown ? (
-          <>
-            <div className="flex flex-wrap items-center gap-3 border-b border-slate-200 px-4 py-2 text-sm">
-              <select className="rounded border border-slate-300 bg-white px-2 py-1" aria-label="选择版本"
-                disabled={busy} value={shown.id} onChange={(e) => setViewVersionId(e.target.value)}>
-                {versions.map((v) => (
-                  <option key={v.id} value={v.id}>版本 {v.seq}{v.id === current?.id ? "（当前）" : ""}</option>
-                ))}
-              </select>
-              <span className="min-w-0 flex-1 truncate text-slate-500" title={shown.summary}>{shown.summary}</span>
-              {shown.id !== current?.id && (
-                <button className="rounded-md bg-amber-600 px-3 py-1 text-white disabled:opacity-40" disabled={busy}
-                  onClick={() => rollback(shown.id)}>回滚到此版本</button>
+      {sidebarOpen && (
+        <div className="fixed inset-0 z-40 lg:hidden">
+          <button
+            type="button"
+            aria-label="关闭侧栏遮罩"
+            className="absolute inset-0 bg-slate-900/30"
+            onClick={() => setSidebarOpen(false)}
+          />
+          <div className="absolute inset-y-0 left-0 w-72 max-w-[85vw] shadow-2xl">
+            <Sidebar
+              projects={projects}
+              activeId={detail?.project.id ?? null}
+              busy={busy}
+              onNew={() => { setSidebarOpen(false); open(""); setMobileTab("chat"); }}
+              onOpen={(id) => { setSidebarOpen(false); open(id); setMobileTab("chat"); }}
+              onClose={() => setSidebarOpen(false)}
+            />
+          </div>
+        </div>
+      )}
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="flex h-12 shrink-0 items-center gap-2 border-b border-line bg-panel px-3 lg:hidden">
+          <button
+            type="button"
+            aria-label="打开项目列表"
+            onClick={() => setSidebarOpen(true)}
+            className="grid size-8 place-items-center rounded-lg text-muted transition hover:bg-subtle"
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+              <path d="M3 6h18M3 12h18M3 18h18" />
+            </svg>
+          </button>
+          <div className="min-w-0 flex-1 truncate text-sm font-semibold">
+            {detail?.project.title ?? "Atoms Demo"}
+          </div>
+          <div role="tablist" aria-label="工作区视图" className="flex rounded-lg bg-subtle p-0.5">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mobileTab === "chat"}
+              onClick={() => setMobileTab("chat")}
+              className={cn(
+                "rounded-md px-2.5 py-1 text-xs font-medium transition",
+                mobileTab === "chat" ? "bg-white text-ink shadow-[0_1px_2px_rgba(15,23,42,0.08)]" : "text-muted",
               )}
-              <button className="text-teal-700" onClick={() => setShowCode(!showCode)}>{showCode ? "看预览" : "看代码"}</button>
-            </div>
-            {appError && (
-              <div role="alert" className="flex flex-wrap items-center gap-3 border-b border-red-200 bg-red-50 px-4 py-2 text-sm text-red-800">
-                <span className="min-w-0 flex-1 truncate" title={appError}>应用运行出错：{appError}</span>
-                <button className="rounded-md bg-red-700 px-3 py-1 text-white disabled:opacity-40" disabled={busy}
-                  onClick={fixError}>一键修复</button>
-              </div>
+            >
+              对话
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mobileTab === "preview"}
+              onClick={() => setMobileTab("preview")}
+              className={cn(
+                "rounded-md px-2.5 py-1 text-xs font-medium transition",
+                mobileTab === "preview" ? "bg-white text-ink shadow-[0_1px_2px_rgba(15,23,42,0.08)]" : "text-muted",
+              )}
+            >
+              预览
+            </button>
+          </div>
+        </header>
+
+        <div className="flex min-h-0 min-w-0 flex-1">
+          <section
+            className={cn(
+              "min-h-0 min-w-0 flex-col border-r border-line bg-panel lg:flex lg:w-[400px] lg:shrink-0 lg:flex-none xl:w-[460px]",
+              mobileTab === "chat" ? "flex flex-1" : "hidden",
             )}
-            {showCode
-              ? <pre className="flex-1 overflow-auto p-4 text-xs">{shown.html}</pre>
-              : <iframe ref={iframeRef} key={shown.id} title="应用预览" className="w-full flex-1 bg-white text-black" sandbox="allow-scripts allow-forms allow-modals" srcDoc={withRuntime(shown.html)} />}
-          </>
-        ) : (
-          <p className="m-auto p-8 text-slate-500">{busy ? "正在生成，通常需要一到两分钟" : "生成的应用会显示在这里"}</p>
-        )}
-      </section>
+          >
+            <div className="hidden h-12 shrink-0 items-center gap-2 border-b border-line px-4 lg:flex">
+              {detail ? (
+                <>
+                  <h1 className="min-w-0 flex-1 truncate text-sm font-semibold">{detail.project.title}</h1>
+                  <span className="shrink-0 text-[11px] text-faint">{versions.length} 个版本</span>
+                </>
+              ) : (
+                <h1 className="text-sm font-semibold">新建应用</h1>
+              )}
+            </div>
+
+            <div className="flex min-h-0 flex-1 flex-col">
+              {detail ? (
+                <Thread
+                  turns={turns}
+                  detail={detail}
+                  planDraft={planDraft}
+                  busy={busy}
+                  activeKind={activeKind}
+                  live={live}
+                  currentVersionId={current?.id}
+                  onPlanChange={setPlanDraft}
+                  onConfirmPlan={confirmPlan}
+                  onReplan={() => planFor(detail.project.id)}
+                  onViewVersion={(id) => { setViewVersionId(id); setShowCode(false); setMobileTab("preview"); }}
+                  onRequestRollback={setRollbackTarget}
+                  onRetryRun={retryRun}
+                  onGenerateDirect={() => run(detail.project.id)}
+                />
+              ) : (
+                <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
+                  <HomeWelcome
+                    seeds={seeds}
+                    busy={busy}
+                    onOpenSeed={openSeed}
+                    onPickExample={(text) => setComposer(text)}
+                  />
+                </div>
+              )}
+
+              {notice && (
+                <div
+                  role="alert"
+                  className="mx-3 mb-2 flex items-start gap-2 rounded-xl border border-danger/15 bg-danger-soft px-3 py-2 text-xs text-danger sm:mx-4"
+                >
+                  <CircleAlert size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
+                  <span className="flex-1 leading-relaxed">{notice}</span>
+                  <button type="button" aria-label="关闭提示" onClick={() => setNotice("")} className="rounded p-0.5 hover:bg-danger/10">
+                    <X size={13} aria-hidden="true" />
+                  </button>
+                </div>
+              )}
+
+              <Composer
+                value={composer}
+                onChange={setComposer}
+                onSubmit={submitComposer}
+                busy={busy}
+                onStop={stop}
+                mode={composerMode}
+                placeholder={
+                  busy
+                    ? composerMode === "modify"
+                      ? "正在修改应用…"
+                      : "正在生成应用…"
+                    : composerMode === "create"
+                      ? "描述你想做的应用，例如：一个记账本…"
+                      : composerMode === "modify"
+                        ? "描述要修改的地方，例如：把按钮改成「记一笔」…"
+                        : waitingForPlan
+                          ? "请先确认上方实现计划"
+                          : "当前项目还没有生成应用"
+                }
+                hint={
+                  busy
+                    ? "正在处理中，可随时停止"
+                    : composerMode === "create"
+                      ? "Enter 发送 · Shift+Enter 换行"
+                      : composerMode === "modify"
+                        ? "会基于当前版本生成新版本，应用数据保留"
+                        : waitingForPlan
+                          ? "确认计划后会开始生成"
+                          : "可以在对话中重试或重新规划"
+                }
+                suggestions={composerMode === "modify" ? ["优化手机端样式", "增加筛选功能", "改进空状态提示"] : []}
+                activeVersionSeq={composerMode === "modify" ? current?.seq ?? null : null}
+              />
+            </div>
+          </section>
+
+          <section
+            className={cn(
+              "min-h-0 min-w-0 flex-1 flex-col bg-canvas lg:flex",
+              mobileTab === "preview" ? "flex" : "hidden",
+            )}
+          >
+            <PreviewPane
+              detail={detail}
+              busy={busy}
+              activeKind={activeKind}
+              shown={shown}
+              current={current}
+              versions={versions}
+              showCode={showCode}
+              onToggleCode={() => setShowCode((v) => !v)}
+              onSelectVersion={(id) => setViewVersionId(id)}
+              onShowCurrent={() => setViewVersionId(null)}
+              onRequestRollback={setRollbackTarget}
+              appError={appError}
+              onFixError={fixError}
+              onRefreshPreview={() => setPreviewNonce((n) => n + 1)}
+              previewKey={shown ? `${shown.id}-${previewNonce}` : "empty"}
+              iframeRef={iframeRef}
+            />
+          </section>
+        </div>
+      </div>
+
+      {rollbackTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4" onMouseDown={(e) => { if (e.target === e.currentTarget) setRollbackTarget(null); }}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="rollback-title"
+            className="w-full max-w-sm rounded-2xl border border-line bg-panel p-5 shadow-2xl"
+          >
+            <h2 id="rollback-title" className="text-base font-semibold text-ink">回滚到版本 {rollbackTarget.seq}？</h2>
+            <p className="mt-2 text-sm leading-relaxed text-muted">
+              会把版本 {rollbackTarget.seq} 的内容复制成一个新版本并设为当前版本。旧版本都会保留，已保存的应用数据不会丢失。
+            </p>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                autoFocus
+                disabled={busy}
+                onClick={() => setRollbackTarget(null)}
+                className="rounded-lg border border-line bg-white px-3.5 py-2 text-sm text-ink transition hover:bg-subtle disabled:opacity-40"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => doRollback(rollbackTarget)}
+                className="rounded-lg bg-brand px-3.5 py-2 text-sm font-medium text-white transition hover:bg-brand-strong disabled:opacity-40"
+              >
+                {busy ? "回滚中…" : "确认回滚"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   );
 }

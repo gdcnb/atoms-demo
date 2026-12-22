@@ -1,6 +1,134 @@
 @import "tailwindcss";
 
+@theme {
+  --color-canvas: #f4f6f8;
+  --color-panel: #ffffff;
+  --color-subtle: #f8fafc;
+  --color-line: #e5e9ef;
+  --color-line-strong: #d3dae4;
+  --color-ink: #17212b;
+  --color-muted: #475569;
+  --color-faint: #556377;
+  --color-brand: #0f766e;
+  --color-brand-strong: #115e59;
+  --color-brand-soft: #ecfdf8;
+  --color-warn: #b45309;
+  --color-warn-soft: #fffbeb;
+  --color-danger: #b91c1c;
+  --color-danger-soft: #fef2f2;
+  --color-info: #1d4ed8;
+  --color-info-soft: #eff6ff;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+}
+
+html,
 body {
-  background: #fff;
-  color: #0f172a;
+  height: 100%;
+}
+
+body {
+  background: var(--color-canvas);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: #ccfbf1;
+  color: #134e4a;
+}
+
+/* 细滚动条，贴近主流工作台 */
+.scroll-thin {
+  scrollbar-width: thin;
+  scrollbar-color: #cfd7e3 transparent;
+}
+.scroll-thin::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.scroll-thin::-webkit-scrollbar-thumb {
+  background: #cfd7e3;
+  border-radius: 999px;
+}
+.scroll-thin::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Ant Design X Sender 融入自建输入卡片 */
+.composer-sender.ant-sender {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+}
+.composer-sender .ant-sender-content {
+  padding: 0 !important;
+  align-items: flex-end !important;
+}
+.composer-sender .ant-sender-input {
+  font-size: 14px !important;
+  line-height: 1.6 !important;
+  padding: 10px 12px !important;
+  min-height: 44px;
+}
+.composer-sender .ant-sender-footer {
+  padding: 0 !important;
+  margin-top: 6px !important;
+  min-height: 0 !important;
+}
+
+/* Bubble 去气泡背景，让内容卡片成为视觉主体 */
+.ai-bubble.ant-bubble .ant-bubble-content {
+  padding: 0 !important;
+  background: transparent !important;
+  max-width: 100% !important;
+  min-width: 0;
+  width: 100%;
+}
+.ai-bubble.ant-bubble .ant-bubble-body {
+  overflow: visible !important;
+}
+.user-bubble.ant-bubble .ant-bubble-content {
+  padding: 10px 14px !important;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  border-radius: 16px 16px 4px 16px !important;
+}
+.thread-bubble.ant-bubble {
+  max-width: 100%;
+}
+.thread-bubble.ant-bubble .ant-bubble-content {
+  max-width: 100%;
+  min-width: 0;
+}
+
+/* 思考链节点更紧凑 */
+.thought-chain.ant-thought-chain .ant-thought-chain-item-header {
+  font-size: 13px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@keyframes pulse-soft {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+.animate-pulse-soft {
+  animation: pulse-soft 1.6s ease-in-out infinite;
 }

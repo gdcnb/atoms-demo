@@ -12,10 +12,13 @@
 浏览器（工作台 + 沙箱 iframe，两者用 postMessage 通信）→ HTTPS/SSE → Caddy → Next.js（PM2 单进程）→ SQLite、OpenAI 兼容模型接口（国内模型）。
 
 ## 目录
-- `app/page.tsx` + `components/Workspace.tsx` 单页工作台（当前项目 ID 记在地址栏 `#` 后）；`app/api/` 接口
+- `app/page.tsx` + `components/Workspace.tsx` 工作台外壳与状态（当前项目 ID 记在地址栏 `#` 后）；`app/api/` 接口
+- `components/workspace/` 工作台组件：Sidebar、HomeWelcome、Thread、PlanCard、RunBlock、Composer、PreviewPane、turns.ts（从 messages/runs/versions 还原对话轮次）
+- UI 使用 Ant Design X（Bubble、ThoughtChain、Conversations、Sender、Welcome、Prompts）+ antd + lucide-react，布局和预览画布用 Tailwind 4
 - `lib/preview.ts` 预览注入（CSP + `appStorage` postMessage 桥接脚本）；`lib/bridge.ts` 服务端项目数据读写
 - `lib/` db、auth、projects、llm、agent/（plan、generate、fix、prompts）、bridge、limit
 - `seeds/` 预置项目
+- 工作台采用三栏布局（项目导航 / 对话线程 / 预览画布），移动端「对话 / 预览」切换；执行步骤持久化到 `runs.steps`，`GET /api/projects/:id` 返回 runs 与版本元数据，刷新后可还原计划、执行过程、版本产物卡片
 
 ## 数据模型
 表结构以 `lib/db.ts` 为准。

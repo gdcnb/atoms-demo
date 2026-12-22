@@ -1,0 +1,199 @@
+"use client";
+
+import { useState } from "react";
+import { ThoughtChain, type ThoughtChainItemType } from "@ant-design/x";
+import {
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  CircleAlert,
+  Eye,
+  History,
+  Loader2,
+  PackageOpen,
+  RotateCcw,
+} from "lucide-react";
+import type { Run, Version } from "./types";
+import { cn, formatTime, RUNNING_LABEL } from "./utils";
+
+export function VersionCard({
+  version,
+  currentVersionId,
+  onView,
+  onRequestRollback,
+}: {
+  version: Version;
+  currentVersionId?: string | null;
+  onView: (id: string) => void;
+  onRequestRollback: (version: Version) => void;
+}) {
+  const isCurrent = version.id === currentVersionId;
+  const isRollback = version.summary.startsWith("回滚自版本");
+  return (
+    <div className="mt-3 rounded-xl border border-brand/20 bg-brand-soft/60 p-3.5">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="inline-flex items-center gap-1.5 rounded-lg bg-white px-2 py-1 text-xs font-semibold text-brand shadow-[0_1px_2px_rgba(15,23,42,0.05)]">
+          {isRollback ? <History size={13} aria-hidden="true" /> : <PackageOpen size={13} aria-hidden="true" />}
+          版本 {version.seq}
+        </span>
+        {isCurrent ? (
+          <span className="rounded-full bg-brand px-2 py-0.5 text-[11px] font-medium text-white">当前</span>
+        ) : (
+          <span className="rounded-full border border-line bg-white px-2 py-0.5 text-[11px] text-muted">历史</span>
+        )}
+        <span className="text-[11px] text-faint">{formatTime(version.created_at)}</span>
+      </div>
+      <p className="mt-2 text-sm font-medium leading-snug text-ink">{version.summary}</p>
+      <p className="mt-1 text-xs leading-relaxed text-muted">应用数据保留，查看或回滚版本不会丢失已保存的数据。</p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button
+          type="button"
+          onClick={() => onView(version.id)}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-white px-2.5 py-1.5 text-xs font-medium text-ink transition hover:bg-subtle"
+        >
+          <Eye size={13} aria-hidden="true" />
+          查看此版本
+        </button>
+        {!isCurrent && (
+          <button
+            type="button"
+            onClick={() => onRequestRollback(version)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-white px-2.5 py-1.5 text-xs font-medium text-ink transition hover:bg-subtle"
+          >
+            <RotateCcw size={13} aria-hidden="true" />
+            回滚到此版本
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+type RunBlockProps = {
+  run: Run;
+  version?: Version;
+  live?: { chars: number };
+  currentVersionId?: string | null;
+  onViewVersion: (id: string) => void;
+  onRequestRollback: (version: Version) => void;
+  onRetry?: () => void;
+  retrying?: boolean;
+};
+
+export default function RunBlock({
+  run,
+  version,
+  live,
+  currentVersionId,
+  onViewVersion,
+  onRequestRollback,
+  onRetry,
+  retrying = false,
+}: RunBlockProps) {
+  const [open, setOpen] = useState(true);
+  const running = run.status === "running";
+  const failed = run.status === "failed";
+  const canceled = failed && run.error === "已停止生成";
+  const steps = run.steps ?? [];
+
+  const chainItems: ThoughtChainItemType[] = steps.map((step, i) => {
+    const isLast = i === steps.length - 1;
+    const status: ThoughtChainItemType["status"] = running
+      ? isLast ? "loading" : "success"
+      : failed
+        ? isLast ? (canceled ? "abort" : "error") : "success"
+        : "success";
+    return {
+      key: `${run.id}-${i}`,
+      title: step,
+      status,
+      blink: running && isLast,
+      description: running && isLast && live && live.chars > 0 ? `已接收 ${live.chars} 字符` : undefined,
+    };
+  });
+
+  return (
+    <div
+      className={cn(
+        "rounded-2xl border bg-panel p-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.04)]",
+        running ? "border-brand/30" : failed ? "border-danger/20" : "border-line",
+      )}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          aria-expanded={open}
+          className="flex min-w-0 flex-1 items-center gap-2 rounded-lg text-left text-sm font-medium text-ink"
+        >
+          {running ? (
+            <Loader2 size={15} className="shrink-0 animate-spin text-brand" aria-hidden="true" />
+          ) : failed ? (
+            <CircleAlert size={15} className="shrink-0 text-danger" aria-hidden="true" />
+          ) : (
+            <CheckCircle2 size={15} className="shrink-0 text-brand" aria-hidden="true" />
+          )}
+          <span className="truncate">
+            {running ? RUNNING_LABEL[run.kind] : failed ? (canceled ? "已停止生成" : "生成失败") : "执行过程"}
+          </span>
+          {steps.length > 0 && <span className="shrink-0 text-xs font-normal text-faint">{steps.length} 步</span>}
+        </button>
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          aria-label={open ? "收起执行过程" : "展开执行过程"}
+          className="inline-flex shrink-0 items-center gap-0.5 rounded-lg px-1.5 py-1 text-xs text-faint transition hover:bg-subtle hover:text-ink"
+        >
+          {open ? "收起" : "展开"}
+          {open ? <ChevronUp size={13} aria-hidden="true" /> : <ChevronDown size={13} aria-hidden="true" />}
+        </button>
+      </div>
+
+      {open && (
+        <div className="mt-2 min-w-0" aria-live={running ? "polite" : undefined}>
+          {chainItems.length > 0 ? (
+            <ThoughtChain items={chainItems} line="solid" className="thought-chain" styles={{ root: { padding: 0 } }} />
+          ) : (
+            <p className="px-1 py-2 text-xs text-muted">正在准备…</p>
+          )}
+        </div>
+      )}
+
+      {failed && (
+        <div
+          role="alert"
+          className="mt-3 flex flex-wrap items-start justify-between gap-3 rounded-xl border border-danger/15 bg-danger-soft px-3 py-2.5 text-sm text-danger"
+        >
+          <div className="min-w-0 flex-1">
+            <div className="font-medium">
+              {canceled ? "已停止生成，当前版本保持不变" : run.error || "生成失败"}
+            </div>
+            <div className="mt-0.5 text-xs text-danger/80">
+              {canceled ? "已完成的步骤已保留，可以再次发送需求。" : "本次未生成新版本，当前版本不受影响。"}
+            </div>
+          </div>
+          {onRetry && !canceled && (
+            <button
+              type="button"
+              onClick={onRetry}
+              disabled={retrying}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-danger/20 bg-white px-2.5 py-1.5 text-xs font-medium text-danger transition hover:bg-danger-soft disabled:opacity-40"
+            >
+              <RotateCcw size={12} aria-hidden="true" />
+              {retrying ? "重试中…" : "重试"}
+            </button>
+          )}
+        </div>
+      )}
+
+      {version && run.status === "succeeded" && (
+        <VersionCard
+          version={version}
+          currentVersionId={currentVersionId}
+          onView={onViewVersion}
+          onRequestRollback={onRequestRollback}
+        />
+      )}
+    </div>
+  );
+}

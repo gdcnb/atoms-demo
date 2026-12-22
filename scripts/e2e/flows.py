@@ -5,19 +5,23 @@ BASE = os.environ.get("BASE_URL", "http://127.0.0.1:3100")
 
 with sync_playwright() as p:
     browser = p.chromium.launch()
-    page = browser.new_page()
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
     page.on("console", lambda m: print("console:", m.type, m.text) if m.type == "error" else None)
     page.goto(BASE)
 
-    page.get_by_placeholder("描述你想做的应用").fill("做一个记事本")
-    page.get_by_role("button", name="生成应用").click()
+    # 新建：Enter 发送 → 计划确认卡片
+    composer = page.get_by_placeholder("描述你想做的应用")
+    composer.fill("做一个记事本")
+    composer.press("Enter")
 
-    # 计划确认
-    plan_box = page.get_by_placeholder("每行一步")
-    plan_box.wait_for(timeout=10000)
-    assert plan_box.input_value() == "添加记录\n展示统计\n删除记录", plan_box.input_value()
-    print("0. plan generated and shown for confirmation")
-    plan_box.fill("添加记录\n展示统计\n删除记录\n按日期筛选")
+    step1 = page.get_by_role("textbox", name="步骤 1", exact=True)
+    step1.wait_for(timeout=10000)
+    assert step1.input_value() == "添加记录", step1.input_value()
+    assert page.get_by_role("textbox", name="步骤 2", exact=True).input_value() == "展示统计"
+    assert page.get_by_role("textbox", name="步骤 3", exact=True).input_value() == "删除记录"
+    print("0. plan generated and shown as editable checklist")
+    page.get_by_role("button", name="添加步骤").click()
+    page.get_by_role("textbox", name="步骤 4", exact=True).fill("按日期筛选")
     page.get_by_role("button", name="确认并生成").click()
 
     frame = page.frame_locator("iframe")
@@ -26,6 +30,7 @@ with sync_playwright() as p:
     frame.locator("#out").filter(has_text="loaded:null").wait_for(timeout=5000)
     print("1. generate ok after plan confirm, initial appStorage.get = null")
 
+    # 数据桥接
     frame.locator("#save").click()
     frame.locator("#out").filter(has_text="saved").wait_for(timeout=5000)
     pid = page.evaluate("location.hash.slice(1)")
@@ -33,37 +38,52 @@ with sync_playwright() as p:
     assert data == {"notes": {"text": "hello", "count": 1}}, data
     print("2. appStorage.set persisted via bridge:", data)
 
-    page.get_by_placeholder("描述要修改的地方，如：增加按月份筛选").fill("改一下标题")
-    page.get_by_role("button", name="发送修改").click()
+    # 统一 Composer 对话修改
+    modify = page.get_by_placeholder("描述要修改的地方")
+    modify.fill("改一下标题")
+    page.get_by_role("button", name="发送").click()
     frame.locator("h1").filter(has_text="modified").wait_for(timeout=15000)
     assert frame.locator("#out").inner_text() == 'loaded:{"text":"hello","count":1}', frame.locator("#out").inner_text()
     print("3. modify ok, data kept across version")
 
-    page.get_by_label("选择版本").select_option(label="版本 1")
+    # 版本时间线切换历史版本
+    page.get_by_role("button", name="查看版本 1").click()
     frame.locator("h1").filter(has_text="v1").wait_for(timeout=5000)
+    page.get_by_text("正在查看历史版本 v1（只读）").wait_for(timeout=5000)
     assert frame.locator("#out").inner_text() == 'loaded:{"text":"hello","count":1}'
     print("4. old version preview works, data shared across versions")
 
-    page.get_by_role("button", name="回滚到此版本").click()
+    # 回滚确认对话框
+    page.get_by_role("button", name="回滚到此版本").first.click()
+    dialog = page.get_by_role("dialog")
+    dialog.wait_for(timeout=5000)
+    assert "应用数据不会丢失" in dialog.inner_text()
+    dialog.get_by_role("button", name="确认回滚").click()
     frame.locator("h1").filter(has_text="v1").wait_for(timeout=5000)
-    page.get_by_label("选择版本").locator("option:checked").filter(has_text="版本 3（当前）").wait_for(state="attached", timeout=5000)
+    page.get_by_role("button", name="查看版本 3").wait_for(timeout=5000)
+    assert page.get_by_role("button", name="查看版本 3").get_attribute("aria-pressed") == "true"
     assert frame.locator("#out").inner_text() == 'loaded:{"text":"hello","count":1}'
-    print("5. rollback -> version 3 current, html from v1, data still there")
+    print("5. rollback dialog -> version 3 current, html from v1, data still there")
 
+    # 刷新后：数据、版本、计划、执行步骤都可还原
     page.reload()
     frame = page.frame_locator("iframe")
     frame.locator("h1").filter(has_text="v1").wait_for(timeout=10000)
     assert frame.locator("#out").inner_text() == 'loaded:{"text":"hello","count":1}'
+    page.get_by_text("按日期筛选").wait_for(timeout=5000)
+    page.get_by_text("正在按计划生成代码").first.wait_for(timeout=5000)
     detail = page.evaluate("async (id) => (await (await fetch(`/api/projects/${id}`)).json())", pid)
     assert [v["seq"] for v in detail["versions"]] == [1, 2, 3], detail["versions"]
+    assert any(r["kind"] == "plan" and r["steps"] == ["添加记录", "展示统计", "删除记录", "按日期筛选"] for r in detail["runs"]), detail["runs"]
+    assert any(r["kind"] == "generate" and r["steps"] for r in detail["runs"]), detail["runs"]
     assert any("已回滚到版本 1" in m["content"] for m in detail["messages"])
-    print("6. reload keeps data and version history:", [v["summary"] for v in detail["versions"]])
+    print("6. reload restores plan, run steps, version history and data")
 
     # 停止：慢速应用
     slow_id = page.evaluate("async () => (await (await fetch('/api/projects', {method:'POST', body: JSON.stringify({prompt:'慢速应用'})})).json()).id")
     page.goto("about:blank")
     page.goto(BASE + "/#" + slow_id)
-    page.get_by_role("button", name="开始生成").click()
+    page.get_by_role("button", name="直接生成").click()
     page.get_by_role("button", name="停止生成").wait_for(state="visible", timeout=5000)
     page.wait_for_function("document.body.innerText.includes('已接收')", timeout=5000)
     page.get_by_role("button", name="停止生成").click()

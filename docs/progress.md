@@ -15,6 +15,13 @@
 
 落后时依次砍：录屏、一键修复、计划确认。限流和数据桥接不能砍。
 
+## 工作台交互深化（2026-12-22）
+- 已完成：三栏布局（项目导航 / 对话线程 / 预览画布）+ 移动端对话/预览切换；引入 Ant Design X + antd + lucide-react
+- 对话线程：从 messages/runs/versions 还原轮次；计划检查清单可编辑/增删/重新规划；ThoughtChain 执行过程可折叠；版本产物卡片（查看/回滚）与预览版本时间线、历史版本提示、回滚确认对话框
+- 统一 Composer：Enter 发送、Shift+Enter 换行、停止按钮、失败草稿恢复、修改建议；首页欢迎区 + 预置项目卡片 + 示例需求
+- 后端增量：`runs.steps` 持久化（执行步骤与确认后的计划）；`GET /api/projects/:id` 返回 runs 与版本元数据；项目列表返回版本数与更新时间
+- 验证：`pnpm lint`、`pnpm run build`、`pnpm test:e2e`（flows/features/a11y，含 axe WCAG AA 扫描、键盘焦点、移动端视口）通过；真实模型冒烟（生成 → 修改 → 回滚 → 刷新还原）通过
+
 ## 第 2 步验证
     curl -X POST http://127.0.0.1:3000/api/projects -H 'content-type: application/json' -d '{"prompt":"测试"}'
 返回带 `id` 的 JSON 即通过。

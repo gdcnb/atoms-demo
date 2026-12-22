@@ -1,0 +1,234 @@
+"use client";
+
+import { useEffect, useRef } from "react";
+import { Bubble } from "@ant-design/x";
+import { Sparkles } from "lucide-react";
+import PlanCard from "./PlanCard";
+import RunBlock, { VersionCard } from "./RunBlock";
+import type { AssistantBlock, Turn } from "./turns";
+import type { LiveRun, ProjectDetail, Run, RunKind, Version } from "./types";
+
+type Props = {
+  turns: Turn[];
+  detail: ProjectDetail | null;
+  planDraft: string[] | null;
+  busy: boolean;
+  activeKind: RunKind | null;
+  live: LiveRun | null;
+  currentVersionId?: string | null;
+  onPlanChange: (steps: string[]) => void;
+  onConfirmPlan: (steps: string[]) => void;
+  onReplan: () => void;
+  onViewVersion: (id: string) => void;
+  onRequestRollback: (version: Version) => void;
+  onRetryRun: (run: Run, userText?: string) => void;
+  onGenerateDirect: () => void;
+};
+
+const AI_AVATAR = (
+  <div className="grid size-7 shrink-0 place-items-center rounded-full bg-ink text-white" aria-hidden="true">
+    <Sparkles size={14} />
+  </div>
+);
+
+export default function Thread({
+  turns,
+  detail,
+  planDraft,
+  busy,
+  activeKind,
+  live,
+  currentVersionId,
+  onPlanChange,
+  onConfirmPlan,
+  onReplan,
+  onViewVersion,
+  onRequestRollback,
+  onRetryRun,
+  onGenerateDirect,
+}: Props) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const stickRef = useRef(true);
+  const prevTurnCount = useRef(0);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const active = document.activeElement;
+    if (active && el.contains(active) && (active.tagName === "INPUT" || active.tagName === "TEXTAREA")) return;
+    const grew = turns.length > prevTurnCount.current;
+    prevTurnCount.current = turns.length;
+    if (grew || stickRef.current) {
+      requestAnimationFrame(() => {
+        el.scrollTop = el.scrollHeight;
+      });
+    }
+  }, [turns, live, planDraft]);
+
+  const onScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
+  };
+
+  const renderBlock = (block: AssistantBlock, turn: Turn) => {
+    if (block.type === "plan") {
+      const editable = !block.confirmed && planDraft !== null && !busy;
+      if (editable) {
+        return (
+          <PlanCard
+            key={`plan-${block.run.id}`}
+            steps={planDraft}
+            editable
+            busy={busy}
+            onChange={onPlanChange}
+            onConfirm={onConfirmPlan}
+            onReplan={onReplan}
+          />
+        );
+      }
+      return (
+        <PlanCard
+          key={`plan-${block.run.id}`}
+          steps={block.steps}
+          confirming={!block.confirmed && busy && activeKind === "generate"}
+        />
+      );
+    }
+    if (block.type === "run") {
+      return (
+        <RunBlock
+          key={`run-${block.run.id}`}
+          run={block.run}
+          version={block.version}
+          currentVersionId={currentVersionId}
+          onViewVersion={onViewVersion}
+          onRequestRollback={onRequestRollback}
+          onRetry={() => onRetryRun(block.run, turn.user?.content)}
+          retrying={busy}
+        />
+      );
+    }
+    if (block.type === "version") {
+      return (
+        <div key={`version-${block.version.id}`} className="rounded-2xl border border-line bg-panel p-3 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+          <VersionCard
+            version={block.version}
+            currentVersionId={currentVersionId}
+            onView={onViewVersion}
+            onRequestRollback={onRequestRollback}
+          />
+        </div>
+      );
+    }
+    return (
+      <div
+        key={`message-${block.message.id}`}
+        className="rounded-2xl border border-line bg-panel px-3.5 py-2.5 text-sm leading-relaxed text-ink shadow-[0_1px_2px_rgba(15,23,42,0.04)]"
+      >
+        {block.message.content}
+      </div>
+    );
+  };
+
+  const noContent = detail && detail.versions.length === 0 && planDraft === null && !busy && !live
+    && !detail.runs.some((r) => r.kind === "plan" || r.kind === "generate");
+  const liveRun: Run | null = live
+    ? { id: "live", kind: live.kind, status: "running", steps: live.steps, error: null, created_at: 0 }
+    : null;
+
+  return (
+    <div
+      ref={scrollRef}
+      onScroll={onScroll}
+      className="scroll-thin min-h-0 flex-1 overflow-y-auto px-3 py-5 sm:px-5"
+      aria-label="对话记录"
+    >
+      <div className="mx-auto flex w-full max-w-2xl flex-col gap-7 pb-2">
+        {turns.map((turn) => (
+          <div key={turn.key} className="flex flex-col gap-3">
+            {turn.user && (
+              <Bubble
+                placement="end"
+                variant="filled"
+                shape="corner"
+                className="thread-bubble user-bubble"
+                content={turn.user.content}
+              />
+            )}
+            {turn.blocks.length > 0 && (
+              <Bubble
+                placement="start"
+                variant="borderless"
+                className="thread-bubble ai-bubble"
+                avatar={AI_AVATAR}
+                content={
+                  <div className="flex min-w-0 flex-col gap-3">
+                    {turn.blocks.map((block) => renderBlock(block, turn))}
+                  </div>
+                }
+              />
+            )}
+          </div>
+        ))}
+
+        {live && liveRun && (
+          <div className="flex flex-col gap-3">
+            {live.userText && (
+              <Bubble
+                placement="end"
+                variant="filled"
+                shape="corner"
+                className="thread-bubble user-bubble"
+                content={live.userText}
+              />
+            )}
+            <Bubble
+              placement="start"
+              variant="borderless"
+              className="thread-bubble ai-bubble"
+              avatar={AI_AVATAR}
+              content={
+                <div className="flex min-w-0 flex-col gap-3">
+                  <RunBlock
+                    run={liveRun}
+                    live={{ chars: live.chars }}
+                    currentVersionId={currentVersionId}
+                    onViewVersion={onViewVersion}
+                    onRequestRollback={onRequestRollback}
+                  />
+                </div>
+              }
+            />
+          </div>
+        )}
+
+        {noContent && (
+          <div className="flex items-start gap-2.5">
+            {AI_AVATAR}
+            <div className="flex flex-1 flex-col gap-3 rounded-2xl border border-line bg-panel p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+              <p className="text-sm text-ink">这个项目还没有生成应用。</p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={onReplan}
+                  className="rounded-lg border border-line bg-white px-3 py-1.5 text-xs font-medium text-ink hover:bg-subtle"
+                >
+                  重新规划
+                </button>
+                <button
+                  type="button"
+                  onClick={onGenerateDirect}
+                  className="rounded-lg bg-brand px-3 py-1.5 text-xs font-medium text-white hover:bg-brand-strong"
+                >
+                  直接生成
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+      </div>
+    </div>
+  );
+}

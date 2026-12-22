@@ -3,7 +3,7 @@ import { fix, generate, modify } from "@/lib/agent/generate";
 import { plan } from "@/lib/agent/plan";
 import { getOwnerId } from "@/lib/auth";
 import { getProject, MAX_PROMPT } from "@/lib/projects";
-import { addMessage, failRun, registerRun, saveVersion, startRun, succeedRun, unregisterRun, type RunKind } from "@/lib/runs";
+import { failRun, registerRun, saveVersion, startRun, succeedRun, unregisterRun, updateRunSteps, type RunKind } from "@/lib/runs";
 
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const ownerId = await getOwnerId();
@@ -35,33 +35,47 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     if (!first) return Response.json({ error: "项目没有需求内容" }, { status: 400 });
     prompt = String(first.content);
     if (kind === "generate" && Array.isArray(body?.plan)) {
-      planSteps = body.plan
+      const cleanPlan: string[] = body.plan
         .filter((s: unknown): s is string => typeof s === "string")
         .map((s: string) => s.trim().slice(0, 300))
         .filter(Boolean)
         .slice(0, 8);
+      if (cleanPlan.length) {
+        planSteps = cleanPlan;
+        // 用户确认/编辑后的计划覆盖规划步骤，刷新后展示的是实际采用的计划
+        const planRun = (data.runs as unknown as { id: string; kind: string; status: string }[])
+          .filter((r) => r.kind === "plan" && r.status === "succeeded")
+          .at(-1);
+        if (planRun) updateRunSteps(planRun.id, cleanPlan);
+      }
     }
   }
 
-  const runId = startRun(ownerId, id, kind);
+  const userMessage = kind === "modify" ? prompt : kind === "fix" ? `修复运行报错：${prompt}` : undefined;
+  const runId = startRun(ownerId, id, kind, userMessage);
   if (!runId) return Response.json({ error: "上一个任务还在生成中，请稍候刷新" }, { status: 409 });
   const ip = (await headers()).get("x-forwarded-for")?.split(",")[0].trim() || "local";
   const history = data.messages.map((m) => ({ role: String(m.role), content: String(m.content) }));
-  if (kind === "modify") addMessage(id, "user", prompt);
-  if (kind === "fix") addMessage(id, "user", `修复运行报错：${prompt}`);
   const abortController = registerRun(runId);
 
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
     async start(controller) {
+      const recordedSteps: string[] = [];
       // 浏览器断开后继续生成并保存，只是不再推送
       const emit = (event: string, payload: object) => {
+        if (event === "step" && typeof (payload as { text?: unknown }).text === "string") {
+          recordedSteps.push((payload as { text: string }).text);
+          updateRunSteps(runId, recordedSteps);
+        }
         try { controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`)); } catch {}
       };
       try {
         emit("run", { id: runId });
         if (kind === "plan") {
           const steps = await plan({ prompt, ownerId, ip, runId, signal: abortController.signal }, emit);
+          recordedSteps.splice(0, recordedSteps.length, ...steps);
+          updateRunSteps(runId, steps);
           succeedRun(runId);
           emit("plan", { steps });
         } else {
