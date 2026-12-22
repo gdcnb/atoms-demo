@@ -15,7 +15,7 @@
 - `app/page.tsx` + `components/Workspace.tsx` 工作台外壳与状态（当前项目 ID 记在地址栏 `#` 后）；`app/api/` 接口
 - `components/workspace/` 工作台组件：Sidebar、HomeWelcome、Thread、PlanCard、RunBlock、Composer、PreviewPane、PublishControl、VersionSwitcher、turns.ts（从 messages/runs/versions 还原对话轮次）、useAppBridge.ts（预览/公开页共用桥接）
 - UI 使用 Ant Design X（Bubble、ThoughtChain、Conversations、Sender、Welcome、Prompts）+ antd + lucide-react，布局和预览画布用 Tailwind 4
-- 多版本展示：预览工具栏横向版本条只显示最近 5 个版本（窄屏 3 个），正在查看的早期版本会固定显示在前；版本总数 > 5 时提供「更多」历史面板（搜索版本号/摘要、倒序滚动列表、当前/已发布/正在查看标记）；对话线程中当前版本卡片保持完整，历史版本卡片使用紧凑行（查看/回滚），避免版本多时对话被淹没
+- 多版本展示：预览工具栏横向版本条最多显示最近 3 个版本，正在查看的早期版本固定显示在最前（替换最早的一个最近版本），「更多」按钮紧跟最近版本之后；版本总数 > 3 时提供「更多」历史面板（搜索版本号/摘要、倒序滚动列表、当前/已发布/正在查看标记）；对话线程中当前版本卡片保持完整，历史版本卡片使用紧凑行（查看/回滚），避免版本多时对话被淹没
 - `lib/preview.ts` 预览注入（CSP + `appStorage` postMessage 桥接脚本）；`lib/bridge.ts` 服务端项目数据读写
 - `lib/` db、auth、projects、llm、agent/（plan、generate、fix、prompts）、bridge、limit
 - `seeds/` 预置项目

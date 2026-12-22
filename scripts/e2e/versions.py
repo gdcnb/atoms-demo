@@ -66,15 +66,18 @@ with sync_playwright() as p:
     frame.locator("h1").filter(has_text="v1").wait_for(timeout=15000)
     page.wait_for_timeout(300)
 
-    # 横向版本条只展示最近 5 个 + 更多
+    # 横向版本条只展示最近 3 个 + 更多（更多紧跟在最近版本后面）
     strip = page.get_by_role("group", name="版本时间线")
-    assert strip.get_by_role("button").count() == 5, strip.get_by_role("button").count()
+    assert strip.get_by_role("button").count() == 3, strip.get_by_role("button").count()
     assert strip.get_by_role("button", name="查看版本 1").count() == 0
-    labels = [strip.get_by_role("button").nth(i).get_attribute("aria-label") for i in range(5)]
-    assert labels[-1] == "查看版本 27（当前）", labels
+    labels = [strip.get_by_role("button").nth(i).get_attribute("aria-label") for i in range(3)]
+    assert labels == ["查看版本 25", "查看版本 26", "查看版本 27（当前）"], labels
     more = page.get_by_role("button", name="更多", exact=True)
     assert more.count() == 1
-    print("1. 27 versions: strip shows recent 5 + More, old version not rendered as chip")
+    more_box = more.bounding_box()
+    last_chip_box = strip.get_by_role("button").nth(2).bounding_box()
+    assert more_box and last_chip_box and 0 <= more_box["x"] - (last_chip_box["x"] + last_chip_box["width"]) <= 24, (more_box, last_chip_box)
+    print("1. 27 versions: strip shows recent 3 + adjacent More, old version not rendered as chip")
 
     # 打开版本历史面板，搜索、空结果、已发布标记
     more.click()
@@ -97,16 +100,13 @@ with sync_playwright() as p:
     frame.locator("h1").filter(has_text="modified").wait_for(timeout=5000)
     print("2. version history panel search/empty/published marker works, selected v2")
 
-    # 正在查看的旧版本会固定出现在横向条最前面并高亮
-    assert strip.get_by_role("button").count() == 6, strip.get_by_role("button").count()
+    # 正在查看的早期版本固定显示在最前，横向条仍最多 3 个版本
+    assert strip.get_by_role("button").count() == 3, strip.get_by_role("button").count()
     strip_buttons = strip.get_by_role("button")
-    active_index = next(
-        i for i in range(strip_buttons.count())
-        if (strip_buttons.nth(i).get_attribute("aria-label") or "").startswith("查看版本 2（")
-    )
-    assert strip_buttons.nth(active_index).get_attribute("aria-label") == "查看版本 2（已发布）"
-    assert strip_buttons.nth(active_index).get_attribute("aria-pressed") == "true"
-    print("3. viewed old version pinned to strip with active + published state")
+    assert strip_buttons.nth(0).get_attribute("aria-label") == "查看版本 2（已发布）"
+    assert strip_buttons.nth(0).get_attribute("aria-pressed") == "true"
+    assert strip_buttons.nth(2).get_attribute("aria-label") == "查看版本 27（当前）"
+    print("3. viewed old version pinned first, strip stays at max 3, published state marked")
 
     # 旧版本卡片紧凑化，当前版本保持完整说明
     assert page.get_by_text("应用数据保留，查看或回滚版本不会丢失已保存的数据。", exact=True).count() == 1
@@ -118,9 +118,9 @@ with sync_playwright() as p:
     # 回到当前版本
     page.get_by_role("button", name="回到当前版本").click()
     frame.locator("h1").filter(has_text="v1").wait_for(timeout=5000)
-    assert strip.get_by_role("button").count() == 5
-    assert strip.get_by_role("button").nth(4).get_attribute("aria-pressed") == "true"
-    print("5. back to current version restores recent strip")
+    assert strip.get_by_role("button").count() == 3
+    assert strip.get_by_role("button").nth(2).get_attribute("aria-pressed") == "true"
+    print("5. back to current version restores recent 3 strip")
 
     # 移动端视口：版本条不撑破、更多面板不超出屏幕
     mobile_ctx = browser.new_context(viewport={"width": 390, "height": 844})

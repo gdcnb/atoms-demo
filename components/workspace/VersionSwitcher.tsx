@@ -6,7 +6,7 @@ import { Globe, History, Search } from "lucide-react";
 import type { Version } from "./types";
 import { cn, formatTime } from "./utils";
 
-const RECENT = 5;
+const RECENT = 3;
 
 type Props = {
   versions: Version[];
@@ -31,7 +31,8 @@ export default function VersionSwitcher({ versions, shown, current, publishedVer
 
   const recent = versions.slice(-RECENT);
   const shownInRecent = recent.some((v) => v.id === shown.id);
-  const strip = shownInRecent ? recent : [shown, ...recent].sort((a, b) => a.seq - b.seq);
+  // 始终最多展示 3 个版本；查看早期版本时用当前查看版本替换最早的一个最近版本
+  const strip = shownInRecent ? recent : [shown, ...recent.slice(1)];
   const showMore = versions.length > RECENT;
 
   const keyword = query.trim().toLowerCase();
@@ -115,18 +116,17 @@ export default function VersionSwitcher({ versions, shown, current, publishedVer
   );
 
   return (
-    <div className="flex min-w-0 flex-1 items-center gap-1">
+    <div className="flex min-w-0 items-center gap-1">
       <div
-        className="scroll-thin flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
+        className="scroll-thin flex min-w-0 items-center gap-1 overflow-x-auto"
         role="group"
         aria-label="版本时间线"
       >
         <span className="shrink-0 pr-1 text-[11px] font-medium text-faint">版本</span>
-        {strip.map((v, index) => {
+        {strip.map((v) => {
           const active = v.id === shown.id;
           const isCurrent = v.id === current?.id;
           const isPublished = v.id === publishedVersionId;
-          const hideOnMobile = strip.length > 3 && index < strip.length - 3 && !active && !isCurrent;
           const state = `${isCurrent ? "（当前）" : ""}${isPublished ? "（已发布）" : ""}`;
           return (
             <button
@@ -137,7 +137,7 @@ export default function VersionSwitcher({ versions, shown, current, publishedVer
               title={`${v.summary}${isCurrent ? " · 当前" : ""}${isPublished ? " · 已发布" : ""}`}
               onClick={() => onSelect(v.id)}
               className={cn(
-                hideOnMobile ? "hidden shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium transition sm:inline-flex" : "inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium transition",
+                "inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium transition",
                 active ? "bg-ink text-white" : "text-muted hover:bg-subtle hover:text-ink",
               )}
             >
@@ -160,7 +160,7 @@ export default function VersionSwitcher({ versions, shown, current, publishedVer
         <Popover
           content={panel}
           trigger="click"
-          placement="bottomLeft"
+          placement="bottom"
           arrow={false}
           open={open}
           onOpenChange={(next) => {
@@ -171,7 +171,7 @@ export default function VersionSwitcher({ versions, shown, current, publishedVer
           <button
             type="button"
             title="查看全部版本"
-            className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-muted transition hover:bg-subtle hover:text-ink"
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-line bg-white px-2 py-1 text-xs font-medium text-muted transition hover:bg-subtle hover:text-ink"
           >
             更多
           </button>
