@@ -6,10 +6,13 @@ export async function streamChat(messages: ChatMessage[], onDelta: (chunk: strin
   const { LLM_BASE_URL, LLM_API_KEY, LLM_MODEL } = process.env;
   if (!LLM_BASE_URL || !LLM_API_KEY || !LLM_MODEL) throw new Error("服务器未配置模型接口");
 
+  // DeepSeek 默认开启高强度思考，生成慢且占输出额度；默认关闭，可用环境变量调整
+  const effort = process.env.LLM_REASONING_EFFORT ?? (LLM_BASE_URL.includes("deepseek") ? "none" : "");
+
   const res = await fetch(`${LLM_BASE_URL.replace(/\/$/, "")}/chat/completions`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${LLM_API_KEY}` },
-    body: JSON.stringify({ model: LLM_MODEL, messages, stream: true, stream_options: { include_usage: true }, max_tokens: 16000 }),
+    body: JSON.stringify({ model: LLM_MODEL, messages, stream: true, stream_options: { include_usage: true }, max_tokens: 16000, ...(effort && { reasoning_effort: effort }) }),
     signal: AbortSignal.timeout(240_000),
   });
   if (!res.ok || !res.body) throw new Error(`模型接口返回 ${res.status}`);
