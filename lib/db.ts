@@ -1,0 +1,46 @@
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+const SCHEMA = `
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+PRAGMA busy_timeout = 5000;
+CREATE TABLE IF NOT EXISTS projects (
+  id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, title TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'draft', current_version_id TEXT, created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS projects_owner ON projects(owner_id, created_at);
+CREATE TABLE IF NOT EXISTS messages (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
+  role TEXT NOT NULL, content TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS runs (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
+  kind TEXT NOT NULL, status TEXT NOT NULL, steps TEXT NOT NULL DEFAULT '[]',
+  error TEXT, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS versions (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
+  seq INTEGER NOT NULL, run_id TEXT, html TEXT NOT NULL, summary TEXT NOT NULL,
+  created_at INTEGER NOT NULL, UNIQUE(project_id, seq));
+CREATE TABLE IF NOT EXISTS app_data (
+  project_id TEXT NOT NULL REFERENCES projects(id), key TEXT NOT NULL,
+  value TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(project_id, key));
+CREATE TABLE IF NOT EXISTS usage_log (
+  id TEXT PRIMARY KEY, day TEXT NOT NULL, owner_id TEXT NOT NULL, ip TEXT NOT NULL,
+  run_id TEXT, prompt_tokens INTEGER, completion_tokens INTEGER, duration_ms INTEGER,
+  created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS usage_day ON usage_log(day, owner_id, ip);
+`;
+
+const globalForDb = globalThis as unknown as { db?: DatabaseSync };
+
+// 首次请求时才打开数据库，避免构建阶段访问文件
+export function getDb() {
+  if (!globalForDb.db) {
+    const path = process.env.DB_PATH || "data/dev.db";
+    mkdirSync(dirname(path), { recursive: true });
+    const db = new DatabaseSync(path);
+    db.exec(SCHEMA);
+    globalForDb.db = db;
+  }
+  return globalForDb.db;
+}
