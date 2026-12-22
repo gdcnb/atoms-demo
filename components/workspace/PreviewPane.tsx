@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { withRuntime } from "@/lib/preview";
 import PublishControl from "./PublishControl";
+import VersionSwitcher from "./VersionSwitcher";
 import type { ProjectDetail, Publication, Version } from "./types";
 import { cn, formatTime } from "./utils";
 
@@ -119,45 +120,17 @@ export default function PreviewPane({
   return (
     <div className="flex h-full min-h-0 flex-col bg-canvas">
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line bg-panel px-3 py-2">
-        <div
-          className="scroll-thin flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
-          role="group"
-          aria-label="版本时间线"
-        >
-          <span className="shrink-0 pr-1 text-[11px] font-medium text-faint">版本</span>
-          {versions.map((v) => {
-            const active = v.id === shown.id;
-            const isCurrent = v.id === current?.id;
-            return (
-              <button
-                key={v.id}
-                type="button"
-                aria-label={`查看版本 ${v.seq}`}
-                aria-pressed={active}
-                title={v.summary}
-                onClick={() => onSelectVersion(v.id)}
-                className={cn(
-                  "inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium transition",
-                  active ? "bg-ink text-white" : "text-muted hover:bg-subtle hover:text-ink",
-                )}
-              >
-                版本 {v.seq}
-                {isCurrent && (
-                  <span
-                    className={cn(
-                      "size-1.5 rounded-full",
-                      active ? "bg-emerald-300" : "bg-brand",
-                    )}
-                    aria-hidden="true"
-                  />
-                )}
-              </button>
-            );
-          })}
-        </div>
+        <VersionSwitcher
+          versions={versions}
+          shown={shown}
+          current={current}
+          publishedVersionId={publication?.version_id ?? null}
+          onSelect={onSelectVersion}
+        />
 
         <div className="ml-auto flex shrink-0 items-center gap-1">
           <PublishControl
+            key={current?.id ?? "none"}
             publication={publication}
             current={current}
             busy={busy || publishing}

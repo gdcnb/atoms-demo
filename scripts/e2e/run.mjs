@@ -83,6 +83,7 @@ try {
   runPython("scripts/e2e/flows.py", env);
   runPython("scripts/e2e/features.py", env);
   runPython("scripts/e2e/publish.py", env);
+  runPython("scripts/e2e/versions.py", env);
   runPython("scripts/e2e/a11y.py", env);
   console.log("\n全部 e2e 测试通过");
 } finally {

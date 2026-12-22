@@ -1,0 +1,143 @@
+import os
+import re
+from playwright.sync_api import sync_playwright
+
+BASE = os.environ.get("BASE_URL", "http://127.0.0.1:3100")
+
+
+with sync_playwright() as p:
+    browser = p.chromium.launch()
+    owner_ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+    page = owner_ctx.new_page()
+    page.on("console", lambda m: print("console:", m.type, m.text) if m.type == "error" else None)
+    page.goto(BASE)
+
+    # 生成 v1，再修改出 v2（只需 3 次 mock 模型调用）
+    composer = page.get_by_placeholder("描述你想做的应用")
+    composer.fill("做一个记事本")
+    composer.press("Enter")
+    page.get_by_role("textbox", name="步骤 1", exact=True).wait_for(timeout=10000)
+    page.get_by_role("button", name="确认并生成").click()
+    frame = page.frame_locator("iframe")
+    frame.locator("h1").filter(has_text="v1").wait_for(timeout=15000)
+
+    modify = page.get_by_placeholder("描述要修改的地方")
+    modify.fill("改一下标题")
+    page.get_by_role("button", name="发送").click()
+    page.get_by_role("button", name="查看版本 2").wait_for(timeout=15000)
+    pid = page.evaluate("location.hash.slice(1)")
+    detail = page.evaluate("async (id) => (await (await fetch(`/api/projects/${id}`)).json())", pid)
+    v1, v2 = detail["versions"][0], detail["versions"][1]
+
+    # 通过回滚 API 循环造出 27 个版本（不消耗模型调用额度）
+    page.evaluate(
+        """async ([id, v1, v2]) => {
+            for (let i = 0; i < 25; i++) {
+                const target = i % 2 === 0 ? v1 : v2;
+                const res = await fetch(`/api/projects/${id}/rollback`, {
+                    method: "POST",
+                    headers: { "content-type": "application/json" },
+                    body: JSON.stringify({ versionId: target }),
+                });
+                if (!res.ok) throw new Error(await res.text());
+            }
+        }""",
+        [pid, v1["id"], v2["id"]],
+    )
+    # 显式把版本 2 发布，用于检查版本历史的「已发布」标记
+    page.evaluate(
+        """async ([id, versionId]) => {
+            const res = await fetch(`/api/projects/${id}/publish`, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ versionId }),
+            });
+            if (!res.ok) throw new Error(await res.text());
+        }""",
+        [pid, v2["id"]],
+    )
+    detail = page.evaluate("async (id) => (await (await fetch(`/api/projects/${id}`)).json())", pid)
+    assert len(detail["versions"]) == 27, len(detail["versions"])
+    assert detail["project"]["current_version_id"] == detail["versions"][-1]["id"]
+    assert detail["publication"]["version_id"] == v2["id"]
+
+    page.reload(wait_until="networkidle")
+    frame = page.frame_locator("iframe")
+    frame.locator("h1").filter(has_text="v1").wait_for(timeout=15000)
+    page.wait_for_timeout(300)
+
+    # 横向版本条只展示最近 5 个 + 更多
+    strip = page.get_by_role("group", name="版本时间线")
+    assert strip.get_by_role("button").count() == 5, strip.get_by_role("button").count()
+    assert strip.get_by_role("button", name="查看版本 1").count() == 0
+    labels = [strip.get_by_role("button").nth(i).get_attribute("aria-label") for i in range(5)]
+    assert labels[-1] == "查看版本 27（当前）", labels
+    more = page.get_by_role("button", name="更多", exact=True)
+    assert more.count() == 1
+    print("1. 27 versions: strip shows recent 5 + More, old version not rendered as chip")
+
+    # 打开版本历史面板，搜索、空结果、已发布标记
+    more.click()
+    dialog = page.get_by_role("dialog", name="版本历史")
+    dialog.wait_for(timeout=5000)
+    assert "共 27 个版本" in dialog.inner_text()
+    search = dialog.get_by_label("搜索版本")
+    search.fill("修改")
+    dialog.get_by_text("修改：改一下标题").wait_for(timeout=5000)
+    assert dialog.get_by_role("button").count() == 1, dialog.get_by_role("button").count()
+    assert dialog.get_by_text("已发布").count() == 1
+    search.fill("不存在xyz")
+    dialog.get_by_text("没有匹配的版本").wait_for(timeout=5000)
+    search.fill("生成版本 1")
+    dialog.get_by_text("生成版本 1", exact=True).wait_for(timeout=5000)
+    assert dialog.get_by_role("button").count() == 1
+    search.fill("修改")
+    dialog.get_by_role("button").filter(has_text="修改：改一下标题").click()
+    page.get_by_text("正在查看历史版本 v2（只读）").wait_for(timeout=5000)
+    frame.locator("h1").filter(has_text="modified").wait_for(timeout=5000)
+    print("2. version history panel search/empty/published marker works, selected v2")
+
+    # 正在查看的旧版本会固定出现在横向条最前面并高亮
+    assert strip.get_by_role("button").count() == 6, strip.get_by_role("button").count()
+    strip_buttons = strip.get_by_role("button")
+    active_index = next(
+        i for i in range(strip_buttons.count())
+        if (strip_buttons.nth(i).get_attribute("aria-label") or "").startswith("查看版本 2（")
+    )
+    assert strip_buttons.nth(active_index).get_attribute("aria-label") == "查看版本 2（已发布）"
+    assert strip_buttons.nth(active_index).get_attribute("aria-pressed") == "true"
+    print("3. viewed old version pinned to strip with active + published state")
+
+    # 旧版本卡片紧凑化，当前版本保持完整说明
+    assert page.get_by_text("应用数据保留，查看或回滚版本不会丢失已保存的数据。", exact=True).count() == 1
+    assert page.get_by_role("button", name="查看 版本 2", exact=True).count() == 1
+    assert page.get_by_role("button", name="回滚到版本 2", exact=True).count() == 1
+    assert page.get_by_role("button", name="查看此版本").count() >= 1
+    print("4. old version card compact, current version card full")
+
+    # 回到当前版本
+    page.get_by_role("button", name="回到当前版本").click()
+    frame.locator("h1").filter(has_text="v1").wait_for(timeout=5000)
+    assert strip.get_by_role("button").count() == 5
+    assert strip.get_by_role("button").nth(4).get_attribute("aria-pressed") == "true"
+    print("5. back to current version restores recent strip")
+
+    # 移动端视口：版本条不撑破、更多面板不超出屏幕
+    mobile_ctx = browser.new_context(viewport={"width": 390, "height": 844})
+    mobile_ctx.add_cookies(owner_ctx.cookies())
+    mp = mobile_ctx.new_page()
+    mp.goto(f"{BASE}/#{pid}", wait_until="networkidle")
+    mp.get_by_role("tablist", name="工作区视图").get_by_role("tab", name="预览").click()
+    mp.frame_locator("iframe").locator("h1").filter(has_text="v1").wait_for(timeout=10000)
+    mobile_strip = mp.get_by_role("group", name="版本时间线")
+    visible_chips = mobile_strip.locator("button:visible").count()
+    assert visible_chips <= 3, visible_chips
+    mp.get_by_role("button", name="更多", exact=True).click()
+    mdialog = mp.get_by_role("dialog", name="版本历史")
+    mdialog.wait_for(timeout=5000)
+    box = mdialog.bounding_box()
+    assert box and box["x"] >= 0 and box["x"] + box["width"] <= 390, box
+    assert mp.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+    print("6. mobile: compact strip <=3 chips, history panel fits viewport")
+
+    browser.close()

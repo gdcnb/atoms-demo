@@ -462,6 +462,7 @@ export default function Workspace() {
                   activeKind={activeKind}
                   live={live}
                   currentVersionId={current?.id}
+                  publishedVersionId={detail.publication?.version_id ?? null}
                   onPlanChange={setPlanDraft}
                   onConfirmPlan={confirmPlan}
                   onReplan={() => planFor(detail.project.id)}

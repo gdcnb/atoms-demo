@@ -16,6 +16,7 @@ type Props = {
   activeKind: RunKind | null;
   live: LiveRun | null;
   currentVersionId?: string | null;
+  publishedVersionId?: string | null;
   onPlanChange: (steps: string[]) => void;
   onConfirmPlan: (steps: string[]) => void;
   onReplan: () => void;
@@ -39,6 +40,7 @@ export default function Thread({
   activeKind,
   live,
   currentVersionId,
+  publishedVersionId,
   onPlanChange,
   onConfirmPlan,
   onReplan,
@@ -102,6 +104,7 @@ export default function Thread({
           run={block.run}
           version={block.version}
           currentVersionId={currentVersionId}
+          publishedVersionId={publishedVersionId}
           onViewVersion={onViewVersion}
           onRequestRollback={onRequestRollback}
           onRetry={() => onRetryRun(block.run, turn.user?.content)}
@@ -115,6 +118,7 @@ export default function Thread({
           <VersionCard
             version={block.version}
             currentVersionId={currentVersionId}
+            isPublished={block.version.id === publishedVersionId}
             onView={onViewVersion}
             onRequestRollback={onRequestRollback}
           />

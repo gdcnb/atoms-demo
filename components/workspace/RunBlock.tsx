@@ -19,16 +19,58 @@ import { cn, formatTime, RUNNING_LABEL } from "./utils";
 export function VersionCard({
   version,
   currentVersionId,
+  isPublished = false,
   onView,
   onRequestRollback,
 }: {
   version: Version;
   currentVersionId?: string | null;
+  isPublished?: boolean;
   onView: (id: string) => void;
   onRequestRollback: (version: Version) => void;
 }) {
   const isCurrent = version.id === currentVersionId;
   const isRollback = version.summary.startsWith("回滚自版本");
+
+  // 非当前版本在长对话里使用紧凑行，避免版本卡片淹没对话
+  if (!isCurrent) {
+    return (
+      <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-xl border border-line bg-subtle/60 px-2.5 py-2">
+        <span className="inline-flex shrink-0 items-center gap-1 rounded-md border border-line bg-white px-1.5 py-0.5 text-[11px] font-semibold text-muted">
+          {isRollback ? <History size={11} aria-hidden="true" /> : <PackageOpen size={11} aria-hidden="true" />}
+          版本 {version.seq}
+        </span>
+        {isPublished && (
+          <span className="shrink-0 rounded-full bg-info-soft px-1.5 py-0.5 text-[10px] font-medium text-info">已发布</span>
+        )}
+        <span className="min-w-0 flex-1 truncate text-xs text-ink" title={version.summary}>{version.summary}</span>
+        <span className="hidden shrink-0 text-[11px] text-faint sm:inline">{formatTime(version.created_at)}</span>
+        <span className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            aria-label={`查看 版本 ${version.seq}`}
+            title={`查看版本 ${version.seq}`}
+            onClick={() => onView(version.id)}
+            className="inline-flex items-center gap-1 rounded-md border border-line bg-white px-2 py-1 text-[11px] font-medium text-ink transition hover:bg-subtle"
+          >
+            <Eye size={12} aria-hidden="true" />
+            查看
+          </button>
+          <button
+            type="button"
+            aria-label={`回滚到版本 ${version.seq}`}
+            title={`回滚到版本 ${version.seq}`}
+            onClick={() => onRequestRollback(version)}
+            className="inline-flex items-center gap-1 rounded-md border border-line bg-white px-2 py-1 text-[11px] font-medium text-muted transition hover:bg-subtle hover:text-ink"
+          >
+            <RotateCcw size={12} aria-hidden="true" />
+            回滚
+          </button>
+        </span>
+      </div>
+    );
+  }
+
   return (
     <div className="mt-3 rounded-xl border border-brand/20 bg-brand-soft/60 p-3.5">
       <div className="flex flex-wrap items-center gap-2">
@@ -36,10 +78,9 @@ export function VersionCard({
           {isRollback ? <History size={13} aria-hidden="true" /> : <PackageOpen size={13} aria-hidden="true" />}
           版本 {version.seq}
         </span>
-        {isCurrent ? (
-          <span className="rounded-full bg-brand px-2 py-0.5 text-[11px] font-medium text-white">当前</span>
-        ) : (
-          <span className="rounded-full border border-line bg-white px-2 py-0.5 text-[11px] text-muted">历史</span>
+        <span className="rounded-full bg-brand px-2 py-0.5 text-[11px] font-medium text-white">当前</span>
+        {isPublished && (
+          <span className="rounded-full bg-info-soft px-2 py-0.5 text-[11px] font-medium text-info">已发布</span>
         )}
         <span className="text-[11px] text-faint">{formatTime(version.created_at)}</span>
       </div>
@@ -54,16 +95,6 @@ export function VersionCard({
           <Eye size={13} aria-hidden="true" />
           查看此版本
         </button>
-        {!isCurrent && (
-          <button
-            type="button"
-            onClick={() => onRequestRollback(version)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-white px-2.5 py-1.5 text-xs font-medium text-ink transition hover:bg-subtle"
-          >
-            <RotateCcw size={13} aria-hidden="true" />
-            回滚到此版本
-          </button>
-        )}
       </div>
     </div>
   );
@@ -74,6 +105,7 @@ type RunBlockProps = {
   version?: Version;
   live?: { chars: number };
   currentVersionId?: string | null;
+  publishedVersionId?: string | null;
   onViewVersion: (id: string) => void;
   onRequestRollback: (version: Version) => void;
   onRetry?: () => void;
@@ -85,6 +117,7 @@ export default function RunBlock({
   version,
   live,
   currentVersionId,
+  publishedVersionId,
   onViewVersion,
   onRequestRollback,
   onRetry,
@@ -190,6 +223,7 @@ export default function RunBlock({
         <VersionCard
           version={version}
           currentVersionId={currentVersionId}
+          isPublished={version.id === publishedVersionId}
           onView={onViewVersion}
           onRequestRollback={onRequestRollback}
         />
