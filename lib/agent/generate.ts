@@ -6,7 +6,7 @@ const RULES = `1. 只输出一个完整的 HTML 文档，以 <!DOCTYPE html> 开
 3. 需要保存数据时，只用 await window.appStorage.get(key) 和 await window.appStorage.set(key, value)；禁止使用 localStorage、sessionStorage、IndexedDB。
 4. 不用 alert 代替界面反馈；适配手机屏幕；处理空状态。`;
 
-const GENERATE_SYSTEM = `你是网页应用工程师。根据需求生成一个可直接运行的单文件应用。
+const GENERATE_SYSTEM = `你是网页应用工程师。根据需求和实现步骤生成一个可直接运行的单文件应用。
 ${RULES}
 5. 功能要能真正操作，控制在 600 行以内。`;
 
@@ -37,16 +37,18 @@ type Emit = (event: string, data: object) => void;
 // 调模型 → 校验 → 不通过带问题重试 1 次
 async function produce(
   messages: ChatMessage[],
-  input: { ownerId: string; ip: string; runId: string; action: string },
+  input: { ownerId: string; ip: string; runId: string; action: string; signal?: AbortSignal },
   emit: Emit,
 ) {
   let problems: string[] = [];
   for (let attempt = 0; attempt < 2; attempt++) {
+    if (input.signal?.aborted) throw new Error("已停止生成");
     const usageId = reserveCall(input.ownerId, input.ip, input.runId);
     emit("step", { text: attempt ? `发现问题：${problems.join("；")}。自动重试` : input.action });
     const started = Date.now();
-    const out = await streamChat(messages, (text) => emit("delta", { length: text.length }));
+    const out = await streamChat(messages, (text) => emit("delta", { length: text.length }), input.signal);
     recordUsage(usageId, out.promptTokens, out.completionTokens, Date.now() - started);
+    if (input.signal?.aborted) throw new Error("已停止生成");
     emit("step", { text: "检查生成结果" });
     const html = extractHtml(out.text);
     problems = findProblems(html, out.finishReason);
@@ -56,9 +58,13 @@ async function produce(
   throw new Error(`生成结果未通过检查：${problems.join("；")}`);
 }
 
-export function generate(input: { prompt: string; ownerId: string; ip: string; runId: string }, emit: Emit) {
-  const messages: ChatMessage[] = [{ role: "system", content: GENERATE_SYSTEM }, { role: "user", content: input.prompt }];
-  return produce(messages, { ...input, action: "正在生成代码" }, emit);
+export function generate(
+  input: { prompt: string; plan?: string[]; ownerId: string; ip: string; runId: string; signal?: AbortSignal },
+  emit: Emit,
+) {
+  const plan = input.plan?.length ? `\n\n请按以下步骤实现：\n${input.plan.map((s, i) => `${i + 1}. ${s}`).join("\n")}` : "";
+  const messages: ChatMessage[] = [{ role: "system", content: GENERATE_SYSTEM }, { role: "user", content: input.prompt + plan }];
+  return produce(messages, { ...input, action: "正在按计划生成代码" }, emit);
 }
 
 export function modify(
@@ -70,6 +76,7 @@ export function modify(
     ownerId: string;
     ip: string;
     runId: string;
+    signal?: AbortSignal;
   },
   emit: Emit,
 ) {

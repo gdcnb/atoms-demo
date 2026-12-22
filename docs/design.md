@@ -22,7 +22,7 @@
 
 ## 接口
 - GET/POST `/api/projects`，GET `/api/projects/:id`（已实现）
-- POST `/api/projects/:id/runs`：plan/generate/modify/fix，返回 SSE（事件 run、step、delta、version、error、done）
+- POST `/api/projects/:id/runs`：plan/generate/modify/fix，返回 SSE（事件 run、step、delta、version、plan、error、done）
 - POST `/api/runs/:id/cancel`
 - POST `/api/projects/:id/rollback`
 - GET/PUT `/api/projects/:id/data`
@@ -32,7 +32,7 @@
 - 新项目：需求 → 规划 3–5 条 → 用户确认或编辑 → 生成 → 校验 → 存版本
 - 修改/修复：指令或报错 + 当前 HTML + 计划 + 最近几条消息 → 完整 HTML → 校验 → 存版本
 - 校验：结构完整、未被长度截断、大小在上限内、无外部链接。不通过则带问题清单重试 1 次；仍失败或停止时保留当前版本
-- 停止用 AbortController；进程重启后把遗留的 running 记录标记为失败
+- 停止用 AbortController；进程重启后由 `instrumentation.ts` 把遗留的 running 记录标记为失败
 
 ## 生成提示词硬约束
 1. 只输出一个完整 HTML，CSS/JS 内联，不引用外部资源

@@ -1,8 +1,9 @@
 import { headers } from "next/headers";
 import { generate, modify } from "@/lib/agent/generate";
+import { plan } from "@/lib/agent/plan";
 import { getOwnerId } from "@/lib/auth";
 import { getProject, MAX_PROMPT } from "@/lib/projects";
-import { addMessage, failRun, saveVersion, startRun } from "@/lib/runs";
+import { addMessage, failRun, registerRun, saveVersion, startRun, succeedRun, unregisterRun, type RunKind } from "@/lib/runs";
 
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const ownerId = await getOwnerId();
@@ -10,10 +11,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   const data = getProject(ownerId, id);
   if (!data) return Response.json({ error: "项目不存在" }, { status: 404 });
   const body = await request.json().catch(() => null);
-  const kind = body?.kind === "modify" ? "modify" : "generate";
+  const kind: RunKind = body?.kind === "modify" ? "modify" : body?.kind === "plan" ? "plan" : "generate";
 
   let prompt = "";
   let currentHtml = "";
+  let planSteps: string[] | undefined;
   if (kind === "modify") {
     prompt = typeof body?.prompt === "string" ? body.prompt.trim() : "";
     if (!prompt || prompt.length > MAX_PROMPT) {
@@ -27,6 +29,13 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     const first = data.messages.find((m) => m.role === "user");
     if (!first) return Response.json({ error: "项目没有需求内容" }, { status: 400 });
     prompt = String(first.content);
+    if (kind === "generate" && Array.isArray(body?.plan)) {
+      planSteps = body.plan
+        .filter((s: unknown): s is string => typeof s === "string")
+        .map((s: string) => s.trim().slice(0, 300))
+        .filter(Boolean)
+        .slice(0, 8);
+    }
   }
 
   const runId = startRun(ownerId, id, kind);
@@ -34,6 +43,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   const ip = (await headers()).get("x-forwarded-for")?.split(",")[0].trim() || "local";
   const history = data.messages.map((m) => ({ role: String(m.role), content: String(m.content) }));
   if (kind === "modify") addMessage(id, "user", prompt);
+  const abortController = registerRun(runId);
 
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
@@ -44,17 +54,26 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       };
       try {
         emit("run", { id: runId });
-        const html = kind === "modify"
-          ? await modify({ instruction: prompt, html: currentHtml, history, ownerId, ip, runId }, emit)
-          : await generate({ prompt, ownerId, ip, runId }, emit);
-        const version = saveVersion(id, runId, html, kind === "modify" ? { kind, instruction: prompt } : {});
-        emit("version", version);
+        if (kind === "plan") {
+          const steps = await plan({ prompt, ownerId, ip, runId, signal: abortController.signal }, emit);
+          succeedRun(runId);
+          emit("plan", { steps });
+        } else {
+          const html = kind === "modify"
+            ? await modify({ instruction: prompt, html: currentHtml, history, ownerId, ip, runId, signal: abortController.signal }, emit)
+            : await generate({ prompt, plan: planSteps, ownerId, ip, runId, signal: abortController.signal }, emit);
+          const version = saveVersion(id, runId, html, kind === "modify" ? { kind, instruction: prompt } : {});
+          emit("version", version);
+        }
         emit("done", {});
       } catch (error) {
-        const message = error instanceof Error ? error.message : "生成失败";
-        console.error("run failed", runId, message);
+        const aborted = abortController.signal.aborted;
+        const message = aborted ? "已停止生成" : error instanceof Error ? error.message : "生成失败";
+        if (!aborted) console.error("run failed", runId, message);
         failRun(runId, message);
         emit("error", { message });
+      } finally {
+        unregisterRun(runId);
       }
       try { controller.close(); } catch {}
     },

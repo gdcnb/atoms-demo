@@ -10,6 +10,7 @@ type Detail = {
   messages: { id: string; role: string; content: string }[];
   versions: Version[];
 };
+type OnEvent = (event: string, data: Record<string, unknown>) => void;
 
 const EXAMPLES = ["做一个记账应用，可以添加、删除支出并统计总额", "做一个番茄钟，带任务清单", "做一个习惯打卡工具，按天记录"];
 const button = "rounded-md bg-teal-700 px-4 py-2 text-white disabled:opacity-40";
@@ -19,8 +20,10 @@ export default function Workspace() {
   const [detail, setDetail] = useState<Detail | null>(null);
   const [prompt, setPrompt] = useState("");
   const [modifyPrompt, setModifyPrompt] = useState("");
+  const [planDraft, setPlanDraft] = useState<string | null>(null);
   const [viewVersionId, setViewVersionId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [runId, setRunId] = useState("");
   const [steps, setSteps] = useState<string[]>([]);
   const [chars, setChars] = useState(0);
   const [error, setError] = useState("");
@@ -37,9 +40,14 @@ export default function Workspace() {
   const open = useCallback(async (id: string) => {
     setError("");
     setSteps([]);
+    setPlanDraft(null);
+    setRunId("");
     setViewVersionId(null);
     history.replaceState(null, "", id ? `#${id}` : location.pathname);
-    if (!id) return setDetail(null);
+    if (!id) {
+      appData.current = {};
+      return setDetail(null);
+    }
     const [res, dataRes] = await Promise.all([
       fetch(`/api/projects/${id}`),
       fetch(`/api/projects/${id}/data`),
@@ -101,8 +109,8 @@ export default function Workspace() {
     return () => clearTimeout(timer);
   }, [refresh, open]);
 
-  async function run(id: string, body?: object) {
-    setBusy(true); setSteps([]); setChars(0); setError("");
+  async function run(id: string, body?: object, onEvent?: OnEvent) {
+    setBusy(true); setSteps([]); setChars(0); setError(""); setRunId("");
     let failure = "";
     try {
       const res = await fetch(`/api/projects/${id}/runs`, {
@@ -120,10 +128,12 @@ export default function Workspace() {
           const [, event, json] = block.match(/^event: (\w+)\ndata: (.*)$/) ?? [];
           if (!event) continue;
           const data = JSON.parse(json);
+          if (event === "run") setRunId(data.id);
           if (event === "step") { setSteps((s) => [...s, data.text]); setChars(0); }
           if (event === "delta") setChars((n) => n + data.length);
           if (event === "error") { failure = data.message; finished = true; }
           if (event === "done") finished = true;
+          onEvent?.(event, data);
         }
       }
       if (!finished) failure = "连接中断，稍后刷新查看结果";
@@ -131,9 +141,19 @@ export default function Workspace() {
       failure = e instanceof Error ? e.message : "请求失败";
     }
     await open(id);
+    if (failure === "已停止生成") failure = "已停止生成，当前版本保持不变";
     setError(failure);
     setBusy(false);
     refresh();
+    return failure;
+  }
+
+  async function planFor(id: string) {
+    let steps: string[] = [];
+    const failure = await run(id, { kind: "plan" }, (event, data) => {
+      if (event === "plan" && Array.isArray(data.steps)) steps = data.steps.map(String);
+    });
+    if (!failure && steps.length) setPlanDraft(steps.join("\n"));
     return failure;
   }
 
@@ -144,7 +164,16 @@ export default function Workspace() {
     if (!res.ok) { setError(data?.error ?? "创建失败"); setBusy(false); return; }
     setPrompt("");
     await open(data.id);
-    await run(data.id);
+    await planFor(data.id);
+  }
+
+  async function confirmPlan() {
+    if (!detail || planDraft === null) return;
+    const draft = planDraft;
+    const steps = draft.split(/\r?\n/).map((s) => s.trim()).filter(Boolean).slice(0, 8);
+    if (!steps.length) return setError("请至少保留一条步骤");
+    const failure = await run(detail.project.id, { kind: "generate", plan: steps });
+    if (failure) setPlanDraft(draft);
   }
 
   async function modify() {
@@ -153,6 +182,11 @@ export default function Workspace() {
     setModifyPrompt("");
     const failure = await run(detail.project.id, { kind: "modify", prompt: text });
     if (failure) setModifyPrompt(text);
+  }
+
+  async function stop() {
+    if (!runId) return;
+    await fetch(`/api/runs/${runId}/cancel`, { method: "POST" }).catch(() => {});
   }
 
   async function rollback(versionId: string) {
@@ -206,7 +240,23 @@ export default function Workspace() {
             {steps.map((s, i) => <li key={i}>{s}{busy && i === steps.length - 1 && chars > 0 && `（已接收 ${chars} 字符）`}</li>)}
           </ol>
         )}
-        {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+        {busy && (
+          <button className="self-start text-sm text-red-700 disabled:opacity-40" disabled={!runId} onClick={stop}>停止生成</button>
+        )}
+        {error && <p role="alert" className={`text-sm ${error.startsWith("已停止") ? "text-amber-700" : "text-red-700"}`}>{error}</p>}
+
+        {detail && planDraft !== null && (
+          <div className="flex flex-col gap-2 rounded-md border border-teal-200 bg-teal-50/50 p-3">
+            <h2 className="text-sm font-medium">确认实现步骤（每行一步，可修改）</h2>
+            <textarea className="h-32 rounded-md border border-slate-300 bg-white p-2 text-sm" value={planDraft}
+              placeholder="每行一步" disabled={busy} onChange={(e) => setPlanDraft(e.target.value)} />
+            <div className="flex gap-2">
+              <button className={button} disabled={busy || !planDraft.trim()} onClick={confirmPlan}>确认并生成</button>
+              <button className="rounded-md border border-slate-300 px-3 py-2 text-sm disabled:opacity-40" disabled={busy}
+                onClick={() => planFor(detail.project.id)}>重新规划</button>
+            </div>
+          </div>
+        )}
 
         {detail && versions.length > 0 && (
           <div className="flex flex-col gap-2">
@@ -217,7 +267,7 @@ export default function Workspace() {
             </button>
           </div>
         )}
-        {detail && (
+        {detail && planDraft === null && (
           <button className="text-sm text-teal-700 disabled:opacity-40" disabled={busy} onClick={() => run(detail.project.id)}>
             {current ? "从头重新生成" : "开始生成"}
           </button>

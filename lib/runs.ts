@@ -1,6 +1,37 @@
 import { getDb } from "./db";
 
-export type RunKind = "generate" | "modify";
+export type RunKind = "plan" | "generate" | "modify";
+
+const globalForRuns = globalThis as unknown as { activeRuns?: Map<string, AbortController> };
+const activeRuns = () => (globalForRuns.activeRuns ??= new Map());
+
+export function registerRun(runId: string) {
+  const controller = new AbortController();
+  activeRuns().set(runId, controller);
+  return controller;
+}
+
+export function unregisterRun(runId: string) {
+  activeRuns().delete(runId);
+}
+
+export function cancelRun(ownerId: string, runId: string) {
+  const db = getDb();
+  const row = db.prepare(
+    "SELECT r.status FROM runs r JOIN projects p ON p.id = r.project_id WHERE r.id = ? AND p.owner_id = ?",
+  ).get(runId, ownerId) as { status: string } | undefined;
+  if (!row) return "not_found" as const;
+  if (row.status !== "running") return "done" as const;
+  const controller = activeRuns().get(runId);
+  if (controller) controller.abort();
+  else db.prepare("UPDATE runs SET status = 'failed', error = '已停止生成' WHERE id = ?").run(runId);
+  return "ok" as const;
+}
+
+// 服务启动时调用：上一个进程遗留的 running 任务不会再有结果
+export function failRunningRuns() {
+  getDb().prepare("UPDATE runs SET status = 'failed', error = '服务重启，任务已中断' WHERE status = 'running'").run();
+}
 
 export function startRun(ownerId: string, projectId: string, kind: RunKind = "generate") {
   const db = getDb();
@@ -88,4 +119,8 @@ export function rollbackVersion(ownerId: string, projectId: string, versionId: s
 
 export function failRun(runId: string, message: string) {
   getDb().prepare("UPDATE runs SET status = 'failed', error = ? WHERE id = ?").run(message, runId);
+}
+
+export function succeedRun(runId: string) {
+  getDb().prepare("UPDATE runs SET status = 'succeeded' WHERE id = ?").run(runId);
 }
