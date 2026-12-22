@@ -1,0 +1,30 @@
+# Atoms Demo
+
+AI 应用生成器：输入需求 → 智能体生成单文件 HTML 应用 → 网页内预览、对话修改、版本回滚。无需注册。
+
+## 接手先读
+1. `docs/progress.md`：做到哪了、下一步是什么
+2. `docs/design.md`：设计与关键决定
+
+## 技术栈
+Next.js 16（App Router，已开启 `cacheComponents`）+ TypeScript + Tailwind 4；SQLite 用 Node 内置 `node:sqlite`；
+包管理 pnpm；本地和服务器用 Node 24。Next 版本较新，写代码前查阅 `node_modules/next/dist/docs/`。
+
+## 命令
+    pnpm install --frozen-lockfile
+    pnpm dev
+    pnpm run build
+服务器更新（2 核 2G）：
+    git pull && pnpm install --frozen-lockfile && NODE_OPTIONS=--max-old-space-size=1536 pnpm run build && pm2 restart atoms
+环境变量见 `.env.example`。
+
+## 不要推翻的决定
+- 全 TypeScript，不引入 Python 后端、容器或智能体框架
+- 生成物是单文件 HTML，零外部依赖
+- 预览 iframe 不给 `allow-same-origin`
+- 版本不可变，回滚 = 复制旧版本为新版本
+- 应用数据跟项目走，不跟版本走
+
+## 约定
+- 在 `dev` 分支开发；每完成一步，代码和 `docs/progress.md` 在同一次提交里更新
+- 仓库是公开的：不提交密钥、`.env`、服务器地址、个人信息
