@@ -29,6 +29,9 @@ CREATE TABLE IF NOT EXISTS usage_log (
   run_id TEXT, prompt_tokens INTEGER, completion_tokens INTEGER, duration_ms INTEGER,
   created_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS usage_day ON usage_log(day, owner_id, ip);
+CREATE TABLE IF NOT EXISTS seed_copies (
+  owner_id TEXT NOT NULL, slug TEXT NOT NULL, project_id TEXT NOT NULL REFERENCES projects(id),
+  created_at INTEGER NOT NULL, PRIMARY KEY(owner_id, slug));
 `;
 
 const globalForDb = globalThis as unknown as { db?: DatabaseSync };

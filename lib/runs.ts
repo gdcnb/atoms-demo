@@ -1,6 +1,6 @@
 import { getDb } from "./db";
 
-export type RunKind = "plan" | "generate" | "modify";
+export type RunKind = "plan" | "generate" | "modify" | "fix";
 
 const globalForRuns = globalThis as unknown as { activeRuns?: Map<string, AbortController> };
 const activeRuns = () => (globalForRuns.activeRuns ??= new Map());
@@ -67,10 +67,16 @@ export function saveVersion(
   const seq = nextSeq(projectId);
   const now = Date.now();
   const kind = options.kind ?? "generate";
-  const summary = kind === "modify" ? `修改：${(options.instruction ?? "").slice(0, 40)}` : `生成版本 ${seq}`;
+  const summary = kind === "modify"
+    ? `修改：${(options.instruction ?? "").slice(0, 40)}`
+    : kind === "fix"
+      ? `修复：${(options.instruction ?? "").slice(0, 40)}`
+      : `生成版本 ${seq}`;
   const message = kind === "modify"
     ? `已根据要求修改并生成版本 ${seq}，可以在右侧预览。`
-    : `已生成版本 ${seq}，可以在右侧试用。`;
+    : kind === "fix"
+      ? `已修复报错并生成版本 ${seq}，可以在右侧预览。`
+      : `已生成版本 ${seq}，可以在右侧试用。`;
   db.exec("BEGIN");
   try {
     db.prepare("INSERT INTO versions (id, project_id, seq, run_id, html, summary, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")

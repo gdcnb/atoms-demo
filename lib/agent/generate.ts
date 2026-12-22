@@ -15,6 +15,11 @@ ${RULES}
 5. 保留原有功能和原有数据键，兼容旧数据格式，修改后用户已保存的数据不能丢。
 6. 只改与修改要求相关的内容，功能要能真正操作，控制在 600 行以内。`;
 
+const FIX_SYSTEM = `你是网页应用工程师。根据运行时错误信息定位并修复现有的单文件应用，输出修复后的完整 HTML。
+${RULES}
+5. 只做修复错误所需的最小修改，保留原有功能、界面和数据键，兼容旧数据格式，不能丢用户数据。
+6. 功能要能真正操作，控制在 600 行以内。`;
+
 export function extractHtml(text: string) {
   const start = text.search(/<!doctype html|<html/i);
   const end = text.toLowerCase().lastIndexOf("</html>");
@@ -87,4 +92,26 @@ export function modify(
   const content = `当前应用的完整 HTML：\n${input.html}${conversation}${input.plan ? `\n\n当前计划：\n${input.plan}` : ""}\n\n本次修改要求：${input.instruction}`;
   const messages: ChatMessage[] = [{ role: "system", content: MODIFY_SYSTEM }, { role: "user", content }];
   return produce(messages, { ...input, action: "正在修改代码" }, emit);
+}
+
+export function fix(
+  input: {
+    error: string;
+    html: string;
+    history: { role: string; content: string }[];
+    plan?: string;
+    ownerId: string;
+    ip: string;
+    runId: string;
+    signal?: AbortSignal;
+  },
+  emit: Emit,
+) {
+  const history = input.history.slice(-6);
+  const conversation = history.length
+    ? `\n\n最近的对话：\n${history.map((m) => `${m.role === "user" ? "用户" : "助手"}：${m.content}`).join("\n")}`
+    : "";
+  const content = `当前应用的完整 HTML：\n${input.html}${conversation}${input.plan ? `\n\n当前计划：\n${input.plan}` : ""}\n\n运行时错误：${input.error}\n请定位原因并输出修复后的完整 HTML。`;
+  const messages: ChatMessage[] = [{ role: "system", content: FIX_SYSTEM }, { role: "user", content }];
+  return produce(messages, { ...input, action: "正在修复报错" }, emit);
 }

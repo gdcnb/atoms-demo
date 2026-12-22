@@ -1,5 +1,5 @@
 import { headers } from "next/headers";
-import { generate, modify } from "@/lib/agent/generate";
+import { fix, generate, modify } from "@/lib/agent/generate";
 import { plan } from "@/lib/agent/plan";
 import { getOwnerId } from "@/lib/auth";
 import { getProject, MAX_PROMPT } from "@/lib/projects";
@@ -11,15 +11,20 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   const data = getProject(ownerId, id);
   if (!data) return Response.json({ error: "项目不存在" }, { status: 404 });
   const body = await request.json().catch(() => null);
-  const kind: RunKind = body?.kind === "modify" ? "modify" : body?.kind === "plan" ? "plan" : "generate";
+  const kind: RunKind = body?.kind === "modify" ? "modify"
+    : body?.kind === "fix" ? "fix"
+      : body?.kind === "plan" ? "plan"
+        : "generate";
 
   let prompt = "";
   let currentHtml = "";
   let planSteps: string[] | undefined;
-  if (kind === "modify") {
-    prompt = typeof body?.prompt === "string" ? body.prompt.trim() : "";
+  if (kind === "modify" || kind === "fix") {
+    const raw = kind === "fix" ? body?.error : body?.prompt;
+    prompt = typeof raw === "string" ? raw.trim() : "";
     if (!prompt || prompt.length > MAX_PROMPT) {
-      return Response.json({ error: `请输入 1–${MAX_PROMPT} 字的修改要求` }, { status: 400 });
+      const label = kind === "fix" ? "报错信息" : "修改要求";
+      return Response.json({ error: `请输入 1–${MAX_PROMPT} 字的${label}` }, { status: 400 });
     }
     const versions = data.versions as unknown as { id: string; html: string }[];
     const current = versions.find((v) => v.id === data.project.current_version_id) ?? versions.at(-1);
@@ -43,6 +48,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   const ip = (await headers()).get("x-forwarded-for")?.split(",")[0].trim() || "local";
   const history = data.messages.map((m) => ({ role: String(m.role), content: String(m.content) }));
   if (kind === "modify") addMessage(id, "user", prompt);
+  if (kind === "fix") addMessage(id, "user", `修复运行报错：${prompt}`);
   const abortController = registerRun(runId);
 
   const encoder = new TextEncoder();
@@ -61,8 +67,10 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         } else {
           const html = kind === "modify"
             ? await modify({ instruction: prompt, html: currentHtml, history, ownerId, ip, runId, signal: abortController.signal }, emit)
-            : await generate({ prompt, plan: planSteps, ownerId, ip, runId, signal: abortController.signal }, emit);
-          const version = saveVersion(id, runId, html, kind === "modify" ? { kind, instruction: prompt } : {});
+            : kind === "fix"
+              ? await fix({ error: prompt, html: currentHtml, history, ownerId, ip, runId, signal: abortController.signal }, emit)
+              : await generate({ prompt, plan: planSteps, ownerId, ip, runId, signal: abortController.signal }, emit);
+          const version = saveVersion(id, runId, html, kind === "generate" ? {} : { kind, instruction: prompt });
           emit("version", version);
         }
         emit("done", {});

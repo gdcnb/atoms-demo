@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { APP_KEY_MAX, APP_VALUE_MAX, withRuntime } from "@/lib/preview";
 
 type Project = { id: string; title: string };
+type Seed = { slug: string; title: string; description: string };
 type Version = { id: string; seq: number; summary: string; html: string };
 type Detail = {
   project: Project & { current_version_id: string | null };
@@ -17,6 +18,7 @@ const button = "rounded-md bg-teal-700 px-4 py-2 text-white disabled:opacity-40"
 
 export default function Workspace() {
   const [projects, setProjects] = useState<Project[]>([]);
+  const [seeds, setSeeds] = useState<Seed[]>([]);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [prompt, setPrompt] = useState("");
   const [modifyPrompt, setModifyPrompt] = useState("");
@@ -27,6 +29,7 @@ export default function Workspace() {
   const [steps, setSteps] = useState<string[]>([]);
   const [chars, setChars] = useState(0);
   const [error, setError] = useState("");
+  const [appError, setAppError] = useState("");
   const [showCode, setShowCode] = useState(false);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const appData = useRef<Record<string, unknown>>({});
@@ -39,6 +42,7 @@ export default function Workspace() {
 
   const open = useCallback(async (id: string) => {
     setError("");
+    setAppError("");
     setSteps([]);
     setPlanDraft(null);
     setRunId("");
@@ -67,6 +71,12 @@ export default function Workspace() {
       if (!frame || event.source !== frame.contentWindow) return;
       const msg = event.data;
       if (!msg || typeof msg !== "object") return;
+
+      if (msg.type === "app-error") {
+        const text = typeof msg.message === "string" && msg.message.trim() ? msg.message.trim().slice(0, 500) : "脚本执行出错";
+        setAppError(text);
+        return;
+      }
 
       if (msg.type === "app-storage-get") {
         const key = msg.key;
@@ -109,8 +119,12 @@ export default function Workspace() {
     return () => clearTimeout(timer);
   }, [refresh, open]);
 
+  useEffect(() => {
+    fetch("/api/seeds").then((r) => (r.ok ? r.json() : null)).then((d) => { if (d?.seeds) setSeeds(d.seeds); }).catch(() => {});
+  }, []);
+
   async function run(id: string, body?: object, onEvent?: OnEvent) {
-    setBusy(true); setSteps([]); setChars(0); setError(""); setRunId("");
+    setBusy(true); setSteps([]); setChars(0); setError(""); setAppError(""); setRunId("");
     let failure = "";
     try {
       const res = await fetch(`/api/projects/${id}/runs`, {
@@ -184,6 +198,24 @@ export default function Workspace() {
     if (failure) setModifyPrompt(text);
   }
 
+  async function openSeed(slug: string) {
+    setBusy(true); setError("");
+    const res = await fetch(`/api/seeds/${slug}`, { method: "POST" });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) { setError(data?.error ?? "打开失败"); setBusy(false); return; }
+    await open(data.id);
+    setBusy(false);
+    refresh();
+  }
+
+  async function fixError() {
+    if (!detail || !appError) return;
+    const error = appError;
+    setAppError("");
+    const failure = await run(detail.project.id, { kind: "fix", error });
+    if (failure) setAppError(error);
+  }
+
   async function stop() {
     if (!runId) return;
     await fetch(`/api/runs/${runId}/cancel`, { method: "POST" }).catch(() => {});
@@ -222,6 +254,19 @@ export default function Workspace() {
             <textarea className="h-28 rounded-md border border-slate-300 p-3" maxLength={2000} value={prompt}
               onChange={(e) => setPrompt(e.target.value)} placeholder="描述你想做的应用" />
             <button className={button} disabled={busy || !prompt.trim()} onClick={create}>生成应用</button>
+            {seeds.length > 0 && (
+              <>
+                <h2 className="mt-2 text-sm font-medium">预置项目</h2>
+                {seeds.map((s) => (
+                  <button key={s.slug} className="rounded-md border border-slate-200 p-2 text-left text-sm disabled:opacity-40"
+                    disabled={busy} onClick={() => openSeed(s.slug)}>
+                    <span className="font-medium">{s.title}</span>
+                    <span className="ml-2 text-slate-500">{s.description}</span>
+                  </button>
+                ))}
+              </>
+            )}
+            <h2 className="text-sm font-medium">示例需求</h2>
             {EXAMPLES.map((text) => (
               <button key={text} className="rounded-md border border-slate-200 p-2 text-left text-sm" onClick={() => setPrompt(text)}>{text}</button>
             ))}
@@ -291,6 +336,13 @@ export default function Workspace() {
               )}
               <button className="text-teal-700" onClick={() => setShowCode(!showCode)}>{showCode ? "看预览" : "看代码"}</button>
             </div>
+            {appError && (
+              <div role="alert" className="flex flex-wrap items-center gap-3 border-b border-red-200 bg-red-50 px-4 py-2 text-sm text-red-800">
+                <span className="min-w-0 flex-1 truncate" title={appError}>应用运行出错：{appError}</span>
+                <button className="rounded-md bg-red-700 px-3 py-1 text-white disabled:opacity-40" disabled={busy}
+                  onClick={fixError}>一键修复</button>
+              </div>
+            )}
             {showCode
               ? <pre className="flex-1 overflow-auto p-4 text-xs">{shown.html}</pre>
               : <iframe ref={iframeRef} key={shown.id} title="应用预览" className="w-full flex-1 bg-white text-black" sandbox="allow-scripts allow-forms allow-modals" srcDoc={withRuntime(shown.html)} />}

@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>番茄钟</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,-apple-system,"PingFang SC",sans-serif;background:#fff7ed;color:#431407}
+  main{max-width:480px;margin:0 auto;padding:20px 16px 40px}
+  h1{font-size:22px;margin:0 0 16px}
+  .timer{background:#fff;border-radius:16px;padding:24px;text-align:center;box-shadow:0 2px 8px rgba(67,20,7,.08)}
+  #clock{font-size:56px;font-variant-numeric:tabular-nums;font-weight:700;margin-bottom:8px}
+  #status{min-height:22px;margin:0 0 12px;color:#9a3412;font-size:14px}
+  .controls{display:flex;gap:8px;justify-content:center}
+  button{font:inherit;padding:10px 16px;border-radius:8px;border:none;cursor:pointer;background:#c2410c;color:#fff}
+  button.ghost{background:#ffedd5;color:#9a3412}
+  button:disabled{opacity:.5;cursor:default}
+  section.tasks{background:#fff;border-radius:16px;padding:16px;margin-top:16px;box-shadow:0 2px 8px rgba(67,20,7,.08)}
+  h2{font-size:16px;margin:0 0 12px}
+  form{display:flex;gap:8px;margin-bottom:12px}
+  input{font:inherit;flex:1;min-width:0;padding:10px;border-radius:8px;border:1px solid #fed7aa}
+  ul{list-style:none;padding:0;margin:0;display:flex;flex-direction:column;gap:8px}
+  li{display:flex;align-items:center;gap:8px;padding:8px;border-radius:8px;background:#fff7ed}
+  li label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
+  li.done label{text-decoration:line-through;color:#9a3412}
+  li.empty{justify-content:center;color:#9a3412;background:transparent}
+  .del{background:#fee2e2;color:#b91c1c;padding:6px 10px;font-size:13px}
+</style>
+</head>
+<body>
+<main>
+  <h1>番茄钟</h1>
+  <div class="timer">
+    <div id="clock">25:00</div>
+    <p id="status"></p>
+    <div class="controls">
+      <button id="toggle">开始</button>
+      <button id="reset" class="ghost">重置</button>
+    </div>
+  </div>
+  <section class="tasks">
+    <h2>任务清单</h2>
+    <form id="form">
+      <input id="text" maxlength="60" placeholder="添加一个任务" required>
+      <button type="submit">添加</button>
+    </form>
+    <ul id="list"></ul>
+  </section>
+</main>
+<script>
+const KEY = "tasks";
+const TOTAL = 25 * 60;
+let remaining = TOTAL;
+let timer = null;
+let tasks = [];
+const $ = (id) => document.getElementById(id);
+
+function renderClock() {
+  const m = String(Math.floor(remaining / 60)).padStart(2, "0");
+  const s = String(remaining % 60).padStart(2, "0");
+  $("clock").textContent = m + ":" + s;
+}
+
+function stopTimer() {
+  clearInterval(timer);
+  timer = null;
+  $("toggle").textContent = "开始";
+}
+
+function tick() {
+  remaining -= 1;
+  renderClock();
+  if (remaining <= 0) {
+    stopTimer();
+    remaining = 0;
+    renderClock();
+    $("status").textContent = "时间到！休息一下吧";
+  }
+}
+
+$("toggle").addEventListener("click", () => {
+  if (timer) {
+    stopTimer();
+    $("status").textContent = "已暂停";
+    return;
+  }
+  if (remaining <= 0) remaining = TOTAL;
+  $("status").textContent = "专注中";
+  $("toggle").textContent = "暂停";
+  timer = setInterval(tick, 1000);
+});
+
+$("reset").addEventListener("click", () => {
+  stopTimer();
+  remaining = TOTAL;
+  $("status").textContent = "";
+  renderClock();
+});
+
+function renderTasks() {
+  const list = $("list");
+  list.innerHTML = "";
+  if (!tasks.length) {
+    const li = document.createElement("li");
+    li.className = "empty";
+    li.textContent = "还没有任务";
+    list.appendChild(li);
+    return;
+  }
+  tasks.forEach((t) => {
+    const li = document.createElement("li");
+    if (t.done) li.className = "done";
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.checked = !!t.done;
+    checkbox.onchange = () => toggleTask(t.id);
+    const label = document.createElement("label");
+    label.textContent = t.text;
+    label.onclick = () => checkbox.click();
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "del";
+    del.textContent = "删除";
+    del.onclick = () => removeTask(t.id);
+    li.append(checkbox, label, del);
+    list.appendChild(li);
+  });
+}
+
+async function saveTasks() {
+  await window.appStorage.set(KEY, tasks);
+}
+
+async function toggleTask(id) {
+  tasks = tasks.map((t) => (t.id === id ? { ...t, done: !t.done } : t));
+  await saveTasks();
+  renderTasks();
+}
+
+async function removeTask(id) {
+  tasks = tasks.filter((t) => t.id !== id);
+  await saveTasks();
+  renderTasks();
+}
+
+$("form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const text = $("text").value.trim();
+  if (!text) return;
+  tasks.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), text, done: false });
+  $("text").value = "";
+  await saveTasks();
+  renderTasks();
+});
+
+(async () => {
+  const saved = await window.appStorage.get(KEY);
+  tasks = Array.isArray(saved) ? saved : [];
+  renderClock();
+  renderTasks();
+})();
+</script>
+</body>
+</html>

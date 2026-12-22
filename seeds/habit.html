@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>习惯打卡</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,-apple-system,"PingFang SC",sans-serif;background:#f0fdf4;color:#052e16}
+  main{max-width:520px;margin:0 auto;padding:20px 16px 40px}
+  h1{font-size:22px;margin:0 0 4px}
+  .today{color:#15803d;font-size:13px;margin:0 0 16px}
+  form{display:flex;gap:8px;margin-bottom:16px}
+  input{font:inherit;flex:1;min-width:0;padding:10px;border-radius:8px;border:1px solid #bbf7d0;background:#fff}
+  button{font:inherit;padding:10px 16px;border-radius:8px;border:none;cursor:pointer;background:#15803d;color:#fff}
+  ul{list-style:none;padding:0;margin:0;display:flex;flex-direction:column;gap:10px}
+  li{display:flex;align-items:center;gap:10px;background:#fff;border-radius:12px;padding:12px;box-shadow:0 1px 3px rgba(5,46,22,.08)}
+  li.empty{justify-content:center;color:#86efac;background:transparent;box-shadow:none}
+  .info{flex:1;min-width:0}
+  .name{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .meta{font-size:12px;color:#4d7c5f;margin-top:2px}
+  .check{background:#dcfce7;color:#166534;padding:8px 12px;font-size:13px}
+  .check.on{background:#15803d;color:#fff}
+  .del{background:#fee2e2;color:#b91c1c;padding:8px 10px;font-size:13px}
+</style>
+</head>
+<body>
+<main>
+  <h1>习惯打卡</h1>
+  <p class="today" id="today"></p>
+  <form id="form">
+    <input id="name" maxlength="30" placeholder="想坚持的习惯，如：喝够 8 杯水" required>
+    <button type="submit">添加</button>
+  </form>
+  <ul id="list"></ul>
+</main>
+<script>
+const KEY = "habits";
+let habits = [];
+const $ = (id) => document.getElementById(id);
+
+function dayKey(date) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return y + "-" + m + "-" + d;
+}
+
+function todayKey() {
+  return dayKey(new Date());
+}
+
+function streak(habit) {
+  const days = habit.days || {};
+  let count = 0;
+  const cursor = new Date();
+  if (!days[dayKey(cursor)]) cursor.setDate(cursor.getDate() - 1);
+  while (days[dayKey(cursor)]) {
+    count += 1;
+    cursor.setDate(cursor.getDate() - 1);
+  }
+  return count;
+}
+
+function render() {
+  $("today").textContent = "今天 " + todayKey();
+  const list = $("list");
+  list.innerHTML = "";
+  if (!habits.length) {
+    const li = document.createElement("li");
+    li.className = "empty";
+    li.textContent = "还没有习惯，添加一个开始打卡吧";
+    list.appendChild(li);
+    return;
+  }
+  const today = todayKey();
+  habits.forEach((h) => {
+    const li = document.createElement("li");
+    const info = document.createElement("div");
+    info.className = "info";
+    const name = document.createElement("div");
+    name.className = "name";
+    name.textContent = h.name;
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    const s = streak(h);
+    const total = Object.keys(h.days || {}).length;
+    meta.textContent = "连续 " + s + " 天 · 累计 " + total + " 天";
+    info.append(name, meta);
+    const done = !!(h.days && h.days[today]);
+    const check = document.createElement("button");
+    check.type = "button";
+    check.className = "check" + (done ? " on" : "");
+    check.textContent = done ? "已打卡" : "打卡";
+    check.onclick = () => toggle(h.id);
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "del";
+    del.textContent = "删除";
+    del.onclick = () => remove(h.id);
+    li.append(info, check, del);
+    list.appendChild(li);
+  });
+}
+
+async function save() {
+  await window.appStorage.set(KEY, habits);
+}
+
+async function toggle(id) {
+  const today = todayKey();
+  habits = habits.map((h) => {
+    if (h.id !== id) return h;
+    const days = { ...(h.days || {}) };
+    if (days[today]) delete days[today];
+    else days[today] = true;
+    return { ...h, days };
+  });
+  await save();
+  render();
+}
+
+async function remove(id) {
+  habits = habits.filter((h) => h.id !== id);
+  await save();
+  render();
+}
+
+$("form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const name = $("name").value.trim();
+  if (!name) return;
+  habits.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name, days: {} });
+  $("name").value = "";
+  await save();
+  render();
+});
+
+(async () => {
+  const saved = await window.appStorage.get(KEY);
+  habits = Array.isArray(saved) ? saved : [];
+  render();
+})();
+</script>
+</body>
+</html>
