@@ -17,7 +17,7 @@
 - UI 使用 Ant Design X（Bubble、ThoughtChain、Conversations、Sender、Welcome、Prompts）+ antd + lucide-react，布局和预览画布用 Tailwind 4
 - 多版本展示：预览工具栏横向版本条最多显示最近 3 个版本，正在查看的早期版本固定显示在最前（替换最早的一个最近版本），「更多」按钮紧跟最近版本之后；版本总数 > 3 时提供「更多」历史面板（搜索版本号/摘要、倒序滚动列表、当前/已发布/正在查看标记）；对话线程中当前版本卡片保持完整，历史版本卡片使用紧凑行（查看/回滚），避免版本多时对话被淹没
 - `lib/preview.ts` 预览注入（CSP + `appStorage` postMessage 桥接脚本）；`lib/bridge.ts` 服务端项目数据读写
-- `lib/verify/` 自动验收：`spec.ts` 流程/报告结构（前后端共用）+ 防放宽校验，`probe.ts` 注入候选页的执行探针，`runner.ts` 父页面视口内透明底层 iframe 执行器；`components/workspace/VerificationPanel.tsx` 展示检查项
+- `lib/verify/` 自动验收：`spec.ts` 流程/报告结构（前后端共用）+ 防放宽校验，`probe.ts` 注入候选页的执行探针，`runner.ts` 父页面可见验收小窗 + iframe 执行器；`components/workspace/VerificationPanel.tsx` 展示检查项
 - `lib/` db、auth、projects、llm、agent/（plan、generate、acceptance、attribution、patch）、verify/、bridge、limit
 - `seeds/` 预置项目
 - 工作台采用三栏布局（项目导航 / 对话线程 / 预览画布），左侧栏可折叠为图标栏（状态存 localStorage）并把空间让给对话与预览，移动端「对话 / 预览」切换；执行步骤持久化到 `runs.steps`，`GET /api/projects/:id` 返回 runs 与版本元数据，刷新后可还原计划、执行过程、版本产物卡片
@@ -59,7 +59,7 @@
 - 验收流程先于实现确定：来源是用户确认的计划验收标准或修改要求。HTML 生成后再调用一次模型，只负责把流程编译成操作步骤（`fill/click/press/select/expectText/expectVisible/expectHidden/expectCount/reload` + 定位器）。编译结果必须通过结构校验；保留的旧流程只能改定位器，断言/操作顺序/输入变化或删除旧流程会被拒绝，删除必须附带修改要求里的原话。修复时不允许删改任何流程；编译失败时修改/修复退回旧流程并标注，首次生成直接报错，不拿“没有流程的候选”冒充通过。
 - 通用检查：打开无未捕获错误且有实际可见内容；存储慢返回（900ms）时仍显示；存储读写被拒绝时仍能显示；项目已有数据时能打开。白屏判断基于真实布局/可见性（`innerText` 在 body 隐藏时会退回 textContent，必须先用布局判断）。
 - 流程执行：每条流程用独立内存测试存储从空数据开始，通过 `reload` 拆分重挂 iframe 验证持久化；操作前检查可见、未禁用、未被遮挡，断言轮询等待；页面未捕获错误直接失败。失败带 `code`：`target`（定位不到元素）、`assertion`（界面未达预期）、`app-error`、`timeout`，用于决定重绑流程还是修应用。
-- 执行环境：验收 iframe 在视口内但 `opacity:0`、`pointer-events:none`、置于底层（不能 `display:none` 或移出视口：Safari/WebKit 会节流离屏 iframe 的定时器，导致验收超时），沙箱无 `allow-same-origin`、与预览相同的 CSP；注入探针先于应用脚本执行并保存原生 API。隐藏/离屏 iframe 可能暂停 CSS 动画，验收样式仍把动画/过渡归零，避免元素停在 opacity:0 造成误报。页面在后台标签页时，等回到可见再开始下一项检查，避免 Safari 后台定时器节流。
+- 执行环境：验收 iframe 放在右下角可见的验收小窗里（460px 宽，内部 1280×800 布局后等比缩放；`pointer-events:none` 不拦截用户操作；`aria-hidden` 避免与对话区验收面板重复播报），让用户直接看到应用被自动操作，标题实时显示当前检查项和“通过后才保存版本”。不能 `display:none` 或移出视口：Safari/WebKit 会节流离屏 iframe 的定时器，导致验收超时。沙箱无 `allow-same-origin`、与预览相同的 CSP；注入探针先于应用脚本执行并保存原生 API。隐藏/离屏 iframe 可能暂停 CSS 动画，验收样式仍把动画/过渡归零，避免元素停在 opacity:0 造成误报。页面在后台标签页时，等回到可见再开始下一项检查，避免 Safari 后台定时器节流。
 - 失败处理：失败报告先落候选；若全是 `target` 且尚未重绑，按当前 HTML 重绑一次流程再验（同一候选、不改应用）；否则标记候选失败并带结构化失败（哪条流程、第几步、期望与实际）调用修复模型，生成下一候选；累计 2 次修复失败就结束任务，报错含具体失败，当前版本不变。候选不改变 `current_version_id`，只有 `accept` 才调用 `saveVersion` 并写入 `version_checks`（流程+报告）；回滚复制来源版本的流程与结果。
 - 断线与恢复：候选落库；页面关闭后 run 保持 running，下次打开项目由 `pendingCandidate` 自动继续验收；取消/验收器故障（`reject`）结束任务并清理待验收状态。
 - 验收的边界：只证明需求/计划里写明且被编译成流程的行为，不证明所有边界；因此还要用故障注入样本验证验收器能拦住坏结果、用真实模型多次运行统计通过率，而不是只靠一份通过报告。

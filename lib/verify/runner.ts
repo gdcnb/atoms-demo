@@ -46,6 +46,91 @@ const clone = <T,>(value: T): T => {
   }
 };
 
+let stageStyleReady = false;
+function ensureStageStyle() {
+  if (stageStyleReady || document.getElementById("atoms-verify-style")) return;
+  const style = document.createElement("style");
+  style.id = "atoms-verify-style";
+  style.textContent = "@keyframes atoms-verify-spin{to{transform:rotate(360deg)}}";
+  document.head.appendChild(style);
+  stageStyleReady = true;
+}
+
+// 让验收过程可见：右下角的小窗口里直接显示正在被操作的候选页面。
+// 必须留在视口内（WebKit 会节流离屏 iframe 的定时器），同时不拦截用户点击。
+class VerifyStage {
+  readonly screen: HTMLDivElement;
+  private root: HTMLDivElement;
+  private label: HTMLSpanElement;
+  private slot: HTMLDivElement;
+  private readonly onResize = () => this.resize();
+
+  constructor() {
+    ensureStageStyle();
+    this.root = document.createElement("div");
+    this.root.dataset.verifyStage = "1";
+    this.root.setAttribute("aria-hidden", "true");
+    Object.assign(this.root.style, {
+      position: "fixed",
+      right: "16px",
+      bottom: "16px",
+      width: "min(460px, calc(100vw - 24px))",
+      zIndex: "30",
+      overflow: "hidden",
+      pointerEvents: "none",
+      background: "#fff",
+      borderRadius: "14px",
+      border: "1px solid #e2e8f0",
+      boxShadow: "0 12px 32px rgba(15,23,42,0.18)",
+      fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+      color: "#0f172a",
+    });
+    const header = document.createElement("div");
+    Object.assign(header.style, {
+      display: "flex", alignItems: "center", gap: "8px", height: "34px", padding: "0 12px",
+      background: "#f8fafc", borderBottom: "1px solid #e2e8f0", fontSize: "12px", fontWeight: "600",
+    });
+    const spinner = document.createElement("span");
+    Object.assign(spinner.style, {
+      width: "12px", height: "12px", borderRadius: "50%", flexShrink: "0",
+      border: "2px solid #ccfbf1", borderTopColor: "#0f766e",
+      animation: "atoms-verify-spin 0.9s linear infinite",
+    });
+    this.label = document.createElement("span");
+    this.label.textContent = "正在准备自动验收…";
+    Object.assign(this.label.style, { minWidth: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+    const badge = document.createElement("span");
+    badge.textContent = "通过后才保存版本";
+    Object.assign(badge.style, { marginLeft: "auto", flexShrink: "0", fontSize: "11px", fontWeight: "500", color: "#64748b" });
+    header.append(spinner, this.label, badge);
+
+    this.slot = document.createElement("div");
+    Object.assign(this.slot.style, { width: "100%", aspectRatio: "16 / 10", overflow: "hidden", background: "#fff", position: "relative" });
+    this.screen = document.createElement("div");
+    Object.assign(this.screen.style, { width: "1280px", height: "800px", transformOrigin: "top left", position: "absolute", left: "0", top: "0" });
+    this.slot.appendChild(this.screen);
+    this.root.append(header, this.slot);
+    document.body.appendChild(this.root);
+    this.resize();
+    requestAnimationFrame(this.onResize);
+    window.addEventListener("resize", this.onResize);
+  }
+
+  setLabel(text: string) {
+    this.label.textContent = text;
+  }
+
+  private resize() {
+    const width = this.slot.clientWidth;
+    if (width > 0) this.screen.style.transform = `scale(${width / 1280})`;
+  }
+
+  destroy() {
+    window.removeEventListener("resize", this.onResize);
+    this.root.remove();
+  }
+}
+
 // 一次 iframe 会话：测试存储 + 探针指令通道；只使用 postMessage，不依赖 allow-same-origin
 class FrameSession {
   private iframe: HTMLIFrameElement;
@@ -56,7 +141,7 @@ class FrameSession {
   private destroyed = false;
   private readonly onMessage = (event: MessageEvent) => this.handleMessage(event);
 
-  constructor(html: string, store: Record<string, unknown>, behavior: StorageBehavior) {
+  constructor(html: string, store: Record<string, unknown>, behavior: StorageBehavior, mountTarget: HTMLElement) {
     this.store = store;
     this.behavior = behavior;
     this.iframe = document.createElement("iframe");
@@ -64,18 +149,12 @@ class FrameSession {
     this.iframe.setAttribute("aria-hidden", "true");
     this.iframe.tabIndex = -1;
     this.iframe.title = "自动验收";
-    // 必须在视口内且真正参与布局：Safari/WebKit 会大幅节流离屏 iframe 的定时器，
-    // 导致验收轮询超时；用 opacity:0 + 置于底层隐藏，不拦截点击
+    // 挂到可见的验收小窗里（按比例缩放），页面内仍是 1280×800 布局
     Object.assign(this.iframe.style, {
-      position: "fixed",
-      left: "0",
-      top: "0",
       width: "1280px",
       height: "800px",
       border: "0",
-      opacity: "0",
-      pointerEvents: "none",
-      zIndex: "-1",
+      display: "block",
       background: "#fff",
     });
     window.addEventListener("message", this.onMessage);
@@ -87,7 +166,7 @@ class FrameSession {
       }, { once: true });
     });
     this.iframe.srcdoc = withVerifyRuntime(html);
-    document.body.appendChild(this.iframe);
+    mountTarget.appendChild(this.iframe);
     this.loaded = loaded;
   }
 
@@ -226,22 +305,27 @@ export async function verifyCandidate(options: VerifyOptions): Promise<Verificat
   let active: FrameSession | null = null;
   const mounted: FrameSession[] = [];
   const aborted = () => Boolean(signal?.aborted);
+  const stage = new VerifyStage();
   // Safari 在后台标签页会节流定时器；页面不可见时等用户回来再开始下一项检查
   const waitUntilVisible = async () => {
-    if (document.visibilityState !== "hidden") return;
+    if (document.visibilityState !== "hidden" || aborted()) return;
     await new Promise<void>((resolve) => {
+      const done = () => {
+        document.removeEventListener("visibilitychange", onChange);
+        signal?.removeEventListener("abort", done);
+        resolve();
+      };
       const onChange = () => {
-        if (document.visibilityState !== "hidden") {
-          document.removeEventListener("visibilitychange", onChange);
-          resolve();
-        }
+        if (document.visibilityState !== "hidden") done();
       };
       document.addEventListener("visibilitychange", onChange);
+      signal?.addEventListener("abort", done, { once: true });
     });
   };
 
   const emit = (check: VerificationCheck) => {
     checks.push(check);
+    stage.setLabel(check.status === "passed" ? `已通过：${check.title}` : check.status === "failed" ? `未通过：${check.title}` : `已跳过：${check.title}`);
     onProgress?.({
       id: check.id,
       title: check.title,
@@ -251,6 +335,7 @@ export async function verifyCandidate(options: VerifyOptions): Promise<Verificat
     });
   };
   const begin = (id: string, title: string, kind: VerificationCheck["kind"], criterion?: string) => {
+    stage.setLabel(`正在检查：${title}`);
     onProgress?.({ id, title, kind, status: "running", ...(criterion ? { detail: criterion } : {}) });
   };
 
@@ -299,7 +384,7 @@ export async function verifyCandidate(options: VerifyOptions): Promise<Verificat
 
   const mount = async (store: Record<string, unknown>, behavior: Partial<StorageBehavior> = {}) => {
     active?.destroy();
-    active = new FrameSession(html, store, { delayMs: 0, failGet: false, failSet: false, ...behavior });
+    active = new FrameSession(html, store, { delayMs: 0, failGet: false, failSet: false, ...behavior }, stage.screen);
     mounted.push(active);
     await active.ready();
     return active;
@@ -401,6 +486,7 @@ export async function verifyCandidate(options: VerifyOptions): Promise<Verificat
     });
   } finally {
     for (const session of mounted) session.destroy();
+    stage.destroy();
   }
 
   const ok = checks.some((c) => c.status === "passed" && c.kind !== "infra") && checks.every((c) => c.status !== "failed");
