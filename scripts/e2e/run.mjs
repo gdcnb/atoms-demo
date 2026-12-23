@@ -75,6 +75,10 @@ try {
       LLM_API_KEY: "test",
       LLM_MODEL: "mock",
       LLM_REASONING_EFFORT: "",
+      // 故障注入场景会多次触发验证/修复调用，测试环境放宽限额，避免互相影响
+      LIMIT_PER_OWNER: "100",
+      LIMIT_PER_IP: "1000",
+      LIMIT_TOTAL: "1000",
     },
   });
   await waitFor(baseUrl);

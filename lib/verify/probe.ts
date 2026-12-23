@@ -271,8 +271,14 @@ const SCRIPT = `(() => {
     var y = rect.top + rect.height / 2;
     var top = document.elementFromPoint(x, y);
     if (top && !(top === el || el.contains(top) || top.contains(el))) {
-      var cover = top.tagName.toLowerCase() + (top.id ? "#" + top.id : "");
-      throw new Error("元素被「" + cover + "」遮挡，无法点击");
+      var cls = typeof top.className === "string" && top.className.trim()
+        ? "." + top.className.trim().split(/\s+/).slice(0, 2).join(".")
+        : "";
+      var coverText = norm(top.innerText || top.textContent || "").slice(0, 20);
+      var cover = top.tagName.toLowerCase() + (top.id ? "#" + top.id : "") + cls + (coverText ? "「" + coverText + "」" : "");
+      var blocked = new Error("元素被「" + cover + "」遮挡，无法点击");
+      blocked.code = "overlay";
+      throw blocked;
     }
     var opts = { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y };
     if (window.PointerEvent) el.dispatchEvent(new PointerEvent("pointerdown", opts));
@@ -365,7 +371,7 @@ const SCRIPT = `(() => {
         }
         if (Date.now() - overall > 20000) return { ok: false, stepIndex: i, message: "验收步骤执行超时", code: "timeout" };
       } catch (err) {
-        return { ok: false, stepIndex: i, message: errText(err), errors: errors.slice(-3), code: "unknown" };
+        return { ok: false, stepIndex: i, message: errText(err), errors: errors.slice(-3), code: (err && err.code) || "unknown" };
       }
     }
     await sleep(120);

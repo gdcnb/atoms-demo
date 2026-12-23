@@ -35,7 +35,7 @@ with sync_playwright() as p:
     page.goto("about:blank")
     page.goto(BASE + "/#" + pid)
     page.get_by_role("button", name="直接生成").click()
-    page.get_by_text("自动验收连续 3 次未通过").first.wait_for(timeout=45000)
+    page.get_by_text("自动验收连续 2 次未通过").first.wait_for(timeout=45000)
     d = detail_of(page, pid)
     assert d["versions"] == [], d["versions"]
     assert d["project"]["current_version_id"] is None
@@ -45,7 +45,7 @@ with sync_playwright() as p:
     assert "没有看到文字「saved」" in failed_run["error"], failed_run["error"]
     assert failed_run["verification"]["ok"] is False
     assert any(c["id"] == "flow-save" and c["status"] == "failed" for c in failed_run["verification"]["checks"])
-    print("1. dead button caught by acceptance flow; no version after 3 failed attempts")
+    print("1. dead button caught by acceptance flow; no version after 2 failed attempts")
     ctx.close()
 
     # 场景二：改坏交互 —— 修改后的候选连续验收失败，当前版本保持上一个可用版本
@@ -62,7 +62,7 @@ with sync_playwright() as p:
     current_before = before["project"]["current_version_id"]
     page.get_by_placeholder("描述要修改的地方").fill("改坏交互")
     page.get_by_role("button", name="发送").click()
-    page.get_by_text("自动验收连续 3 次未通过").first.wait_for(timeout=50000)
+    page.get_by_text("自动验收连续 2 次未通过").first.wait_for(timeout=50000)
     after = detail_of(page, pid)
     assert [v["seq"] for v in after["versions"]] == [1], after["versions"]
     assert after["project"]["current_version_id"] == current_before
@@ -101,7 +101,7 @@ with sync_playwright() as p:
     page.goto("about:blank")
     page.goto(BASE + "/#" + pid)
     page.get_by_role("button", name="直接生成").click()
-    page.get_by_text("自动验收连续 3 次未通过").first.wait_for(timeout=50000)
+    page.get_by_text("自动验收连续 2 次未通过").first.wait_for(timeout=50000)
     d = detail_of(page, pid)
     assert d["versions"] == [], d["versions"]
     failed = [r for r in d["runs"] if r["kind"] == "generate"][-1]
@@ -116,7 +116,7 @@ with sync_playwright() as p:
     page.goto("about:blank")
     page.goto(BASE + "/#" + pid)
     page.get_by_role("button", name="直接生成").click()
-    page.get_by_text("自动验收连续 3 次未通过").first.wait_for(timeout=50000)
+    page.get_by_text("自动验收连续 2 次未通过").first.wait_for(timeout=50000)
     d = detail_of(page, pid)
     assert d["versions"] == [], d["versions"]
     failed = [r for r in d["runs"] if r["kind"] == "generate"][-1]
@@ -131,7 +131,7 @@ with sync_playwright() as p:
     page.goto("about:blank")
     page.goto(BASE + "/#" + pid)
     page.get_by_role("button", name="直接生成").click()
-    page.get_by_text("自动验收连续 3 次未通过").first.wait_for(timeout=50000)
+    page.get_by_text("自动验收连续 2 次未通过").first.wait_for(timeout=50000)
     d = detail_of(page, pid)
     assert d["versions"] == [], d["versions"]
     failed = [r for r in d["runs"] if r["kind"] == "generate"][-1]
@@ -174,6 +174,44 @@ with sync_playwright() as p:
     page.get_by_role("textbox", name="步骤 1", exact=True).wait_for(timeout=15000)
     page.get_by_role("button", name="确认并生成").wait_for(timeout=5000)
     print("8. canceled generation restores editable plan instead of locking the composer")
+    ctx.close()
+
+    # 场景九：大部分流程通过但有 1 项未通过 —— 先保存为“可用但有待处理项”的版本，并支持一键预填修复要求
+    ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+    page = ctx.new_page()
+    pid = create_project(page, "部分通过应用")
+    page.goto("about:blank")
+    page.goto(BASE + "/#" + pid)
+    page.get_by_role("button", name="直接生成").click()
+    frame = page.frame_locator("iframe[title='应用预览']")
+    frame.locator("h1").filter(has_text="v1").wait_for(timeout=30000)
+    d = detail_of(page, pid)
+    assert [v["seq"] for v in d["versions"]] == [1], d["versions"]
+    assert d["versions"][0]["verification"]["verdict"] == "partial", d["versions"][0]["verification"]
+    assert [r["status"] for r in d["runs"] if r["kind"] == "generate"] == ["succeeded"]
+    page.get_by_text("当前版本可用，但还有 1 项验收未通过").first.wait_for(timeout=5000)
+    page.get_by_role("button", name="修复未通过项").first.click()
+    page.wait_for_function(
+        "() => Array.from(document.querySelectorAll('textarea')).some(t => t.value.includes('完美结果'))",
+        timeout=5000,
+    )
+    print("9. partial pass saved with warnings and prefilled targeted fix prompt")
+    ctx.close()
+
+    # 场景十：应用差一处文案 —— 补丁修复基于已有 HTML，不整份重写
+    ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+    page = ctx.new_page()
+    pid = create_project(page, "需要补丁应用")
+    page.goto("about:blank")
+    page.goto(BASE + "/#" + pid)
+    page.get_by_role("button", name="直接生成").click()
+    frame = page.frame_locator("iframe[title='应用预览']")
+    frame.locator("h1").filter(has_text="v1").wait_for(timeout=30000)
+    d = detail_of(page, pid)
+    assert [v["seq"] for v in d["versions"]] == [1], d["versions"]
+    assert d["versions"][0]["verification"]["verdict"] == "passed"
+    assert frame.locator("h1").inner_text() == "v1", "补丁修复不应重写整份 HTML"
+    print("10. patch repair preserved the existing artifact and passed")
     ctx.close()
 
     browser.close()

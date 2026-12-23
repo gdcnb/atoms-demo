@@ -18,6 +18,7 @@ import { withRuntime } from "@/lib/preview";
 import PublishControl from "./PublishControl";
 import VersionSwitcher from "./VersionSwitcher";
 import type { LiveVerification, ProjectDetail, Publication, Version } from "./types";
+import type { VerificationReport } from "@/lib/verify/spec";
 import { cn, formatTime } from "./utils";
 
 type Props = {
@@ -35,6 +36,7 @@ type Props = {
   appError: string;
   onFixError: () => void;
   verifying?: LiveVerification | null;
+  onFixIssues?: (report?: VerificationReport | null) => void;
   publication?: Publication | null;
   publishing: boolean;
   onPublish: () => void | Promise<void>;
@@ -59,6 +61,7 @@ export default function PreviewPane({
   appError,
   onFixError,
   verifying,
+  onFixIssues,
   publication,
   publishing,
   onPublish,
@@ -187,6 +190,33 @@ export default function PreviewPane({
           </div>
         </div>
       </div>
+
+      {current?.verification?.verdict === "partial"
+        && shown?.id === current.id
+        && verifying?.status !== "running"
+        && (() => {
+          const failedCount = current.verification!.checks.filter((c) => c.status === "failed").length;
+          return (
+            <div
+              role="status"
+              className="flex flex-wrap items-center gap-2 border-b border-warn/20 bg-warn-soft px-4 py-2 text-xs text-warn"
+            >
+              <CircleAlert size={14} className="shrink-0" aria-hidden="true" />
+              <span className="min-w-0 flex-1">
+                当前版本可用，但还有 {failedCount} 项验收未通过，可以继续试用或让 AI 定向修复。
+              </span>
+              {onFixIssues && (
+                <button
+                  type="button"
+                  onClick={() => onFixIssues(current.verification)}
+                  className="shrink-0 rounded-lg bg-warn px-2.5 py-1 font-medium text-white transition hover:opacity-90"
+                >
+                  修复未通过项
+                </button>
+              )}
+            </div>
+          );
+        })()}
 
       {verifying?.status === "running" && (
         <div

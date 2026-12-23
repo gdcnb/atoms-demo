@@ -71,7 +71,7 @@ with sync_playwright() as p:
     page.get_by_role("button", name="直接生成").click()
     frame = page.frame_locator("iframe[title='应用预览']")
     # 生成的候选运行报错：验收不通过并由模型修复，修好的候选直接成为版本 1
-    frame.locator("h1").filter(has_text="fixed").wait_for(timeout=25000)
+    frame.locator("h1").filter(has_text="fixed").wait_for(timeout=40000)
     print("5. runtime error repaired before version was accepted")
     detail = page.evaluate("async (id) => (await (await fetch(`/api/projects/${id}`)).json())", broken_id)
     assert [v["seq"] for v in detail["versions"]] == [1], detail["versions"]

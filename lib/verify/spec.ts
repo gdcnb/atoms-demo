@@ -24,11 +24,15 @@ export type VerifyStep =
   | { act: "expectCount"; target: Locator; equals?: number; min?: number; max?: number }
   | { act: "reload" };
 
+export type FlowSource = "core" | "existing" | "added";
+
 export type AcceptanceFlow = {
   id: string;
   title: string;
   criterion?: string;
   steps: VerifyStep[];
+  // core=首次生成；existing=修改前已有的回归流程；added=本次修改新增的流程
+  source?: FlowSource;
 };
 
 export type RemovedFlow = {
@@ -44,22 +48,26 @@ export type CompileResult = {
   note?: string;
 };
 
-export type FailureCode = "target" | "assertion" | "app-error" | "timeout" | "unknown";
+export type FailureCode = "target" | "overlay" | "assertion" | "app-error" | "timeout" | "unknown";
 
 export type VerificationCheck = {
   id: string;
   title: string;
   kind: "generic" | "flow" | "infra";
   criterion?: string;
+  flowId?: string;
   status: "running" | "passed" | "failed" | "skipped";
   detail?: string;
   errors?: string[];
-  // 失败归因：target=定位不到元素（先重绑流程，不急着改应用）；assertion=界面上没有达到预期
+  // 失败归因：target/overlay 先修流程；assertion 也要先确认流程是否漏了操作
   code?: FailureCode;
 };
 
+export type Verdict = "passed" | "partial" | "blocked";
+
 export type VerificationReport = {
   ok: boolean;
+  verdict: Verdict;
   durationMs: number;
   flowsCount: number;
   checks: VerificationCheck[];
@@ -175,6 +183,7 @@ export function normalizeFlows(value: unknown): { flows: AcceptanceFlow[] } | { 
     if (!title) return { error: `流程 ${id} 缺少标题` };
     const criterion = source.criterion === undefined ? undefined : text(source.criterion, 200);
     if (source.criterion !== undefined && !criterion) return { error: `流程 ${id} 的验收标准不合法` };
+    const flowSource = source.source === "core" || source.source === "existing" || source.source === "added" ? source.source : undefined;
     if (!Array.isArray(source.steps) || !source.steps.length) return { error: `流程 ${id} 没有操作步骤` };
     if (source.steps.length > MAX_STEPS) return { error: `流程 ${id} 步骤超过 ${MAX_STEPS} 步` };
     const steps: VerifyStep[] = [];
@@ -183,7 +192,7 @@ export function normalizeFlows(value: unknown): { flows: AcceptanceFlow[] } | { 
       if (!step) return { error: `流程 ${id} 有无法识别的步骤` };
       steps.push(step);
     }
-    flows.push({ id, title, ...(criterion ? { criterion } : {}), steps });
+    flows.push({ id, title, ...(criterion ? { criterion } : {}), ...(flowSource ? { source: flowSource } : {}), steps });
   }
   return { flows };
 }
@@ -380,6 +389,27 @@ export function parseReviewOutput(raw: string, previous: AcceptanceFlow[]): { fl
   return { error: lastError };
 }
 
+// 三级结论：硬检查（通用运行检查）全过且至少一条流程通过才可用；
+// 全部流程通过=完整通过，部分流程失败=可用但有未通过项，硬检查失败或无流程通过=不可用
+export function computeVerdict(checks: VerificationCheck[]): Verdict {
+  if (checks.some((c) => c.kind === "generic" && c.status === "failed")) return "blocked";
+  if (checks.some((c) => c.kind === "infra" && c.status === "failed")) return "blocked";
+  const flows = checks.filter((c) => c.kind === "flow");
+  const flowPassed = flows.some((c) => c.status === "passed");
+  const flowFailed = flows.some((c) => c.status === "failed");
+  if (flowFailed && !flowPassed) return "blocked";
+  if (checks.some((c) => c.status === "failed")) return flowPassed ? "partial" : "blocked";
+  if (flows.length && !flowPassed) return "blocked";
+  return "passed";
+}
+
+// 修改/修复时，原有回归流程失败不允许替换当前版本；本次新增流程失败可先交付为“有未通过项”
+export function hasRegressionFailure(report: VerificationReport, flows: AcceptanceFlow[]): boolean {
+  const existing = new Set(flows.filter((f) => f.source === "existing").map((f) => f.id));
+  if (!existing.size) return false;
+  return report.checks.some((c) => c.kind === "flow" && c.status === "failed" && c.flowId && existing.has(c.flowId));
+}
+
 export function sanitizeVerificationReport(value: unknown): VerificationReport | null {
   if (!value || typeof value !== "object") return null;
   const source = value as Record<string, unknown>;
@@ -394,24 +424,27 @@ export function sanitizeVerificationReport(value: unknown): VerificationReport |
     const status = item.status === "passed" || item.status === "failed" || item.status === "skipped" ? item.status : null;
     if (!id || !title || !status) return null;
     const criterion = item.criterion === undefined ? undefined : text(item.criterion, 200);
+    const flowId = item.flowId === undefined ? undefined : text(item.flowId, 80);
     const detail = item.detail === undefined ? undefined : typeof item.detail === "string" ? item.detail.slice(0, 1000) : undefined;
     const errors = Array.isArray(item.errors)
       ? item.errors.filter((e): e is string => typeof e === "string").slice(0, 5).map((e) => e.slice(0, 300))
       : undefined;
-    const code = item.code === "target" || item.code === "assertion" || item.code === "app-error" || item.code === "timeout"
+    const code = item.code === "target" || item.code === "overlay" || item.code === "assertion" || item.code === "app-error" || item.code === "timeout"
       ? item.code
       : undefined;
     checks.push({
       id, title, kind, status,
       ...(criterion ? { criterion } : {}),
+      ...(flowId ? { flowId } : {}),
       ...(detail ? { detail } : {}),
       ...(errors?.length ? { errors } : {}),
       ...(code ? { code } : {}),
     });
   }
-  const ok = checks.some((c) => c.status === "passed") && checks.every((c) => c.status !== "failed");
+  const verdict = computeVerdict(checks);
   return {
-    ok,
+    ok: verdict === "passed",
+    verdict,
     durationMs: typeof source.durationMs === "number" && Number.isFinite(source.durationMs) ? Math.max(0, Math.round(source.durationMs)) : 0,
     flowsCount: typeof source.flowsCount === "number" && Number.isInteger(source.flowsCount) ? Math.min(MAX_FLOWS, Math.max(0, source.flowsCount)) : 0,
     checks,

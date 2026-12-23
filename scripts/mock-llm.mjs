@@ -90,6 +90,17 @@ const brokenScenarios = [
 ];
 const brokenPage = (text) => brokenScenarios.find(([key]) => text.includes(key))?.[1];
 
+// 首版点击后显示 draft，流程期望 saved；补丁只需把 draft 改成 saved，页面其余部分应保持原样
+const needPatchPage = () => marked("v1").replace('out.textContent = "saved";', 'out.textContent = "draft";');
+
+const PATCH_DRAFT_TO_SAVED = [
+  "<<<<<<< SEARCH",
+  '    out.textContent = "draft";',
+  "=======",
+  '    out.textContent = "saved";',
+  ">>>>>>> REPLACE",
+].join("\n");
+
 function sse(res, content) {
   res.write(`data: ${JSON.stringify({ choices: [{ delta: { content }, finish_reason: null }] })}\n\n`);
   res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 10, completion_tokens: 5 } })}\n\n`);
@@ -162,12 +173,22 @@ http.createServer(async (req, res) => {
   if (system.includes("自动化验收工程师")) {
     // 错定位应用：第一次编译故意给一个不存在的选择器，修正时按当前页面改回 #save
     const wrongTarget = allUser.includes("错定位应用") && !allUser.includes("#nope");
-    return sse(res, JSON.stringify(saveFlow(wrongTarget ? "#nope" : "#save")));
+    const result = saveFlow(wrongTarget ? "#nope" : "#save");
+    if (allUser.includes("部分通过应用")) {
+      result.flows.push({
+        id: "extra-check",
+        title: "额外检查（模拟未通过项）",
+        criterion: "额外要求",
+        steps: [{ act: "expectText", contains: "完美结果" }],
+      });
+    }
+    return sse(res, JSON.stringify(result));
   }
 
   // 补丁请求：修改补丁（修改流首选）与修复补丁（生成重试）按用户消息结尾区分
   if (system.includes("SEARCH/REPLACE")) {
     if (allUser.includes("改坏交互")) return sse(res, BAD_PATCH);
+    if (allUser.includes("需要补丁应用")) return sse(res, PATCH_DRAFT_TO_SAVED);
     if (allUser.includes("修改补丁")) {
       if (firstUser.includes("改坏补丁")) return sse(res, BAD_PATCH);
       return sse(res, MODIFY_PATCH);
@@ -203,6 +224,7 @@ http.createServer(async (req, res) => {
   if (firstUser.includes("失败回退应用")) return sse(res, isRetry ? marked("fallback") : marked("v1", true));
   if (firstUser.includes("双失败应用")) return sse(res, marked("v1", true)); // 重试也违规 → 最终失败
   if (firstUser.includes("出错应用")) return sse(res, `<!DOCTYPE html><html><body><h1>broken</h1><script>throw new Error("测试报错")</script></body></html>`);
+  if (firstUser.includes("需要补丁应用")) return sse(res, needPatchPage());
   const broken = brokenPage(firstUser);
   if (broken) return sse(res, broken);
   return sse(res, marked("v1"));

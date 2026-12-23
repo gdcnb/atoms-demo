@@ -1,6 +1,6 @@
 import { headers } from "next/headers";
 import { compileAcceptance, reviewAcceptance } from "@/lib/agent/acceptance";
-import { fix } from "@/lib/agent/generate";
+import { repair } from "@/lib/agent/generate";
 import { getOwnerId } from "@/lib/auth";
 import { getProject } from "@/lib/projects";
 import {
@@ -66,7 +66,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   const failed = report.checks.filter((c) => c.status === "failed");
   // 定位不到元素或界面断言没通过，都可能只是验收流程漏了“进入订单/埋点视图”这类操作；
   // 先做一次受保护的流程修正（原有断言一个都不能少或改），确认是应用问题才修应用
-  const reviewable = failed.length > 0 && failed.every((c) => c.code === "target" || c.code === "assertion");
+  const reviewable = failed.length > 0 && failed.every((c) => c.code === "target" || c.code === "assertion" || c.code === "overlay");
 
   // 候选上还没有失败报告 ⇒ 还没试过“先修验收流程”
   if (reviewable && !candidate.report) {
@@ -127,7 +127,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   return sse(async (emit) => {
     try {
       emit("run", { id: runId });
-      const html = await fix({
+      const html = await repair({
         error: failureSummary,
         html: candidate.html,
         history,

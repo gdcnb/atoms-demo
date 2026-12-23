@@ -2,7 +2,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  computeVerdict,
   describeStep,
+  hasRegressionFailure,
   normalizeFlows,
   parseCompileOutput,
   parseReviewOutput,
@@ -173,4 +175,52 @@ test("验收流程修正：保留标题与标准原文", () => {
   const parsed = parseReviewOutput(review(fixed), prev);
   assert.ok("flows" in parsed);
   assert.equal(parsed.flows[0].title, "下单后能看订单");
+});
+
+const check = (id, kind, status, extra = {}) => ({ id, title: id, kind, status, ...extra });
+
+test("三级结论：硬检查失败或没有流程通过=不可用", () => {
+  assert.equal(computeVerdict([check("open", "generic", "failed"), check("flow-a", "flow", "passed")]), "blocked");
+  assert.equal(computeVerdict([check("open", "generic", "passed"), check("flow-a", "flow", "failed")]), "blocked");
+  assert.equal(computeVerdict([check("open", "generic", "passed"), check("flow-a", "flow", "failed"), check("infra", "infra", "failed")]), "blocked");
+});
+
+test("三级结论：通用全过且部分流程通过=可用但有未通过项", () => {
+  assert.equal(computeVerdict([
+    check("open", "generic", "passed"),
+    check("flow-a", "flow", "passed"),
+    check("flow-b", "flow", "failed", { code: "assertion" }),
+  ]), "partial");
+  assert.equal(computeVerdict([check("open", "generic", "passed"), check("flow-a", "flow", "passed")]), "passed");
+});
+
+test("修改回归流程失败和新增流程失败区分开", () => {
+  const flows = [
+    { id: "a", title: "A", source: "existing", steps: [{ act: "reload" }] },
+    { id: "b", title: "B", source: "added", steps: [{ act: "reload" }] },
+  ];
+  const report = (failedId) => ({
+    ok: false,
+    verdict: "partial",
+    durationMs: 1,
+    flowsCount: 2,
+    checks: [check(`flow-${failedId}`, "flow", "failed", { flowId: failedId })],
+  });
+  assert.equal(hasRegressionFailure(report("a"), flows), true);
+  assert.equal(hasRegressionFailure(report("b"), flows), false);
+});
+
+test("报告清洗会计算三级结论并保留 overlay 归因", () => {
+  const partial = sanitizeVerificationReport({
+    ok: true,
+    checks: [
+      { id: "open", title: "打开", kind: "generic", status: "passed" },
+      { id: "flow-a", title: "A", kind: "flow", flowId: "a", status: "passed" },
+      { id: "flow-b", title: "B", kind: "flow", flowId: "b", status: "failed", code: "overlay", detail: "被 b 遮挡" },
+    ],
+  });
+  assert.equal(partial.verdict, "partial");
+  assert.equal(partial.ok, false);
+  assert.equal(partial.checks[2].code, "overlay");
+  assert.equal(partial.checks[2].flowId, "b");
 });

@@ -12,6 +12,7 @@ import {
   Loader2,
   PackageOpen,
   RotateCcw,
+  Wrench,
 } from "lucide-react";
 import VerificationPanel from "./VerificationPanel";
 import type { LiveVerification, Run, Version } from "./types";
@@ -23,15 +24,20 @@ export function VersionCard({
   isPublished = false,
   onView,
   onRequestRollback,
+  onFixIssues,
 }: {
   version: Version;
   currentVersionId?: string | null;
   isPublished?: boolean;
   onView: (id: string) => void;
   onRequestRollback: (version: Version) => void;
+  onFixIssues?: () => void;
 }) {
   const isCurrent = version.id === currentVersionId;
   const isRollback = version.summary.startsWith("回滚自版本");
+  const passed = version.verification?.checks.filter((c) => c.status === "passed").length ?? 0;
+  const failedChecks = version.verification?.checks.filter((c) => c.status === "failed") ?? [];
+  const partial = version.verification?.verdict === "partial";
 
   // 非当前版本在长对话里使用紧凑行，避免版本卡片淹没对话
   if (!isCurrent) {
@@ -46,6 +52,9 @@ export function VersionCard({
         )}
         {version.verification?.ok && (
           <span className="shrink-0 rounded-full bg-brand-soft px-1.5 py-0.5 text-[10px] font-medium text-brand">已验收</span>
+        )}
+        {partial && (
+          <span className="shrink-0 rounded-full bg-warn-soft px-1.5 py-0.5 text-[10px] font-medium text-warn">部分通过</span>
         )}
         <span className="min-w-0 flex-1 truncate text-xs text-ink" title={version.summary}>{version.summary}</span>
         <span className="hidden shrink-0 text-[11px] text-faint sm:inline">{formatTime(version.created_at)}</span>
@@ -76,7 +85,7 @@ export function VersionCard({
   }
 
   return (
-    <div className="mt-3 rounded-xl border border-brand/20 bg-brand-soft/60 p-3.5">
+    <div className={cn("mt-3 rounded-xl border p-3.5", partial ? "border-warn/25 bg-warn-soft/50" : "border-brand/20 bg-brand-soft/60")}>
       <div className="flex flex-wrap items-center gap-2">
         <span className="inline-flex items-center gap-1.5 rounded-lg bg-white px-2 py-1 text-xs font-semibold text-brand shadow-[0_1px_2px_rgba(15,23,42,0.05)]">
           {isRollback ? <History size={13} aria-hidden="true" /> : <PackageOpen size={13} aria-hidden="true" />}
@@ -91,7 +100,15 @@ export function VersionCard({
             className="rounded-full bg-white px-2 py-0.5 text-[11px] font-medium text-brand"
             title={version.verification.checks.filter((c) => c.status === "passed").map((c) => c.title).join("、")}
           >
-            已通过 {version.verification.checks.filter((c) => c.status === "passed").length} 项自动验收
+            已通过 {passed} 项自动验收
+          </span>
+        )}
+        {partial && (
+          <span
+            className="rounded-full bg-white px-2 py-0.5 text-[11px] font-medium text-warn"
+            title={failedChecks.map((c) => c.title).join("、")}
+          >
+            可用 · 已通过 {passed} 项，{failedChecks.length} 项待处理
           </span>
         )}
         <span className="text-[11px] text-faint">{formatTime(version.created_at)}</span>
@@ -107,6 +124,16 @@ export function VersionCard({
           <Eye size={13} aria-hidden="true" />
           查看此版本
         </button>
+        {partial && onFixIssues && (
+          <button
+            type="button"
+            onClick={onFixIssues}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-warn px-2.5 py-1.5 text-xs font-medium text-white transition hover:opacity-90"
+          >
+            <Wrench size={13} aria-hidden="true" />
+            修复未通过项
+          </button>
+        )}
       </div>
     </div>
   );
@@ -123,6 +150,7 @@ type RunBlockProps = {
   onRetry?: () => void;
   retrying?: boolean;
   verification?: LiveVerification | null;
+  onFixIssues?: () => void;
 };
 
 export default function RunBlock({
@@ -136,6 +164,7 @@ export default function RunBlock({
   onRetry,
   retrying = false,
   verification,
+  onFixIssues,
 }: RunBlockProps) {
   const [open, setOpen] = useState(true);
   const running = run.status === "running";
@@ -182,6 +211,12 @@ export default function RunBlock({
       description,
     };
   });
+
+  const shownVerification: LiveVerification | null = verification ?? (run.verification ? {
+    status: run.verification.verdict === "passed" ? "passed" : run.verification.verdict === "partial" ? "partial" : "failed",
+    progress: run.verification.checks,
+    report: run.verification,
+  } : null);
 
   return (
     <div
@@ -230,17 +265,10 @@ export default function RunBlock({
         </div>
       )}
 
-      {(verification ?? (run.verification ? {
-        status: run.verification.ok ? "passed" as const : "failed" as const,
-        progress: run.verification.checks,
-        report: run.verification,
-      } : null)) && (
+      {shownVerification && (
         <VerificationPanel
-          verification={verification ?? {
-            status: run.verification!.ok ? "passed" : "failed",
-            progress: run.verification!.checks,
-            report: run.verification!,
-          }}
+          verification={shownVerification}
+          onFixIssues={shownVerification.status !== "passed" ? onFixIssues : undefined}
         />
       )}
 
@@ -278,6 +306,7 @@ export default function RunBlock({
           isPublished={version.id === publishedVersionId}
           onView={onViewVersion}
           onRequestRollback={onRequestRollback}
+          onFixIssues={onFixIssues}
         />
       )}
     </div>

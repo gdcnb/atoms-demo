@@ -43,8 +43,10 @@ const SYSTEM = `你是自动化验收工程师。你的任务是把已经确定�
 7. 断言文字必须来自 HTML 中已有的文案或流程里刚输入的值。判断“筛选/分类切换”时，先准备状态不同的两条数据，再切到对应筛选，只断言当前筛选下应该出现的那条文字（整页 expectText）；不要猜没见过的文案，也不要用 expectHidden 断言“不该出现”。
 8. 不要用 expectCount 统计整个列表容器里的所有后代；定位到明确的条目元素。只有在关闭弹层/删除固定元素时才用 expectHidden，且目标应为页面原本存在的元素。
 9. 单页多视图应用（多个 section/页面用 display:none 切换）：断言订单页、数据看板、结果页或弹层里的内容前，必须先点击进入该视图/打开弹层的按钮（如导航「订单」「埋点」）；reload 后通常回到默认首页，需重新点击导航进入目标视图再断言。不要假设 HTML 里存在但当前隐藏的视图文字会出现在页面上。
-10. removed 只在本次修改要求明确取消/替换旧行为时使用：{"id":"旧流程id","reason":"原因","quote":"修改要求里的原话"}。引用必须是修改要求中连续出现的一段文字，不能改写。其余旧流程必须保留原 id、标题、操作顺序、输入和断言，只允许改定位器。
-11. removed 为空数组时也要输出 "removed":[]。`;
+10. 打开弹层、抽屉、看板或浮层检查完后，如果后续还要操作被它遮挡的页面元素，先点击关闭按钮（如 ✕/关闭）收起再继续；不要留下浮层压住后面的按钮。
+11. 每条流程只走一条主路径，尽量控制在 3–8 步；不要把多个独立功能串成 12 步以上的长链，降低单步偶发失败拖垮整条流程的概率。
+12. removed 只在本次修改要求明确取消/替换旧行为时使用：{"id":"旧流程id","reason":"原因","quote":"修改要求里的原话"}。引用必须是修改要求中连续出现的一段文字，不能改写。其余旧流程必须保留原 id、标题、操作顺序、输入和断言，只允许改定位器。
+13. removed 为空数组时也要输出 "removed":[]。`;
 
 const compactHtml = (html: string) => (html.length > 90_000 ? `${html.slice(0, 90_000)}\n<!-- 后文截断 -->` : html);
 
@@ -152,7 +154,17 @@ export async function compileAcceptance(input: CompileInput): Promise<CompileRes
       instruction: input.instruction,
     });
     if ("flows" in parsed) {
-      return { flows: parsed.flows, removed: parsed.removed, compiled: true };
+      const prevById = new Map(previous.map((f) => [f.id, f]));
+      const flows = parsed.flows.map((flow) => {
+        const prev = prevById.get(flow.id);
+        const source = input.mode === "generate"
+          ? "core" as const
+          : input.mode === "fix"
+            ? prev?.source ?? "existing" as const
+            : prev ? "existing" as const : "added" as const;
+        return { ...flow, source };
+      });
+      return { flows, removed: parsed.removed, compiled: true };
     }
     lastError = parsed.error;
     if (attempt === 0) {
@@ -167,7 +179,14 @@ export async function compileAcceptance(input: CompileInput): Promise<CompileRes
   // 首次生成没有旧流程可退，必须报错，不能用“没有可执行流程”的候选冒充通过
   if (previous.length) {
     return {
-      flows: previous,
+      flows: previous.map((flow) => ({
+        ...flow,
+        source: input.mode === "generate"
+          ? flow.source ?? "core"
+          : input.mode === "fix"
+            ? flow.source ?? "existing"
+            : "existing" as const,
+      })),
       removed: [],
       compiled: false,
       note: `验收流程未能按新页面更新（${lastError.slice(0, 160)}），沿用上一版检查`,
@@ -179,7 +198,7 @@ export async function compileAcceptance(input: CompileInput): Promise<CompileRes
 const REVIEW_SYSTEM = `你是自动化验收流程修正工程师。应用刚在验收中失败。失败可能是验收流程漏了操作，也可能是应用真的没有实现功能。
 
 你只能做两类输出：
-A. 补充/调整操作步骤或定位器：例如单页多视图应用里，断言订单页、数据看板、结果页或弹层前需要先点击进入它的按钮；reload 后通常回到首页，需要重新点击导航进入目标视图。可以在原步骤之间插入新的操作步骤（click/fill/select/press/reload），或更新 target 定位器。
+A. 补充/调整操作步骤或定位器：例如单页多视图应用里，断言订单页、数据看板、结果页或弹层前需要先点击进入它的按钮；reload 后通常回到首页，需要重新点击导航进入目标视图；如果失败信息是元素被浮层遮挡，说明前面打开的抽屉/看板/弹层没有关闭，在点击该元素前插入关闭按钮（✕/关闭）的操作。可以在原步骤之间插入新的操作步骤（click/fill/select/press/reload），或更新 target 定位器。
 B. 如果根据 HTML 判断应用确实缺少入口/功能/数据，原样返回上一版流程，表示需要修改应用。
 
 绝对禁止：增删流程、删除或改写原有步骤、删除或改写原有断言、新增断言、放宽断言（例如把明确目标改成整页）。上一版的每个步骤必须按原顺序完整保留，只能插入新的操作步骤和改定位器。
@@ -228,9 +247,13 @@ ${compactHtml(input.html)}
     }
     const parsed = parseReviewOutput(raw, previous);
     if ("flows" in parsed) {
-      const changed = JSON.stringify(parsed.flows) !== JSON.stringify(previous);
+      const flows = parsed.flows.map((flow) => ({
+        ...flow,
+        source: previous.find((p) => p.id === flow.id)?.source,
+      }));
+      const changed = JSON.stringify(flows) !== JSON.stringify(previous);
       return {
-        flows: parsed.flows,
+        flows,
         compiled: true,
         changed,
         ...(changed ? {} : { note: "验收流程判断为应用行为问题，保持原流程" }),

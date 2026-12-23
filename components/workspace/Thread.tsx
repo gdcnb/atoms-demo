@@ -7,6 +7,7 @@ import PlanCard from "./PlanCard";
 import RunBlock, { VersionCard } from "./RunBlock";
 import type { AssistantBlock, Turn } from "./turns";
 import type { LiveRun, PlanStep, ProjectDetail, Run, RunKind, Version } from "./types";
+import type { VerificationReport } from "@/lib/verify/spec";
 
 type Props = {
   turns: Turn[];
@@ -24,6 +25,7 @@ type Props = {
   onRequestRollback: (version: Version) => void;
   onRetryRun: (run: Run, userText?: string) => void;
   onGenerateDirect: () => void;
+  onFixIssues?: (report?: VerificationReport | null) => void;
 };
 
 const AI_AVATAR = (
@@ -48,6 +50,7 @@ export default function Thread({
   onRequestRollback,
   onRetryRun,
   onGenerateDirect,
+  onFixIssues,
 }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
@@ -169,6 +172,7 @@ export default function Thread({
           onRequestRollback={onRequestRollback}
           onRetry={() => onRetryRun(block.run, turn.user?.content)}
           retrying={busy}
+          onFixIssues={onFixIssues && block.version?.verification ? () => onFixIssues(block.version!.verification) : undefined}
         />
       );
     }
@@ -181,6 +185,7 @@ export default function Thread({
             isPublished={block.version.id === publishedVersionId}
             onView={onViewVersion}
             onRequestRollback={onRequestRollback}
+            onFixIssues={onFixIssues && block.version.verification ? () => onFixIssues(block.version!.verification) : undefined}
           />
         </div>
       );

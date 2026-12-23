@@ -1,8 +1,8 @@
-import { describeStep, type AcceptanceFlow, type VerificationCheck, type VerificationReport, type VerifyStep } from "./spec";
+import { computeVerdict, describeStep, type AcceptanceFlow, type VerificationCheck, type VerificationReport, type VerifyStep } from "./spec";
 import { withVerifyRuntime } from "./probe";
 
 type CheckStatus = VerificationCheck["status"];
-type Progress = { id: string; title: string; kind: VerificationCheck["kind"]; status: CheckStatus; detail?: string };
+type Progress = { id: string; title: string; kind: VerificationCheck["kind"]; status: CheckStatus; detail?: string; flowId?: string };
 
 export type VerifyOptions = {
   html: string;
@@ -332,15 +332,16 @@ export async function verifyCandidate(options: VerifyOptions): Promise<Verificat
       kind: check.kind,
       status: check.status,
       ...(check.detail ? { detail: check.detail } : {}),
+      ...(check.flowId ? { flowId: check.flowId } : {}),
     });
   };
-  const begin = (id: string, title: string, kind: VerificationCheck["kind"], criterion?: string) => {
+  const begin = (id: string, title: string, kind: VerificationCheck["kind"], criterion?: string, flowId?: string) => {
     stage.setLabel(`正在检查：${title}`);
-    onProgress?.({ id, title, kind, status: "running", ...(criterion ? { detail: criterion } : {}) });
+    onProgress?.({ id, title, kind, status: "running", ...(criterion ? { detail: criterion } : {}), ...(flowId ? { flowId } : {}) });
   };
 
   const failureCode = (value: unknown): VerificationCheck["code"] => (
-    value === "target" || value === "assertion" || value === "app-error" || value === "timeout" || value === "unknown"
+    value === "target" || value === "overlay" || value === "assertion" || value === "app-error" || value === "timeout" || value === "unknown"
       ? value
       : undefined
   );
@@ -351,11 +352,12 @@ export async function verifyCandidate(options: VerifyOptions): Promise<Verificat
     kind: VerificationCheck["kind"],
     fn: () => Promise<{ ok: boolean; detail?: string; errors?: string[]; skipped?: boolean; code?: VerificationCheck["code"] }>,
     criterion?: string,
+    flowId?: string,
   ) => {
     if (aborted()) return;
     await waitUntilVisible();
     if (aborted()) return;
-    begin(id, title, kind, criterion);
+    begin(id, title, kind, criterion, flowId);
     try {
       const result = await fn();
       emit({
@@ -363,6 +365,7 @@ export async function verifyCandidate(options: VerifyOptions): Promise<Verificat
         title,
         kind,
         ...(criterion ? { criterion } : {}),
+        ...(flowId ? { flowId } : {}),
         status: result.skipped ? "skipped" : result.ok ? "passed" : "failed",
         ...(result.detail ? { detail: result.detail } : {}),
         ...(result.errors?.length ? { errors: result.errors.slice(0, 3) } : {}),
@@ -431,50 +434,64 @@ export async function verifyCandidate(options: VerifyOptions): Promise<Verificat
       });
     }
 
-    // 逐条执行验收流程；每条流程从空存储开始，reload 时保留本次写入的测试数据
+    type FlowResult = { ok: boolean; detail?: string; errors?: string[]; code?: VerificationCheck["code"] };
+    const runFlowOnce = async (flow: AcceptanceFlow): Promise<FlowResult> => {
+      if (aborted()) throw new Error("已停止验收");
+      const store: Record<string, unknown> = {};
+      let session = await mount(store);
+      let pendingSteps = flow.steps.map((step, index) => ({ step, index }));
+      while (pendingSteps.length) {
+        const reloadAt = pendingSteps.findIndex((x) => x.step.act === "reload");
+        const batch = reloadAt < 0 ? pendingSteps : pendingSteps.slice(0, reloadAt);
+        if (batch.length) {
+          const res = await session.runSteps(batch.map((x) => x.step));
+          if (!res.ok) {
+            const failed = batch[res.stepIndex ?? 0] ?? batch[batch.length - 1];
+            const action = describeStep(failed.step);
+            const detail = `第 ${failed.index + 1} 步「${action}」未通过：${res.message || "页面没有达到预期"}${
+              res.actual ? `（${res.actual}）` : ""
+            }`;
+            return { ok: false, detail: detail.slice(0, 800), errors: res.errors, code: failureCode(res.code) };
+          }
+          // 流式操作后留一点时间让异步保存落地
+          await sleep(80);
+        }
+        if (reloadAt < 0) break;
+        const reloadStep = pendingSteps[reloadAt];
+        await sleep(120);
+        active?.destroy();
+        session = await mount(store);
+        const booted = await boot(session, 3000);
+        if (!booted.ok) {
+          return {
+            ok: false,
+            detail: `第 ${reloadStep.index + 1} 步「刷新页面」未通过：${booted.detail || "刷新后页面异常"}`,
+            errors: booted.errors,
+            code: booted.errors?.length ? "app-error" : "assertion",
+          };
+        }
+        pendingSteps = pendingSteps.slice(reloadAt + 1);
+      }
+      // 流程末尾再确认一次没有延迟报错
+      const end = await session.snapshot();
+      if (end.errors.length) return { ok: false, detail: `操作结束后脚本报错：${end.errors[0]}`, errors: end.errors, code: "app-error" };
+      return { ok: true };
+    };
+
+    // 逐条执行验收流程；每条流程从空存储开始，reload 时保留本次写入的测试数据。
+    // 超时/元素没来得及出现这类瞬时失败，在全新 iframe 里重跑一次再判定，避免单次抖动误伤。
     for (const flow of flows) {
       const id = `flow-${flow.id}`;
       await runCheck(id, flow.title, "flow", async () => {
-        if (aborted()) throw new Error("已停止验收");
-        const store: Record<string, unknown> = {};
-        let session = await mount(store);
-        let pendingSteps = flow.steps.map((step, index) => ({ step, index }));
-        while (pendingSteps.length) {
-            const reloadAt = pendingSteps.findIndex((x) => x.step.act === "reload");
-            const batch = reloadAt < 0 ? pendingSteps : pendingSteps.slice(0, reloadAt);
-            if (batch.length) {
-              const res = await session.runSteps(batch.map((x) => x.step));
-              if (!res.ok) {
-                const failed = batch[res.stepIndex ?? 0] ?? batch[batch.length - 1];
-                const action = describeStep(failed.step);
-                const detail = `第 ${failed.index + 1} 步「${action}」未通过：${res.message || "页面没有达到预期"}${
-                  res.actual ? `（${res.actual}）` : ""
-                }`;
-                return { ok: false, detail: detail.slice(0, 800), errors: res.errors, code: failureCode(res.code) };
-              }
-              // 流式操作后留一点时间让异步保存落地
-              await sleep(80);
-            }
-            if (reloadAt < 0) break;
-            const reloadStep = pendingSteps[reloadAt];
-            await sleep(120);
-            active?.destroy();
-            session = await mount(store);
-            const booted = await boot(session, 3000);
-            if (!booted.ok) {
-              return {
-                ok: false,
-                detail: `第 ${reloadStep.index + 1} 步「刷新页面」未通过：${booted.detail || "刷新后页面异常"}`,
-                errors: booted.errors,
-              };
-            }
-            pendingSteps = pendingSteps.slice(reloadAt + 1);
-          }
-          // 流程末尾再确认一次没有延迟报错
-          const end = await session.snapshot();
-          if (end.errors.length) return { ok: false, detail: `操作结束后脚本报错：${end.errors[0]}`, errors: end.errors };
-          return { ok: true };
-      }, flow.criterion);
+        const first = await runFlowOnce(flow);
+        if (first.ok || aborted()) return first;
+        if (first.code === "timeout" || first.code === "target") {
+          const second = await runFlowOnce(flow);
+          if (second.ok) return { ok: true, detail: "首次运行未通过，重跑一次后通过" };
+          return second;
+        }
+        return first;
+      }, flow.criterion, flow.id);
     }
   } catch (e) {
     emit({
@@ -489,10 +506,12 @@ export async function verifyCandidate(options: VerifyOptions): Promise<Verificat
     stage.destroy();
   }
 
-  const ok = checks.some((c) => c.status === "passed" && c.kind !== "infra") && checks.every((c) => c.status !== "failed");
+  const verdict = computeVerdict(checks);
+  const ok = verdict === "passed";
   const note = checks.some((c) => c.id === "no-flows") ? "缺少可执行验收流程，仅完成通用检查" : undefined;
   return {
     ok,
+    verdict,
     durationMs: Date.now() - started,
     flowsCount: flows.length,
     checks,

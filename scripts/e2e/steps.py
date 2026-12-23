@@ -62,7 +62,7 @@ with sync_playwright() as p:
     page.wait_for_timeout(900)  # 让若干增量流过
     assert chat.evaluate("el => el.scrollTop") <= bottom - 40, (chat.evaluate("el => el.scrollTop"), bottom)
     frame = page.frame_locator("iframe[title='应用预览']")
-    frame.locator("h1").filter(has_text="slow").wait_for(timeout=20000)
+    frame.locator("h1").filter(has_text="slow").wait_for(timeout=40000)
     pid = page.evaluate("location.hash.slice(1)")
     detail = project_detail(page, pid)
     gen = [r for r in detail["runs"] if r["kind"] == "generate"][-1]
@@ -96,7 +96,7 @@ with sync_playwright() as p:
     before = len(mock_requests())
     page.get_by_role("button", name="确认并生成").click()
     frame = page.frame_locator("iframe[title='应用预览']")
-    frame.locator("h1").filter(has_text="fallback").wait_for(timeout=15000)
+    frame.locator("h1").filter(has_text="fallback").wait_for(timeout=30000)
     reqs = mock_requests()[before:]
     assert any("SEARCH/REPLACE" in r["messages"][0]["content"] for r in reqs)
     assert any("请修正后重新输出完整 HTML" in r["messages"][-1]["content"] for r in reqs)

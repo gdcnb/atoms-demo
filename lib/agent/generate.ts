@@ -27,9 +27,9 @@ ${RULES}
 6. 保留原有功能和原有数据键，兼容旧数据格式，修改后用户已保存的数据不能丢。
 7. 只改与修改要求相关的内容，功能要能真正操作，控制在 600 行以内。`;
 
-const FIX_SYSTEM = `你是网页应用工程师。根据运行时错误信息定位并修复现有的单文件应用，输出修复后的完整 HTML。
+const FIX_SYSTEM = `你是网页应用工程师。根据运行时错误或验收失败信息定位并修复现有的单文件应用，输出修复后的完整 HTML。
 ${RULES}
-6. 只做修复错误所需的最小修改，保留原有功能、界面和数据键，兼容旧数据格式，不能丢用户数据。
+6. 只做修复失败所需的最小修改，保留原有功能、界面、数据键和已经通过的检查，兼容旧数据格式，不能丢用户数据。
 7. 功能要能真正操作，控制在 600 行以内。`;
 
 export function extractHtml(text: string) {
@@ -256,4 +256,39 @@ export function fix(
   const content = `当前应用的完整 HTML：\n${input.html}${conversation}${input.plan ? `\n\n当前计划：\n${input.plan}` : ""}\n\n运行时错误：${input.error}\n请定位原因并输出修复后的完整 HTML。`;
   const messages: ChatMessage[] = [{ role: "system", content: FIX_SYSTEM }, { role: "user", content }];
   return produce(messages, { ...input, action: "正在修复报错" }, emit);
+}
+
+// 验收失败的定向修复：优先只改失败相关片段（SEARCH/REPLACE），补丁不可用或校验不过再回退全量修复。
+// 与修改流共用 produce 的补丁优先阶梯，避免每次都把整份 HTML 重写一遍。
+export function repair(
+  input: {
+    error: string;
+    html: string;
+    history: { role: string; content: string }[];
+    plan?: string;
+    ownerId: string;
+    ip: string;
+    runId: string;
+    signal?: AbortSignal;
+  },
+  emit: Emit,
+) {
+  const history = input.history.slice(-6);
+  const conversation = history.length
+    ? `\n\n最近的对话：\n${history.map((m) => `${m.role === "user" ? "用户" : "助手"}：${m.content}`).join("\n")}`
+    : "";
+  const content = `当前应用的完整 HTML：\n${input.html}${conversation}${input.plan ? `\n\n当前计划：\n${input.plan}` : ""}\n\n验收未通过项：\n${input.error}\n请只修复这些未通过项，保持其他功能、界面、数据键不变；如果只是页面结构与提示不匹配，不要改坏已经通过的功能。请输出完整 HTML。`;
+  const messages: ChatMessage[] = [{ role: "system", content: FIX_SYSTEM }, { role: "user", content }];
+  const patchMessages: ChatMessage[] = [
+    { role: "system", content: PATCH_SYSTEM },
+    {
+      role: "user",
+      content: `${content}\n\n请输出最小修复补丁（只改与未通过项相关的片段）；如果无法用补丁表达，再输出完整 HTML 修复说明。`,
+    },
+  ];
+  return produce(
+    messages,
+    { ...input, action: "正在修复未通过的检查", patchFirst: { messages: patchMessages, html: input.html } },
+    emit,
+  );
 }

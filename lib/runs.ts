@@ -2,7 +2,7 @@ import { getDb } from "./db";
 import type { AcceptanceFlow, VerificationReport } from "./verify/spec";
 
 export type RunKind = "plan" | "generate" | "modify" | "fix";
-export const MAX_REPAIR_ATTEMPTS = 2;
+export const MAX_REPAIR_ATTEMPTS = 1;
 
 export type CandidateRecord = {
   id: string;
@@ -214,7 +214,12 @@ export function saveVersion(
       ? `修复：${(options.instruction ?? "").slice(0, 40)}`
       : `生成版本 ${seq}`;
   const passed = options.checks?.report.checks.filter((c) => c.status === "passed").length ?? 0;
-  const verifiedText = options.checks ? `已通过 ${passed} 项自动验收。` : "";
+  const failed = options.checks?.report.checks.filter((c) => c.status === "failed").length ?? 0;
+  const verifiedText = options.checks
+    ? options.checks.report.verdict === "partial"
+      ? `已通过 ${passed} 项验收，${failed} 项待处理，可继续试用并让 AI 定向修复。`
+      : `已通过 ${passed} 项自动验收。`
+    : "";
   const message = kind === "modify"
     ? `已根据要求修改并生成版本 ${seq}，可以在右侧预览。${verifiedText}`
     : kind === "fix"

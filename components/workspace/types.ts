@@ -47,7 +47,7 @@ export type PendingCandidate = {
 };
 
 export type LiveVerification = {
-  status: "running" | "passed" | "failed";
+  status: "running" | "passed" | "partial" | "failed";
   progress: VerificationCheck[];
   report?: VerificationReport;
   note?: string;

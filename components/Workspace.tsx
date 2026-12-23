@@ -107,10 +107,11 @@ export default function Workspace() {
     appData.current = dataRes.ok ? ((await dataRes.json()).data ?? {}) : {};
     setDetail(data);
     if (data && data.versions.length === 0) {
-      // 生成失败/被停止时也恢复上一次成功规划的计划，让用户能改完再确认生成，而不是卡在不可输入状态
+      // 生成被停止时恢复可编辑计划，避免卡在“等待确认”却不能改；真实失败则保留失败步骤与重试入口
       const generated = data.runs.some((r) => r.kind === "generate" && r.status === "succeeded");
+      const failedGenerate = [...data.runs].reverse().find((r) => r.kind === "generate" && r.status === "failed");
       const lastPlan = [...data.runs].reverse().find((r) => r.kind === "plan" && r.status === "succeeded" && r.steps.length >= 2);
-      if (!generated && lastPlan) setPlanDraft(lastPlan.steps);
+      if (!generated && lastPlan && (!failedGenerate || failedGenerate.error === "已停止生成")) setPlanDraft(lastPlan.steps);
     }
   }, []);
 
@@ -288,13 +289,14 @@ export default function Workspace() {
       if (controller.signal.aborted) return { failure: "已停止生成", reported: true };
 
       setLiveVerification({
-        status: report.ok ? "passed" : "failed",
+        status: report.verdict === "passed" ? "passed" : report.verdict === "partial" ? "partial" : "failed",
         progress: report.checks,
         report,
         ...(report.note ?? candidate.note ? { note: report.note ?? candidate.note } : {}),
       });
 
-      if (report.ok) {
+      // 可用但有未通过项也先保存版本；修改回归失败时由服务端拒绝，客户端按失败处理
+      if (report.verdict !== "blocked") {
         const res = await fetch(`/api/runs/${candidate.runId}/accept`, {
           method: "POST",
           headers: { "content-type": "application/json" },
@@ -481,6 +483,24 @@ export default function Workspace() {
     setBusy(false);
     setMobileTab("preview");
     refresh();
+  }
+
+  // 把未通过项整理成第二轮定向修复的输入，用户可以在 Composer 里补充后再发送
+  function fixIssues(report?: VerificationReport | null) {
+    const versions = detail?.versions ?? [];
+    if (!versions.length) {
+      setNotice("请先生成可用版本，再针对未通过项修改");
+      return;
+    }
+    const currentVersion = versions.find((v) => v.id === detail?.project.current_version_id) ?? versions.at(-1);
+    const target = report ?? currentVersion?.verification ?? null;
+    const failed = target?.checks.filter((c) => c.status === "failed") ?? [];
+    if (!failed.length) return;
+    const lines = failed.slice(0, 6).map((c, i) => `${i + 1}. ${c.title}${c.detail ? `：${c.detail.slice(0, 260)}` : ""}`);
+    const text = `请修复以下验收未通过项，保持其他功能、界面和数据不变：\n${lines.join("\n")}`.slice(0, 2000);
+    setComposer(text);
+    setMobileTab("chat");
+    requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>("textarea")?.focus());
   }
 
   async function fixError() {
@@ -722,6 +742,7 @@ export default function Workspace() {
                   onRequestRollback={setRollbackTarget}
                   onRetryRun={retryRun}
                   onGenerateDirect={() => run(detail.project.id)}
+                  onFixIssues={versions.length > 0 ? fixIssues : undefined}
                 />
               ) : (
                 <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
@@ -815,6 +836,7 @@ export default function Workspace() {
               appError={appError}
               onFixError={fixError}
               verifying={liveVerification}
+              onFixIssues={versions.length > 0 ? fixIssues : undefined}
               publication={detail?.publication ?? null}
               publishing={publishing}
               onPublish={publishVersion}

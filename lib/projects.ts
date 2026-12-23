@@ -1,7 +1,7 @@
 import { getDb } from "./db";
 import { getProjectPublication } from "./publications";
 import { getPendingCandidate } from "./runs";
-import type { VerificationReport } from "./verify/spec";
+import { computeVerdict, type VerificationReport } from "./verify/spec";
 
 export const MAX_PROMPT = 2000;
 
@@ -55,6 +55,19 @@ export function createProject(ownerId: string, prompt: string) {
   return id;
 }
 
+function parseReport(raw: unknown): VerificationReport | null {
+  try {
+    if (!raw) return null;
+    const report = JSON.parse(String(raw)) as VerificationReport;
+    if (!Array.isArray(report?.checks)) return null;
+    if (!report.verdict) report.verdict = computeVerdict(report.checks);
+    report.ok = report.verdict === "passed";
+    return report;
+  } catch {
+    return null;
+  }
+}
+
 // 归属校验放在查询条件里：别人的项目按不存在处理
 export function getProject(ownerId: string, id: string) {
   const db = getDb();
@@ -72,13 +85,7 @@ export function getProject(ownerId: string, id: string) {
       WHERE v.project_id = ? ORDER BY v.seq
     `)
     .all(id)
-    .map((version) => {
-      let verification: VerificationReport | null = null;
-      try {
-        verification = version.verification ? (JSON.parse(String(version.verification)) as VerificationReport) : null;
-      } catch {}
-      return { ...version, verification };
-    });
+    .map((version) => ({ ...version, verification: parseReport(version.verification) }));
   const runs = db
     .prepare(`
       SELECT r.id, r.kind, r.status, r.steps, r.error, r.created_at,
@@ -87,13 +94,8 @@ export function getProject(ownerId: string, id: string) {
     `)
     .all(id)
     .map((run) => {
-      let verification: VerificationReport | null = null;
-      try {
-        verification = run.verification ? (JSON.parse(String(run.verification)) as VerificationReport) : null;
-      } catch {}
       const { verification: raw, ...rest } = run;
-      void raw;
-      return { ...rest, steps: parseSteps(run.steps), verification };
+      return { ...rest, steps: parseSteps(run.steps), verification: parseReport(raw) };
     });
   return {
     project,

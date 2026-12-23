@@ -1,7 +1,7 @@
 import { getOwnerId } from "@/lib/auth";
 import { getDb } from "@/lib/db";
-import { getCandidate, getOwnedRun, markCandidate, saveVersion } from "@/lib/runs";
-import { sanitizeVerificationReport } from "@/lib/verify/spec";
+import { failRun, getCandidate, getOwnedRun, markCandidate, saveVersion } from "@/lib/runs";
+import { hasRegressionFailure, sanitizeVerificationReport } from "@/lib/verify/spec";
 
 // 候选在客户端浏览器里验收通过后，才在这里晋升为不可变版本
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -27,7 +27,18 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
 
   const report = sanitizeVerificationReport(body?.report);
   if (!report) return Response.json({ error: "验收结果格式不正确" }, { status: 400 });
-  if (!report.ok) return Response.json({ error: "自动验收未通过，不能保存为版本" }, { status: 422 });
+  if (report.verdict === "blocked") {
+    return Response.json({ error: "自动验收不可用，暂不保存版本" }, { status: 422 });
+  }
+  // 修改/修复已有版本时，原有回归流程失败不能替换当前版本；本次新增流程失败可以先保存为“有未通过项”
+  if ((candidate.kind === "modify" || candidate.kind === "fix") && hasRegressionFailure(report, candidate.flows)) {
+    const existing = new Set(candidate.flows.filter((f) => f.source === "existing").map((f) => f.id));
+    const failed = report.checks.filter((c) => c.kind === "flow" && c.status === "failed" && c.flowId && existing.has(c.flowId));
+    const message = `修改破坏了已有功能，当前版本保持不变：${failed.map((c) => c.title).join("、") || "回归检查未通过"}`;
+    markCandidate(candidate.id, "failed", report);
+    failRun(runId, message);
+    return Response.json({ error: message, final: true }, { status: 422 });
+  }
 
   const version = saveVersion(run.project_id, runId, candidate.html, {
     kind: candidate.kind,
@@ -35,5 +46,5 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     checks: { flows: candidate.flows, report },
   });
   markCandidate(candidate.id, "passed", report);
-  return Response.json({ version, checks: report.checks.length });
+  return Response.json({ version, checks: report.checks.length, verdict: report.verdict });
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { CheckCircle2, ChevronDown, ChevronUp, CircleAlert, Loader2 } from "lucide-react";
+import { CheckCircle2, ChevronDown, ChevronUp, CircleAlert, Loader2, Wrench } from "lucide-react";
 import type { LiveVerification } from "./types";
 import type { VerificationCheck } from "@/lib/verify/spec";
 import { cn } from "./utils";
@@ -22,7 +22,13 @@ const STATUS_LABEL: Record<VerificationCheck["status"], string> = {
 
 // 把验收过程与结果摆到用户面前：不是只给一个“已验证”徽章，而是每个检查节点都有明确状态，
 // 失败节点保留红色标记和失败原因，后续检查/修复期间也不会消失
-export default function VerificationPanel({ verification }: { verification: LiveVerification }) {
+export default function VerificationPanel({
+  verification,
+  onFixIssues,
+}: {
+  verification: LiveVerification;
+  onFixIssues?: () => void;
+}) {
   const [open, setOpen] = useState(false);
   const checks = verification.progress.length ? verification.progress : verification.report?.checks ?? [];
   const failed = checks.filter((c) => c.status === "failed");
@@ -30,24 +36,27 @@ export default function VerificationPanel({ verification }: { verification: Live
   const running = verification.status === "running";
   const current = [...checks].reverse().find((c) => c.status === "running");
   const repairing = running && failed.length > 0 && (verification.note ?? "").startsWith("正在根据未通过");
+  const partial = verification.status === "partial";
 
   const title = repairing
     ? `自动验收未通过 ${failed.length} 项，正在修复…`
     : running
       ? `正在自动验收${current ? `：${current.title}` : ""}${failed.length ? `（已有 ${failed.length} 项未通过）` : ""}`
-      : verification.status === "passed"
-        ? `自动验收通过 ${passed.length} 项`
-        : `自动验收未通过 ${failed.length} 项`;
+      : partial
+        ? `可用：已通过 ${passed.length} 项，${failed.length} 项待处理`
+        : verification.status === "passed"
+          ? `自动验收通过 ${passed.length} 项`
+          : `自动验收未通过 ${failed.length} 项`;
 
-  const hasFailure = failed.length > 0;
-  // 进行中和失败时直接展开进度/原因；全部通过时折叠，避免占满对话
-  const expanded = open || running || verification.status === "failed";
+  const hasFailure = failed.length > 0 && !partial;
+  // 进行中、部分通过和失败时直接展开进度/原因；全部通过时折叠，避免占满对话
+  const expanded = open || running || verification.status !== "passed";
 
   return (
     <div
       className={cn(
         "mt-2.5 rounded-xl border px-3 py-2 text-xs",
-        hasFailure ? "border-danger/20 bg-danger-soft/50" : "border-line bg-subtle/50",
+        partial ? "border-warn/25 bg-warn-soft/50" : hasFailure ? "border-danger/20 bg-danger-soft/50" : "border-line bg-subtle/50",
       )}
       role="status"
       aria-label="自动验收"
@@ -58,9 +67,9 @@ export default function VerificationPanel({ verification }: { verification: Live
         ) : verification.status === "passed" ? (
           <CheckCircle2 size={14} className="shrink-0 text-brand" aria-hidden="true" />
         ) : (
-          <CircleAlert size={14} className="shrink-0 text-danger" aria-hidden="true" />
+          <CircleAlert size={14} className={cn("shrink-0", partial ? "text-warn" : "text-danger")} aria-hidden="true" />
         )}
-        <span className={cn("min-w-0 flex-1 font-medium", hasFailure ? "text-danger" : "text-ink")}>
+        <span className={cn("min-w-0 flex-1 font-medium", partial ? "text-warn" : hasFailure ? "text-danger" : "text-ink")}>
           {title}
         </span>
         {!running && checks.length > 0 && (
@@ -80,10 +89,24 @@ export default function VerificationPanel({ verification }: { verification: Live
       {verification.note && (
         <p className={cn(
           "mt-1 text-[11px] leading-relaxed",
-          hasFailure ? "text-danger/80" : "text-muted",
+          partial ? "text-warn/80" : hasFailure ? "text-danger/80" : "text-muted",
         )}>
           {verification.note}
         </p>
+      )}
+
+      {!running && failed.length > 0 && onFixIssues && (
+        <button
+          type="button"
+          onClick={onFixIssues}
+          className={cn(
+            "mt-1.5 inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition",
+            partial ? "bg-warn text-white hover:opacity-90" : "bg-danger text-white hover:opacity-90",
+          )}
+        >
+          <Wrench size={11} aria-hidden="true" />
+          修复未通过项
+        </button>
       )}
 
       {expanded && (
