@@ -5,6 +5,7 @@ import { Popover } from "antd";
 import { Check, Copy, ExternalLink, Globe, RefreshCw } from "lucide-react";
 import type { Publication, Version } from "./types";
 import { cn, formatTime } from "./utils";
+import { useCloseOnWindowBlur } from "./useCloseOnWindowBlur";
 
 type Props = {
   publication?: Publication | null;
@@ -20,6 +21,11 @@ export default function PublishControl({ publication, current, busy = false, onP
   const [confirming, setConfirming] = useState(false);
   const pub = publication ?? null;
   const stale = !!pub && !!current && pub.version_id !== current.id;
+  // 点击预览 iframe 时关闭弹层（iframe 内点击不冒泡到父文档）
+  useCloseOnWindowBlur(open, () => {
+    setOpen(false);
+    setConfirming(false);
+  });
 
   async function copyLink() {
     if (!pub) return;

@@ -5,6 +5,7 @@ import { Popover } from "antd";
 import { Globe, History, Search } from "lucide-react";
 import type { Version } from "./types";
 import { cn, formatTime } from "./utils";
+import { useCloseOnWindowBlur } from "./useCloseOnWindowBlur";
 
 const RECENT = 3;
 
@@ -20,6 +21,11 @@ export default function VersionSwitcher({ versions, shown, current, publishedVer
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const listRef = useRef<HTMLDivElement>(null);
+  // 点击预览 iframe 时关闭弹层（iframe 内点击不冒泡到父文档）
+  useCloseOnWindowBlur(open, () => {
+    setOpen(false);
+    setQuery("");
+  });
 
   useEffect(() => {
     if (!open) return;

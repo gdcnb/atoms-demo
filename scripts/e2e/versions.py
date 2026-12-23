@@ -84,6 +84,13 @@ with sync_playwright() as p:
     dialog = page.get_by_role("dialog", name="版本历史")
     dialog.wait_for(timeout=5000)
     assert "共 27 个版本" in dialog.inner_text()
+    # 点击预览 iframe 时历史面板应关闭（iframe 内点击不冒泡到父文档）
+    # 面板锚定工具栏下方，点击 iframe 左下角避开遮挡
+    iframe_box = page.locator("iframe").bounding_box()
+    page.mouse.click(iframe_box["x"] + 40, iframe_box["y"] + iframe_box["height"] - 40)
+    dialog.wait_for(state="hidden", timeout=5000)
+    more.click()
+    dialog.wait_for(timeout=5000)
     search = dialog.get_by_label("搜索版本")
     search.fill("修改")
     dialog.get_by_text("修改：改一下标题").wait_for(timeout=5000)
@@ -98,7 +105,7 @@ with sync_playwright() as p:
     dialog.get_by_role("button").filter(has_text="修改：改一下标题").click()
     page.get_by_text("正在查看历史版本 v2（只读）").wait_for(timeout=5000)
     frame.locator("h1").filter(has_text="modified").wait_for(timeout=5000)
-    print("2. version history panel search/empty/published marker works, selected v2")
+    print("2. version history panel closes on preview click, search/empty/published marker works, selected v2")
 
     # 正在查看的早期版本固定显示在最前，横向条仍最多 3 个版本
     assert strip.get_by_role("button").count() == 3, strip.get_by_role("button").count()

@@ -51,7 +51,13 @@ with sync_playwright() as p:
     assert pub and pub["version_seq"] == 1 and len(pub["slug"]) >= 8, pub
     slug = pub["slug"]
     assert page.get_by_role("button", name=re.compile("已发布 v1")).count() == 1
-    print("1. published v1, slug =", slug)
+    # 发布后弹层仍打开：点击预览 iframe 应关闭它（iframe 内点击不冒泡到父文档）
+    # 弹层锚定预览工具栏右下，点击 iframe 左下角避开遮挡
+    page.get_by_role("dialog", name="发布设置").wait_for(timeout=5000)
+    iframe_box = page.locator("iframe").bounding_box()
+    page.mouse.click(iframe_box["x"] + 40, iframe_box["y"] + iframe_box["height"] - 40)
+    page.get_by_role("dialog", name="发布设置").wait_for(state="hidden", timeout=5000)
+    print("1. published v1, popover closes on preview click, slug =", slug)
 
     # 访客 A（无 owner Cookie）：打开公开页，数据为空，写入自己的数据
     va_ctx = browser.new_context(viewport={"width": 390, "height": 844})

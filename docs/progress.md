@@ -26,6 +26,11 @@
 - 完成：生成/修改/修复共用硬约束新增第 5 条（href 禁止站内路径，页面切换用视图切换/页内锚点，外链才用 target="_blank"）；静态校验新增 `dead-link` 问题（`#` 锚点、外链、mailto/tel/javascript: 放行，空 href 与相对路径拦截）；归属规则新增 dead-link 关键词（导航/链接/页面/入口/菜单/栏目）与 external-resource 关键词补充（商品/内容，修复电商站类计划归属不到的盲区）
 - `findProblems` 抽取为纯模块 `lib/agent/validate.ts`（可单测）；新增 `scripts/test-validate.mjs`（单测 9 例，累计 28 例）；e2e steps.py 新增死链场景（校验拦截 → 补丁定向步骤 2 → 干净版本）；验证全绿
 
+## 弹层不响应预览区点击（dev-v2，2026-12-23，手动验证发现）
+- 现象：发布弹层、版本历史面板在点击预览 iframe 时不会关闭
+- 根因：iframe 内的点击不会冒泡到父文档，antd Popover 的 document 级 outside-click 监听收不到；焦点移入 iframe 时父窗口会触发 blur
+- 修复：新增共享 hook `useCloseOnWindowBlur`（open 时监听 window blur → 关闭并复位面板内状态），接入 PublishControl 与 VersionSwitcher；e2e 在 publish.py / versions.py 各加一条回归（点击 iframe 左下角避开弹层遮挡 → 断言弹层隐藏）；验证全绿
+
 ## 线上部署验证与笔试交付（2026-12-23）
 - 生产服务器部署验证通过，在线环境可用
 - README 按笔试要求补全：新增「完成程度」章节（哪些做了、哪些没做），重写「扩展优先级」（删除已完成的真实模型验证项，按投入产出排序 5 条），线上验证状态更新
