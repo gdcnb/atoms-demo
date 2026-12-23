@@ -45,7 +45,9 @@ export function applyPatch(html: string, patchText: string): string | null {
   return result === html ? null : result;
 }
 
-export const PATCH_SYSTEM = `你是网页应用工程师。根据问题清单对现有单文件应用做最小修改，输出 SEARCH/REPLACE 补丁。
+// 生成校验失败后的定向修复补丁、修改流的首选补丁共用同一套块格式；
+// 上下文差异（问题清单 vs 修改要求）由各自的用户消息携带
+export const PATCH_SYSTEM = `你是网页应用工程师。对现有单文件应用做最小修改，输出 SEARCH/REPLACE 补丁。
 规则：
 1. 只输出补丁块，不要解释、不要代码块标记、不要输出完整 HTML。
 2. 每个补丁块格式：
@@ -54,4 +56,4 @@ export const PATCH_SYSTEM = `你是网页应用工程师。根据问题清单对
 =======
 （替换后的新内容）
 >>>>>>> REPLACE
-3. 可以包含多个块；只改与问题相关的最小范围；保留原有功能、界面和数据键，兼容旧数据格式，不能丢用户数据。`;
+3. 可以包含多个块；只改与要求相关的最小范围；保留原有功能、界面和数据键，兼容旧数据格式，不能丢用户数据。`;

@@ -40,6 +40,13 @@ const DEAD_LINK_PATCH = `<<<<<<< SEARCH
 <a href="#product">产品</a>
 >>>>>>> REPLACE`;
 
+// 修改流的最小补丁（标题 v1 → modified）
+const MODIFY_PATCH = `<<<<<<< SEARCH
+<h1>v1</h1>
+=======
+<h1>modified</h1>
+>>>>>>> REPLACE`;
+
 const BAD_PATCH = "抱歉，这里没有可用的补丁。";
 
 function sse(res, content) {
@@ -92,8 +99,12 @@ http.createServer(async (req, res) => {
     return sse(res, "添加记录｜保存内容刷新仍在\n展示统计｜显示记录总数\n删除记录｜可删除任意一条");
   }
 
-  // 补丁请求：返回 SEARCH/REPLACE 块
+  // 补丁请求：修改补丁（修改流首选）与修复补丁（生成重试）按用户消息结尾区分
   if (system.includes("SEARCH/REPLACE")) {
+    if (allUser.includes("修改补丁")) {
+      if (firstUser.includes("改坏补丁")) return sse(res, BAD_PATCH);
+      return sse(res, MODIFY_PATCH);
+    }
     if (firstUser.includes("失败修复应用")) return sse(res, GOOD_PATCH);
     if (firstUser.includes("死链应用")) return sse(res, DEAD_LINK_PATCH);
     return sse(res, BAD_PATCH); // 失败回退应用 / 双失败应用：补丁不可用

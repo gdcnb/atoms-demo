@@ -26,6 +26,11 @@
 - 完成：生成/修改/修复共用硬约束新增第 5 条（href 禁止站内路径，页面切换用视图切换/页内锚点，外链才用 target="_blank"）；静态校验新增 `dead-link` 问题（`#` 锚点、外链、mailto/tel/javascript: 放行，空 href 与相对路径拦截）；归属规则新增 dead-link 关键词（导航/链接/页面/入口/菜单/栏目）与 external-resource 关键词补充（商品/内容，修复电商站类计划归属不到的盲区）
 - `findProblems` 抽取为纯模块 `lib/agent/validate.ts`（可单测）；新增 `scripts/test-validate.mjs`（单测 9 例，累计 28 例）；e2e steps.py 新增死链场景（校验拦截 → 补丁定向步骤 2 → 干净版本）；验证全绿
 
+## 修改流补丁化（dev-v2，2026-12-23）
+- 动机：演示数据实测 modify 每次全文重写 ~23k tokens（输入输出都随 HTML 线性增长），是 token 的最大黑洞；补丁基建（patch.ts）已就位且实测可用
+- 完成：modify 改为补丁优先阶梯——最小补丁（SEARCH/REPLACE）→ 应用后校验通过即存版本；补丁不可用或校验不过回退全量重写（与生成流程兜底一致，成功率底线不变）；PATCH_SYSTEM 措辞通用化（修改补丁与修复补丁共用块格式，上下文由用户消息区分）
+- 验证：e2e 新增修改补丁路径与回退路径两场景（steps.py 场景 6/7，因场景增多改为每场景独立浏览器身份，避免触发 20 次/日限流）；真实模型 bench 第三阶段：5 条修改指令补丁直接成功 5/5、语义生效 5/5、平均 5,204 tokens/次（省 ~77%）；lint/tsc/build/6 套 e2e 全绿
+
 ## 弹层不响应预览区点击（dev-v2，2026-12-23，手动验证发现）
 - 现象：发布弹层、版本历史面板在点击预览 iframe 时不会关闭
 - 根因：iframe 内的点击不会冒泡到父文档，antd Popover 的 document 级 outside-click 监听收不到；焦点移入 iframe 时父窗口会触发 blur

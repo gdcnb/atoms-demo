@@ -120,8 +120,8 @@ async function sse(res) {
       if (event === "run") stats.runId = data.id;
       if (event === "step" && typeof data.text === "string") {
         stats.steps.push(data.text);
-        if (data.text.includes("最小修复补丁")) stats.patchUsed = true;
-        if (data.text.includes("补丁修复完成")) stats.patchOk = true;
+        if (data.text.includes("最小修复补丁") || data.text.includes("最小修改补丁")) stats.patchUsed = true;
+        if (data.text.includes("补丁修复完成") || data.text.includes("补丁应用成功")) stats.patchOk = true;
         if (data.text.includes("重新生成完整应用")) stats.fallback = true;
       }
       if (event === "step_progress") stats.markers = Math.max(stats.markers, (data.index ?? -1) + 1);
@@ -225,6 +225,32 @@ async function measurePatchRate(results, env) {
   return { applied, tried };
 }
 
+// 真实模型第三阶段：修改流补丁化测量。每个产物发一次修改指令，
+// 统计补丁直接成功率（patchOk）、语义生效（新版本 HTML 含目标文案）、每次修改 token
+async function measureModify(results) {
+  const stats = { tried: 0, patchOk: 0, fallback: 0, semanticOk: 0, runIds: [], errors: [] };
+  for (const r of results) {
+    try {
+      const res = await r.session.post(`/api/projects/${r.projectId}/runs`, { kind: "modify", prompt: "把页面主标题改成「ROOT 演示」" });
+      const s = await sse(res);
+      stats.tried += 1;
+      stats.runIds.push(s.runId);
+      if (s.patchOk) stats.patchOk += 1;
+      if (s.fallback) stats.fallback += 1;
+      if (s.version) {
+        const detail = await (await r.session.get(`/api/projects/${r.projectId}`)).json();
+        const html = detail.versions?.at(-1)?.html ?? "";
+        if (html.includes("ROOT 演示")) stats.semanticOk += 1;
+      } else {
+        stats.errors.push(s.error || "无版本");
+      }
+    } catch (error) {
+      stats.errors.push(error.message);
+    }
+  }
+  return stats;
+}
+
 // 汇总 usage_log：每个 run 的调用次数与 token
 function usageByRun(rows) {
   const map = new Map();
@@ -287,6 +313,13 @@ try {
     console.log(`\n补丁应用率：${patchRate.applied}/${patchRate.tried}（盈亏平衡门槛 74%）`);
   }
 
+  // 真实模型第三阶段：修改补丁化测量（每条示例发一次修改指令，统计补丁成功率与 token）
+  let modifyStats = null;
+  if (REAL) {
+    modifyStats = await measureModify(results.filter((r) => r.success));
+    console.log(`修改补丁：${modifyStats.patchOk}/${modifyStats.tried} 补丁直接成功，${modifyStats.semanticOk}/${modifyStats.tried} 语义生效`);
+  }
+
   const usage = usageByRun(readUsage());
   for (const r of results) {
     const own = (r.runIds ?? []).map((id) => usage.get(id)).filter(Boolean);
@@ -317,7 +350,16 @@ try {
   if (patchTried) console.log(`补丁应用率：${patchOkCount}/${patchTried}（盈亏平衡门槛 74%）`);
   console.log(`基线（真实模型，2026-12-22）：5/5 成功，31,005 tokens，86.5s（墙钟）`);
 
-  writeFileSync(join(outDir, "result.json"), JSON.stringify({ results, patchRate, usage: [...usage.values()], totalTokens, totalCalls, real: REAL, at: new Date().toISOString() }, null, 2));
+  if (modifyStats) {
+    const m = (modifyStats.runIds ?? []).map((id) => usage.get(id)).filter(Boolean);
+    modifyStats.calls = m.reduce((a, b) => a + b.calls, 0);
+    modifyStats.prompt = m.reduce((a, b) => a + b.prompt, 0);
+    modifyStats.completion = m.reduce((a, b) => a + b.completion, 0);
+    modifyStats.avgTokens = modifyStats.tried ? Math.round((modifyStats.prompt + modifyStats.completion) / modifyStats.tried) : 0;
+    console.log(`修改补丁化：每次修改平均 ${modifyStats.avgTokens} tokens（改造前 ~23k/次，演示数据实测）`);
+  }
+
+  writeFileSync(join(outDir, "result.json"), JSON.stringify({ results, patchRate, modifyStats, usage: [...usage.values()], totalTokens, totalCalls, real: REAL, at: new Date().toISOString() }, null, 2));
   console.log(`\n明细已写入 ${outDir}`);
 } finally {
   cleanup();

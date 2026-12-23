@@ -98,56 +98,88 @@ async function callModel(messages: ChatMessage[], input: RunInput, emit: Emit, o
   return out;
 }
 
-// 生成阶梯：全量生成（带进度标记）→ 校验失败 → 归属步骤 → 最小补丁重试 → 失败回退定向全量重试 → 仍失败报错
-async function produce(
-  messages: ChatMessage[],
-  input: RunInput & { planSteps?: PlanStep[]; emitMarkers?: boolean },
-  emit: Emit,
-) {
+type ProduceInput = RunInput & {
+  planSteps?: PlanStep[];
+  emitMarkers?: boolean;
+  // 修改流：首选最小补丁（输入为补丁对话 + 基线 HTML），失败回退全量
+  patchFirst?: { messages: ChatMessage[]; html: string };
+};
+
+// 阶梯式生成：
+// - 全量优先（generate/fix）：全量生成（带进度标记）→ 校验失败 → 归属步骤 → 最小补丁重试 → 回退定向全量重试
+// - 补丁优先（modify）：最小补丁 → 应用/校验失败 → 回退全量重试（与全量优先的兜底一致，成功率底线不变）
+// 仍失败报错保留当前版本；每次模型调用前检查停止信号并计限流额度
+async function produce(messages: ChatMessage[], input: ProduceInput, emit: Emit) {
   emit("step", { text: input.action });
-  const parser = input.planSteps?.length && input.emitMarkers
-    ? createMarkerParser((n) => emit("step_progress", { index: n - 1 }))
-    : null;
-  const first = await callModel(messages, input, emit, (chunk) => parser?.push(chunk));
-  parser?.finish();
-  let html = stripStepMarkers(extractHtml(first.text));
-  let problems = findProblems(html, first.finishReason);
-  if (!problems.length) return html;
-  emit("step", { text: "检查生成结果" });
+  let html = "";
+  let problems: Problem[] = [];
+  let stepIndex: number | null = null;
+  let stepLabel = "";
+  let firstText = "";
 
-  const stepIndex = attributeProblems(problems, input.planSteps);
-  const stepLabel = stepIndex !== null && input.planSteps?.[stepIndex]
-    ? `步骤 ${stepIndex + 1}「${input.planSteps[stepIndex].title}」`
-    : "";
-  emit("step_failed", { index: stepIndex, problems: problems.map((p) => p.text) });
-
-  // 补丁重试：只改失败步骤相关的最小范围；归属不到具体步骤时跳过
-  if (stepIndex !== null) {
-    emit("step_retrying", { index: stepIndex });
-    emit("step", { text: `正在生成最小修复补丁（${stepLabel}）` });
-    const requirement = messages.find((m) => m.role === "user")?.content ?? "";
-    const patchRequest: ChatMessage[] = [
-      { role: "system", content: PATCH_SYSTEM },
-      { role: "user", content: `原始需求：${requirement}\n现有应用 HTML：\n${html}\n\n问题（${stepLabel}）：${problemText(problems)}\n请输出修复补丁。` },
-    ];
-    const patchOut = await callModel(patchRequest, input, emit);
+  if (input.patchFirst) {
+    emit("step", { text: "正在生成最小修改补丁" });
+    const patchOut = await callModel(input.patchFirst.messages, input, emit);
+    firstText = patchOut.text;
+    html = input.patchFirst.html;
     const patched = applyPatch(html, patchOut.text);
     if (patched) {
-      const remaining = findProblems(patched, patchOut.finishReason);
-      if (!remaining.length) {
-        emit("step", { text: "补丁修复完成，检查通过" });
+      emit("step", { text: "检查补丁结果" });
+      problems = findProblems(patched, patchOut.finishReason);
+      if (!problems.length) {
+        emit("step", { text: "补丁应用成功，检查通过" });
         return patched;
       }
       html = patched;
-      problems = remaining;
+    } else {
+      problems = [{ code: "patch-failed", text: "未输出可应用的修改补丁" }];
+    }
+  } else {
+    const parser = input.planSteps?.length && input.emitMarkers
+      ? createMarkerParser((n) => emit("step_progress", { index: n - 1 }))
+      : null;
+    const first = await callModel(messages, input, emit, (chunk) => parser?.push(chunk));
+    parser?.finish();
+    firstText = first.text;
+    html = stripStepMarkers(extractHtml(first.text));
+    problems = findProblems(html, first.finishReason);
+    if (!problems.length) return html;
+    emit("step", { text: "检查生成结果" });
+
+    stepIndex = attributeProblems(problems, input.planSteps);
+    stepLabel = stepIndex !== null && input.planSteps?.[stepIndex]
+      ? `步骤 ${stepIndex + 1}「${input.planSteps[stepIndex].title}」`
+      : "";
+    emit("step_failed", { index: stepIndex, problems: problems.map((p) => p.text) });
+
+    // 补丁重试：只改失败步骤相关的最小范围；归属不到具体步骤时跳过
+    if (stepIndex !== null) {
+      emit("step_retrying", { index: stepIndex });
+      emit("step", { text: `正在生成最小修复补丁（${stepLabel}）` });
+      const requirement = messages.find((m) => m.role === "user")?.content ?? "";
+      const patchRequest: ChatMessage[] = [
+        { role: "system", content: PATCH_SYSTEM },
+        { role: "user", content: `原始需求：${requirement}\n现有应用 HTML：\n${html}\n\n问题（${stepLabel}）：${problemText(problems)}\n请输出修复补丁。` },
+      ];
+      const patchOut = await callModel(patchRequest, input, emit);
+      const patched = applyPatch(html, patchOut.text);
+      if (patched) {
+        const remaining = findProblems(patched, patchOut.finishReason);
+        if (!remaining.length) {
+          emit("step", { text: "补丁修复完成，检查通过" });
+          return patched;
+        }
+        html = patched;
+        problems = remaining;
+      }
     }
   }
 
-  // 回退：定向全量重试（沿用原始对话，带问题反馈与步骤聚焦）
+  // 回退：全量重试（沿用原始对话，带问题反馈与步骤聚焦）
   emit("step_retrying", { index: stepIndex });
   emit("step", { text: `${stepLabel ? `针对${stepLabel} ` : ""}重新生成完整应用` });
   messages.push(
-    { role: "assistant", content: first.text },
+    { role: "assistant", content: firstText },
     { role: "user", content: `${stepLabel ? `${stepLabel}未通过检查。` : ""}请修正后重新输出完整 HTML：${problemText(problems)}` },
   );
   const out = await callModel(messages, input, emit);
@@ -187,7 +219,12 @@ export function modify(
     : "";
   const content = `当前应用的完整 HTML：\n${input.html}${conversation}${input.plan ? `\n\n当前计划：\n${input.plan}` : ""}\n\n本次修改要求：${input.instruction}`;
   const messages: ChatMessage[] = [{ role: "system", content: MODIFY_SYSTEM }, { role: "user", content }];
-  return produce(messages, { ...input, action: "正在修改代码" }, emit);
+  // 修改流：首选最小补丁（只输出 SEARCH/REPLACE 块，省 token、更快），失败回退全量重试
+  const patchMessages: ChatMessage[] = [
+    { role: "system", content: PATCH_SYSTEM },
+    { role: "user", content: `${content}\n请输出修改补丁。` },
+  ];
+  return produce(messages, { ...input, action: "正在修改代码", patchFirst: { messages: patchMessages, html: input.html } }, emit);
 }
 
 export function fix(

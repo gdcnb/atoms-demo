@@ -30,10 +30,21 @@ def new_project_with_plan(page, prompt):
 
 with sync_playwright() as p:
     browser = p.chromium.launch()
-    page = browser.new_page(viewport={"width": 1440, "height": 900})
-    page.on("console", lambda m: print("console:", m.type, m.text) if m.type == "error" else None)
+    current_ctx = None
+
+    # 每个场景独立浏览器身份（owner Cookie 按 context 隔离），
+    # 避免多个场景累计触发每访客每天 20 次模型调用限流
+    def new_page():
+        global current_ctx
+        if current_ctx:
+            current_ctx.close()
+        current_ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+        page = current_ctx.new_page()
+        page.on("console", lambda m: print("console:", m.type, m.text) if m.type == "error" else None)
+        return page
 
     # 场景 1：慢速标记应用 → 生成过程中按计划步骤展示进度，完成后状态持久化
+    page = new_page()
     new_project_with_plan(page, "慢速标记应用")
     page.get_by_role("button", name="确认并生成").click()
     page.wait_for_function("document.body.innerText.includes('已接收')", timeout=10000)
@@ -49,6 +60,7 @@ with sync_playwright() as p:
     print("1. live per-step progress during slow stream; steps persisted with success status, markers stripped")
 
     # 场景 2：补丁路径（失败修复应用：首次生成带 localStorage，补丁定向修复步骤 2 成功）
+    page = new_page()
     new_project_with_plan(page, "失败修复应用")
     before = len(mock_requests())
     page.get_by_role("button", name="确认并生成").click()
@@ -66,9 +78,11 @@ with sync_playwright() as p:
     print("2. patch retry targeted step 2, patched version saved")
 
     # 场景 3：回退路径（失败回退应用：补丁不可用 → 定向全量重试成功）
+    page = new_page()
     new_project_with_plan(page, "失败回退应用")
     before = len(mock_requests())
     page.get_by_role("button", name="确认并生成").click()
+    frame = page.frame_locator("iframe")
     frame.locator("h1").filter(has_text="fallback").wait_for(timeout=15000)
     reqs = mock_requests()[before:]
     assert any("SEARCH/REPLACE" in r["messages"][0]["content"] for r in reqs)
@@ -81,6 +95,7 @@ with sync_playwright() as p:
     print("3. patch unavailable -> focused full regen succeeded, version saved")
 
     # 场景 4：双失败应用：补丁失败 + 全量重试仍失败 → run 失败、无版本、报错含步骤名
+    page = new_page()
     new_project_with_plan(page, "双失败应用")
     page.get_by_role("button", name="确认并生成").click()
     alert = page.get_by_role("alert").filter(has_text="步骤 2")
@@ -103,6 +118,7 @@ with sync_playwright() as p:
     print("5. reload restores failed run, step statuses and error message")
 
     # 场景 5：内链死链（死链应用：a 标签指向站内路径 → 校验拦截 → 补丁定向修复步骤 2）
+    page = new_page()
     new_project_with_plan(page, "死链应用")
     before = len(mock_requests())
     page.get_by_role("button", name="确认并生成").click()
@@ -118,5 +134,45 @@ with sync_playwright() as p:
     assert len(detail5["versions"]) == 1
     assert "/product.html" not in detail5["versions"][0]["html"], detail5["versions"][0]["html"]
     print("6. dead internal link caught by validation, patch retry targeted step 2, clean version saved")
+
+    # 场景 6：修改补丁路径（修改流首选最小补丁，只改目标片段）
+    page = new_page()
+    new_project_with_plan(page, "修改补丁测试")
+    page.get_by_role("button", name="确认并生成").click()
+    frame = page.frame_locator("iframe")
+    frame.locator("h1").filter(has_text="v1").wait_for(timeout=15000)
+    before = len(mock_requests())
+    modify = page.get_by_placeholder("描述要修改的地方")
+    modify.fill("改一下标题")
+    page.get_by_role("button", name="发送").click()
+    frame.locator("h1").filter(has_text="modified").wait_for(timeout=15000)
+    reqs = mock_requests()[before:]
+    patch_req = [r for r in reqs if "SEARCH/REPLACE" in r["messages"][0]["content"]]
+    assert len(patch_req) == 1, [r["messages"][0]["content"] for r in reqs]
+    assert "改一下标题" in patch_req[0]["messages"][1]["content"]
+    pid6 = page.evaluate("location.hash.slice(1)")
+    detail6 = project_detail(page, pid6)
+    assert len(detail6["versions"]) == 2
+    assert "<h1>modified</h1>" in detail6["versions"][-1]["html"]
+    print("7. modify uses minimal patch, version saved without full regeneration")
+
+    # 场景 7：修改补丁回退（补丁不可用 → 全量重试成功）
+    page = new_page()
+    new_project_with_plan(page, "回退修改测试")
+    page.get_by_role("button", name="确认并生成").click()
+    frame = page.frame_locator("iframe")
+    frame.locator("h1").filter(has_text="v1").wait_for(timeout=15000)
+    before = len(mock_requests())
+    modify = page.get_by_placeholder("描述要修改的地方")
+    modify.fill("改坏补丁应用")
+    page.get_by_role("button", name="发送").click()
+    frame.locator("h1").filter(has_text="modified").wait_for(timeout=15000)
+    reqs = mock_requests()[before:]
+    assert any("SEARCH/REPLACE" in r["messages"][0]["content"] for r in reqs), [r["messages"][0]["content"] for r in reqs]
+    assert any("修改要求" in r["messages"][0]["content"] and "SEARCH/REPLACE" not in r["messages"][0]["content"] for r in reqs)
+    pid7 = page.evaluate("location.hash.slice(1)")
+    detail7 = project_detail(page, pid7)
+    assert len(detail7["versions"]) == 2
+    print("8. modify patch unavailable -> full regen fallback succeeded")
 
     print("steps e2e 全部通过")

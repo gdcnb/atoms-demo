@@ -6,7 +6,8 @@ export type ProblemCode =
   | "too-large" // 文件过大
   | "external-resource" // 引用了外部资源
   | "browser-storage" // 使用了浏览器存储
-  | "dead-link"; // a 标签内链指向不存在的页面
+  | "dead-link" // a 标签内链指向不存在的页面
+  | "patch-failed"; // 模型未输出可应用的补丁（不走校验，直接回退）
 
 export type Problem = { code: ProblemCode; text: string };
 
@@ -19,6 +20,7 @@ const RULES: Record<ProblemCode, string[]> = {
   "external-resource": ["图片", "图标", "字体", "图表", "素材", "资源", "样式", "页面", "界面", "商品", "内容"],
   "browser-storage": ["存储", "保存", "记录", "数据", "持久化", "本地"],
   "dead-link": ["导航", "链接", "页面", "入口", "菜单", "栏目"],
+  "patch-failed": [],
 };
 
 // 把校验问题归属到某个计划步骤；归属不到返回 null（走整体重试）
