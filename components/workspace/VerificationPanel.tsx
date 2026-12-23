@@ -7,13 +7,21 @@ import type { VerificationCheck } from "@/lib/verify/spec";
 import { cn } from "./utils";
 
 function CheckIcon({ status }: { status: VerificationCheck["status"] }) {
-  if (status === "passed") return <CheckCircle2 size={13} className="mt-0.5 shrink-0 text-brand" aria-label="通过" />;
-  if (status === "failed") return <CircleAlert size={13} className="mt-0.5 shrink-0 text-danger" aria-label="未通过" />;
-  if (status === "skipped") return <span className="mt-1.5 size-1.5 shrink-0 rounded-full bg-line-strong" aria-label="跳过" />;
-  return <Loader2 size={13} className="mt-0.5 shrink-0 animate-spin text-brand" aria-label="检查中" />;
+  if (status === "passed") return <CheckCircle2 size={14} className="mt-0.5 shrink-0 text-brand" aria-hidden="true" />;
+  if (status === "failed") return <CircleAlert size={14} className="mt-0.5 shrink-0 text-danger" aria-hidden="true" />;
+  if (status === "skipped") return <span className="mt-1.5 size-1.5 shrink-0 rounded-full bg-line-strong" aria-hidden="true" />;
+  return <Loader2 size={14} className="mt-0.5 shrink-0 animate-spin text-brand" aria-hidden="true" />;
 }
 
-// 把验收过程与结果摆到用户面前：不是只给一个“已验证”徽章，而是能看见检查了哪些行为
+const STATUS_LABEL: Record<VerificationCheck["status"], string> = {
+  running: "检查中",
+  passed: "通过",
+  failed: "未通过",
+  skipped: "跳过",
+};
+
+// 把验收过程与结果摆到用户面前：不是只给一个“已验证”徽章，而是每个检查节点都有明确状态，
+// 失败节点保留红色标记和失败原因，后续检查/修复期间也不会消失
 export default function VerificationPanel({ verification }: { verification: LiveVerification }) {
   const [open, setOpen] = useState(false);
   const checks = verification.progress.length ? verification.progress : verification.report?.checks ?? [];
@@ -21,13 +29,17 @@ export default function VerificationPanel({ verification }: { verification: Live
   const passed = checks.filter((c) => c.status === "passed");
   const running = verification.status === "running";
   const current = [...checks].reverse().find((c) => c.status === "running");
+  const repairing = running && failed.length > 0 && (verification.note ?? "").startsWith("正在根据未通过");
 
-  const title = running
-    ? `正在自动验收${current ? `：${current.title}` : ""}`
-    : verification.status === "passed"
-      ? `自动验收通过 ${passed.length} 项`
-      : `自动验收未通过 ${failed.length} 项`;
+  const title = repairing
+    ? `自动验收未通过 ${failed.length} 项，正在修复…`
+    : running
+      ? `正在自动验收${current ? `：${current.title}` : ""}${failed.length ? `（已有 ${failed.length} 项未通过）` : ""}`
+      : verification.status === "passed"
+        ? `自动验收通过 ${passed.length} 项`
+        : `自动验收未通过 ${failed.length} 项`;
 
+  const hasFailure = failed.length > 0;
   // 进行中和失败时直接展开进度/原因；全部通过时折叠，避免占满对话
   const expanded = open || running || verification.status === "failed";
 
@@ -35,9 +47,7 @@ export default function VerificationPanel({ verification }: { verification: Live
     <div
       className={cn(
         "mt-2.5 rounded-xl border px-3 py-2 text-xs",
-        verification.status === "failed"
-          ? "border-danger/15 bg-danger-soft/60"
-          : "border-line bg-subtle/50",
+        hasFailure ? "border-danger/20 bg-danger-soft/50" : "border-line bg-subtle/50",
       )}
       role="status"
       aria-label="自动验收"
@@ -50,7 +60,7 @@ export default function VerificationPanel({ verification }: { verification: Live
         ) : (
           <CircleAlert size={14} className="shrink-0 text-danger" aria-hidden="true" />
         )}
-        <span className={cn("min-w-0 flex-1 font-medium", verification.status === "failed" ? "text-danger" : "text-ink")}>
+        <span className={cn("min-w-0 flex-1 font-medium", hasFailure ? "text-danger" : "text-ink")}>
           {title}
         </span>
         {!running && checks.length > 0 && (
@@ -70,30 +80,53 @@ export default function VerificationPanel({ verification }: { verification: Live
       {verification.note && (
         <p className={cn(
           "mt-1 text-[11px] leading-relaxed",
-          verification.status === "failed" ? "text-danger/80" : "text-muted",
+          hasFailure ? "text-danger/80" : "text-muted",
         )}>
           {verification.note}
         </p>
       )}
 
       {expanded && (
-        <ul className="mt-1.5 flex flex-col gap-1.5">
+        <ul className="mt-1.5 flex flex-col gap-1">
           {checks.length === 0 && running && (
             <li className="text-[11px] leading-relaxed text-muted">正在打开页面并执行核心操作…</li>
           )}
           {checks.map((check) => (
-            <li key={check.id} className="flex items-start gap-1.5">
+            <li
+              key={check.id}
+              data-check-status={check.status}
+              aria-current={check.status === "running" ? "step" : undefined}
+              className={cn(
+                "-mx-2 flex items-start gap-2 rounded-lg px-2 py-1.5 transition-colors",
+                check.status === "running" && "bg-white shadow-[0_1px_2px_rgba(15,23,42,0.06)] ring-1 ring-brand/15",
+                check.status === "failed" && "bg-white/90 ring-1 ring-danger/25",
+                check.status === "skipped" && "opacity-70",
+              )}
+            >
               <CheckIcon status={check.status} />
               <div className="min-w-0 flex-1">
-                <div className={cn(
-                  "leading-snug",
-                  check.status === "failed" ? "text-danger" : check.status === "skipped" ? "text-faint" : "text-ink",
-                )}>
-                  {check.title}
-                  {check.status === "skipped" && check.detail ? `（${check.detail}）` : ""}
+                <div className="flex items-start gap-2">
+                  <span className={cn(
+                    "min-w-0 flex-1 leading-snug",
+                    check.status === "failed" ? "font-medium text-danger" : check.status === "skipped" ? "text-faint" : "text-ink",
+                  )}>
+                    {check.title}
+                    {check.status === "skipped" && check.detail ? `（${check.detail}）` : ""}
+                  </span>
+                  <span
+                    className={cn(
+                      "shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium leading-none",
+                      check.status === "running" && "bg-brand-soft text-brand",
+                      check.status === "passed" && "bg-brand-soft/70 text-brand",
+                      check.status === "failed" && "bg-danger text-white",
+                      check.status === "skipped" && "bg-subtle text-faint",
+                    )}
+                  >
+                    {STATUS_LABEL[check.status]}
+                  </span>
                 </div>
                 {check.status === "failed" && check.detail && (
-                  <div className="mt-0.5 break-words text-[11px] leading-relaxed text-danger/80">{check.detail}</div>
+                  <div className="mt-1 break-words text-[11px] leading-relaxed text-danger/80">{check.detail}</div>
                 )}
                 {check.errors?.length ? (
                   <div className="mt-0.5 break-words text-[11px] leading-relaxed text-danger/70">

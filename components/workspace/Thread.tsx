@@ -53,6 +53,7 @@ export default function Thread({
   const stickRef = useRef(true);
   const prevTurnCount = useRef(0);
   const lastScrollTop = useRef(0);
+  const autoScrollRaf = useRef<number | null>(null);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -62,11 +63,58 @@ export default function Thread({
     const grew = turns.length > prevTurnCount.current;
     prevTurnCount.current = turns.length;
     if (grew || stickRef.current) {
-      requestAnimationFrame(() => {
-        el.scrollTop = el.scrollHeight;
+      if (autoScrollRaf.current !== null) cancelAnimationFrame(autoScrollRaf.current);
+      autoScrollRaf.current = requestAnimationFrame(() => {
+        autoScrollRaf.current = null;
+        // 用户可能在等待这一帧时已经开始上滚（Safari 的 scroll 事件可能晚到），这里再确认一次
+        if (grew || stickRef.current) el.scrollTop = el.scrollHeight;
       });
     }
   }, [turns, live, planDraft]);
+
+  // 用户意图优先：Safari 下仅靠 scroll 事件会晚于增量回流，导致上滚被下一帧拽回底部。
+  // 直接在 wheel / touchmove / 拖动滚动条发生时解除跟随，不等 scroll 事件。
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    let touchY = 0;
+    const release = () => {
+      stickRef.current = false;
+      if (autoScrollRaf.current !== null) {
+        cancelAnimationFrame(autoScrollRaf.current);
+        autoScrollRaf.current = null;
+      }
+    };
+    const onWheel = (e: WheelEvent) => {
+      if (e.deltaY < 0) release();
+      else if (el.scrollHeight - el.scrollTop - el.clientHeight < 140) stickRef.current = true;
+    };
+    const onTouchStart = (e: TouchEvent) => {
+      touchY = e.touches[0]?.clientY ?? 0;
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      const y = e.touches[0]?.clientY ?? touchY;
+      // 手指向下滑 = 内容向上滚
+      if (y > touchY + 2) release();
+      else if (y < touchY - 2 && el.scrollHeight - el.scrollTop - el.clientHeight < 140) stickRef.current = true;
+      touchY = y;
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      // 点在滚动容器本身（滚动条）时也让出控制权
+      if (e.target === el) release();
+    };
+    el.addEventListener("wheel", onWheel, { passive: true });
+    el.addEventListener("touchstart", onTouchStart, { passive: true });
+    el.addEventListener("touchmove", onTouchMove, { passive: true });
+    el.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      if (autoScrollRaf.current !== null) cancelAnimationFrame(autoScrollRaf.current);
+      el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("touchstart", onTouchStart);
+      el.removeEventListener("touchmove", onTouchMove);
+      el.removeEventListener("pointerdown", onPointerDown);
+    };
+  }, []);
 
   // 意图优先的底部吸附：任何向上滚动立即解除跟随（哪怕只滚了一点），
   // 向下滚回底部才恢复；否则生成时轻微上滚会被下一个增量拽回底部
