@@ -64,15 +64,18 @@ class FrameSession {
     this.iframe.setAttribute("aria-hidden", "true");
     this.iframe.tabIndex = -1;
     this.iframe.title = "自动验收";
-    // 必须真正布局（不能 display:none / visibility:hidden），否则可见性判断会失真
+    // 必须在视口内且真正参与布局：Safari/WebKit 会大幅节流离屏 iframe 的定时器，
+    // 导致验收轮询超时；用 opacity:0 + 置于底层隐藏，不拦截点击
     Object.assign(this.iframe.style, {
       position: "fixed",
-      left: "-12000px",
+      left: "0",
       top: "0",
       width: "1280px",
       height: "800px",
       border: "0",
+      opacity: "0",
       pointerEvents: "none",
+      zIndex: "-1",
       background: "#fff",
     });
     window.addEventListener("message", this.onMessage);
@@ -223,6 +226,19 @@ export async function verifyCandidate(options: VerifyOptions): Promise<Verificat
   let active: FrameSession | null = null;
   const mounted: FrameSession[] = [];
   const aborted = () => Boolean(signal?.aborted);
+  // Safari 在后台标签页会节流定时器；页面不可见时等用户回来再开始下一项检查
+  const waitUntilVisible = async () => {
+    if (document.visibilityState !== "hidden") return;
+    await new Promise<void>((resolve) => {
+      const onChange = () => {
+        if (document.visibilityState !== "hidden") {
+          document.removeEventListener("visibilitychange", onChange);
+          resolve();
+        }
+      };
+      document.addEventListener("visibilitychange", onChange);
+    });
+  };
 
   const emit = (check: VerificationCheck) => {
     checks.push(check);
@@ -251,6 +267,8 @@ export async function verifyCandidate(options: VerifyOptions): Promise<Verificat
     fn: () => Promise<{ ok: boolean; detail?: string; errors?: string[]; skipped?: boolean; code?: VerificationCheck["code"] }>,
     criterion?: string,
   ) => {
+    if (aborted()) return;
+    await waitUntilVisible();
     if (aborted()) return;
     begin(id, title, kind, criterion);
     try {

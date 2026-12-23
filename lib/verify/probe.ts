@@ -384,7 +384,7 @@ const SCRIPT = `(() => {
 })();`;
 
 export function withVerifyRuntime(html: string) {
-  // 离屏 iframe 里 CSS 动画会被暂停，元素可能一直停在 opacity:0；验收时把动画/过渡归零，保证检查的是最终状态
+  // 隐藏/离屏 iframe 的 CSS 动画可能被暂停或延迟，元素会停在 opacity:0；验收时把动画/过渡归零，保证检查的是最终状态
   const settleCss = "*,*::before,*::after{animation-duration:0s!important;animation-delay:0s!important;transition-duration:0s!important;transition-delay:0s!important;scroll-behavior:auto!important}";
   const inject = `<meta http-equiv="Content-Security-Policy" content="${VERIFY_CSP}"><style>${settleCss}</style><script>${SCRIPT}</script>`;
   return /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (head) => head + inject) : inject + html;
