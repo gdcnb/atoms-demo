@@ -178,15 +178,14 @@ const SCRIPT = `(() => {
       pool.sort(function (a, b) { return tagRank(a) - tagRank(b); });
     }
     pool = pool.filter(function (el, i) { return pool.indexOf(el) === i; });
-    if (target.nth !== undefined) {
-      return pool[target.nth] ? [pool[target.nth]] : [];
-    }
     return pool;
   };
+  // nth 要在“可见元素”里取第几个：单页应用常有隐藏视图里的同名按钮，
+  // 如果先在全部匹配里取 nth，会选中隐藏视图里的按钮，误报“找不到”
   var findVisible = function (target) {
-    var all = findAll(target);
-    for (var i = 0; i < all.length; i++) if (isVisible(all[i])) return all[i];
-    return null;
+    var all = findAll(target).filter(isVisible);
+    if (target && target.nth !== undefined) return all[target.nth] || null;
+    return all[0] || null;
   };
   var controlNames = function () {
     var els = document.querySelectorAll("button,a[href],input,textarea,select,[role=button],[role=textbox]");
@@ -351,6 +350,7 @@ const SCRIPT = `(() => {
         } else if (act === "expectCount") {
           var cnt = await poll(function () {
             var els = findAll(target).filter(isVisible);
+            if (target.nth !== undefined) els = els.slice(target.nth, target.nth + 1);
             var n = els.length;
             var ok = true;
             if (step.equals !== undefined) ok = n === step.equals;

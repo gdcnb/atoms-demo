@@ -23,7 +23,7 @@ import type {
 } from "./workspace/types";
 import { cn } from "./workspace/utils";
 import { verifyCandidate } from "@/lib/verify/runner";
-import type { VerificationCheck, VerificationReport } from "@/lib/verify/spec";
+import { hasRegressionFailure, type VerificationCheck, type VerificationReport } from "@/lib/verify/spec";
 
 type OnEvent = (event: string, data: Record<string, unknown>) => void;
 
@@ -295,8 +295,11 @@ export default function Workspace() {
         ...(report.note ?? candidate.note ? { note: report.note ?? candidate.note } : {}),
       });
 
-      // 可用但有未通过项也先保存版本；修改回归失败时由服务端拒绝，客户端按失败处理
-      if (report.verdict !== "blocked") {
+      // 可用但有未通过项也先保存版本；修改破坏了已有回归流程时先走流程修正/补丁修复，不直接丢弃
+      const regressionFailed = report.verdict === "partial"
+        && (candidate.kind === "modify" || candidate.kind === "fix")
+        && hasRegressionFailure(report, candidate.flows);
+      if (report.verdict !== "blocked" && !regressionFailed) {
         const res = await fetch(`/api/runs/${candidate.runId}/accept`, {
           method: "POST",
           headers: { "content-type": "application/json" },
