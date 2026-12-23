@@ -10,7 +10,12 @@ const RULES = `1. 只输出一个完整的 HTML 文档，以 <!DOCTYPE html> 开
 2. CSS 和 JS 全部内联，不引用任何外部脚本、样式、字体或图片。
 3. 需要保存数据时，只用 await window.appStorage.get(key) 和 await window.appStorage.set(key, value)；禁止使用 localStorage、sessionStorage、IndexedDB。
 4. 不用 alert 代替界面反馈；适配手机屏幕；处理空状态。
-5. 单文件应用没有多页面：<a> 的 href 禁止指向站内路径（如 /about.html、./x），页面切换用视图切换或页内锚点（#id），占位交互用按钮；确实需要外链时用 href="https://…" target="_blank" rel="noopener noreferrer"。`;
+5. 单文件应用没有多页面：<a> 的 href 禁止指向站内路径（如 /about.html、./x），页面切换用视图切换或页内锚点（#id），占位交互用按钮；确实需要外链时用 href="https://…" target="_blank" rel="noopener noreferrer"。
+稳定性要求：
+- 先同步渲染出完整界面，再异步读取数据。读取放在 async 函数里并用 try/catch，禁止在脚本顶层直接 await。
+- 读到 null 或格式不符时用默认值，例如 const list = Array.isArray(data) ? data : []。
+- 禁止 eval、new Function。脚本放在 body 末尾，访问的元素必须存在于 HTML 中。
+- 输出前自查：打开即可见内容，每个按钮和键盘操作都有对应实现。`;
 
 const GENERATE_SYSTEM = `你是网页应用工程师。根据需求和实现步骤生成一个可直接运行的单文件应用。
 ${RULES}

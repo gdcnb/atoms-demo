@@ -70,12 +70,9 @@ with sync_playwright() as p:
     page.goto(BASE + "/#" + broken_id)
     page.get_by_role("button", name="直接生成").click()
     frame = page.frame_locator("iframe")
-    frame.locator("h1").filter(has_text="broken").wait_for(timeout=10000)
-    banner = page.get_by_role("alert").filter(has_text="应用运行出错")
-    banner.wait_for(timeout=5000)
-    print("5. runtime error captured:", banner.inner_text())
-    page.get_by_role("button", name="一键修复").click()
-    frame.locator("h1").filter(has_text="fixed").wait_for(timeout=15000)
+    # 生成后立即报错：应自动修复一次，无需点击
+    frame.locator("h1").filter(has_text="fixed").wait_for(timeout=20000)
+    print("5. runtime error auto-fixed after generation")
     detail = page.evaluate("async (id) => (await (await fetch(`/api/projects/${id}`)).json())", broken_id)
     assert [v["seq"] for v in detail["versions"]] == [1, 2], detail["versions"]
     assert detail["versions"][1]["summary"].startswith("修复："), detail["versions"][1]["summary"]

@@ -3,7 +3,7 @@ import type { PlanStep } from "./plan";
 export type ProblemCode =
   | "truncated" // 输出超长被截断
   | "no-html" // 没有输出完整的 HTML 文档
-  | "too-large" // 文件过大
+  | "too-large" | "syntax" // 文件过大
   | "external-resource" // 引用了外部资源
   | "browser-storage" // 使用了浏览器存储
   | "dead-link" // a 标签内链指向不存在的页面
@@ -21,6 +21,7 @@ const RULES: Record<ProblemCode, string[]> = {
   "browser-storage": ["存储", "保存", "记录", "数据", "持久化", "本地"],
   "dead-link": ["导航", "链接", "页面", "入口", "菜单", "栏目"],
   "patch-failed": [],
+  syntax: [],
 };
 
 // 把校验问题归属到某个计划步骤；归属不到返回 null（走整体重试）

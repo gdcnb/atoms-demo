@@ -84,8 +84,9 @@ export default function Workspace() {
       fetch(`/api/projects/${id}/data`),
     ]);
     const data: ProjectDetail | null = res.ok ? await res.json() : null;
-    setDetail(data);
+    // 先备好应用数据再渲染预览，避免应用读到空值后覆盖已保存的数据
     appData.current = dataRes.ok ? ((await dataRes.json()).data ?? {}) : {};
+    setDetail(data);
     if (data && data.versions.length === 0) {
       const lastRun = data.runs.at(-1);
       if (lastRun && lastRun.kind === "plan" && lastRun.status === "succeeded" && lastRun.steps.length >= 2) {
@@ -95,12 +96,17 @@ export default function Workspace() {
   }, []);
 
   const projectId = detail?.project.id;
+  const autoFixUntil = useRef(0);
+  const reportAppError = useCallback((message: string) => {
+    setAppError(message);
+    if (projectId) fetch(`/api/projects/${projectId}/errors`, { method: "POST", body: JSON.stringify({ message }) }).catch(() => {});
+  }, [projectId]);
   useAppBridge({
     iframeRef,
     dataRef: appData,
     enabled: !!projectId,
     putUrl: projectId ? `/api/projects/${projectId}/data` : "",
-    onAppError: setAppError,
+    onAppError: reportAppError,
   });
 
   useEffect(() => {
@@ -189,6 +195,8 @@ export default function Workspace() {
     } catch (e) {
       failure = e instanceof Error ? e.message : "请求失败";
     }
+    // 新版本刚渲染就报错时自动修复一次（修复任务本身不再触发，避免循环）
+    autoFixUntil.current = !failure && (kind === "generate" || kind === "modify") ? Date.now() + 8000 : 0;
     await open(id);
     if (failure === "已停止生成") failure = "已停止生成，当前版本保持不变";
     if (failure && !streamReported) setNotice(failure);
@@ -228,7 +236,7 @@ export default function Workspace() {
     }
     if (detail.versions.length === 0) return;
     setComposer("");
-    const failure = await run(detail.project.id, { kind: "modify", prompt: text }, undefined, { userText: text });
+    const failure = await run(detail.project.id, { kind: "modify", prompt: appError ? `${text}\n（当前运行报错：${appError}）`.slice(0, 2000) : text }, undefined, { userText: text });
     if (failure) setComposer(text);
   }
 
@@ -267,6 +275,15 @@ export default function Workspace() {
     const failure = await run(detail.project.id, { kind: "fix", error }, undefined, { userText: `修复运行报错：${error}` });
     if (failure) setAppError(error);
   }
+
+  useEffect(() => {
+    if (!appError || busy || Date.now() > autoFixUntil.current) return;
+    autoFixUntil.current = 0;
+    const timer = setTimeout(() => { fixError(); }, 0);
+    return () => clearTimeout(timer);
+    // fixError 每次渲染都会重建，这里只需跟随报错与忙碌状态
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [appError, busy]);
 
   async function stop() {
     if (!runId) return;

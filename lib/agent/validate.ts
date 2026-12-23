@@ -1,3 +1,4 @@
+import { Script } from "node:vm";
 import type { Problem } from "./attribution";
 
 // 静态校验：返回结构化问题清单（含归属所需的 code）
@@ -30,6 +31,14 @@ export function findProblems(html: string, finishReason: string): Problem[] {
       code: "dead-link",
       text: `有内链指向不存在的页面（${deadLinks.slice(0, 3).map((v) => `「${v || "空 href"}」`).join("、")}${deadLinks.length > 3 ? " 等" : ""}），单文件应用请改用页内锚点、视图切换或按钮`,
     });
+  }
+  // 只编译不执行，拦下顶层 await、重复声明等会让整段脚本失效的语法错误
+  for (const [, attrs, code] of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
+    const type = attrs.match(/\btype\s*=\s*["']?([^"'\s>]+)/i)?.[1];
+    if (type && !/javascript/i.test(type)) continue;
+    try { new Script(code); } catch (e) {
+      problems.push({ code: "syntax", text: `脚本语法错误：${(e as Error).message}` });
+    }
   }
   return problems;
 }

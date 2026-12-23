@@ -125,7 +125,7 @@ http.createServer(async (req, res) => {
   }
   if (firstUser.includes("死链应用")) {
     // 首次生成带站内死链，触发校验；重试（防御路径）返回干净页面
-    const deadLinkPage = marked("v1").replace("<button id=\"save\">save</button>", "<a href=\"/product.html\">产品</a>");
+    const deadLinkPage = marked("v1").replace("<button id=\"save\">save</button>", "<button id=\"save\">save</button><a href=\"/product.html\">产品</a>");
     return sse(res, isRetry ? marked("v1") : deadLinkPage);
   }
   if (firstUser.includes("失败修复应用")) return sse(res, isRetry ? marked("fixed2") : marked("v1", true));
