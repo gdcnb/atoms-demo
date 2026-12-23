@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { CheckCircle2, CircleAlert, X } from "lucide-react";
+import CandidatePreviewDialog from "./workspace/CandidatePreviewDialog";
 import Composer from "./workspace/Composer";
 import HomeWelcome from "./workspace/HomeWelcome";
 import PreviewPane from "./workspace/PreviewPane";
@@ -58,6 +59,8 @@ export default function Workspace() {
   const [notice, setNotice] = useState("");
   const [appError, setAppError] = useState("");
   const [liveVerification, setLiveVerification] = useState<LiveVerification | null>(null);
+  const [waivingCheckId, setWaivingCheckId] = useState<string | null>(null);
+  const [manualCandidate, setManualCandidate] = useState<{ runId: string; html: string } | null>(null);
   const [showCode, setShowCode] = useState(false);
   const [rollbackTarget, setRollbackTarget] = useState<Version | null>(null);
   const [previewNonce, setPreviewNonce] = useState(0);
@@ -80,6 +83,7 @@ export default function Workspace() {
     setNotice("");
     setAppError("");
     setLiveVerification(null);
+    setManualCandidate(null);
     setSteps([]);
     setRunId("");
     setActiveKind(null);
@@ -488,6 +492,71 @@ export default function Workspace() {
     refresh();
   }
 
+  // 手动验证：已保存版本直接切到预览；尚未保存的候选打开可交互沙箱弹层
+  async function manualVerify(context: { runId?: string; versionId?: string }) {
+    if (context.versionId) {
+      setViewVersionId(context.versionId);
+      setShowCode(false);
+      setMobileTab("preview");
+      return;
+    }
+    if (!context.runId) return;
+    try {
+      const res = await fetch(`/api/runs/${context.runId}/candidate`);
+      const data = await res.json().catch(() => null);
+      if (!res.ok || typeof data?.html !== "string") {
+        setNotice(data?.error ?? "没有可手动验证的候选内容");
+        return;
+      }
+      setManualCandidate({ runId: context.runId, html: data.html });
+    } catch {
+      setNotice("读取候选失败，请稍后重试");
+    }
+  }
+
+  // 人工关闭误报项：已保存版本只更新验收报告；尚未保存的候选尝试保存，仍有阻断项则记录关闭进度
+  async function waiveCheck(context: { runId?: string; versionId?: string }, check: VerificationCheck) {
+    if (!detail) return;
+    if ((check.kind === "generic" || check.kind === "infra") && !window.confirm("这是页面打开/运行等硬检查。手动关闭后会把未自动通过的版本设为可用，确定继续吗？")) {
+      return;
+    }
+    setWaivingCheckId(check.id);
+    try {
+      if (context.versionId) {
+        const res = await fetch(`/api/projects/${detail.project.id}/versions/${context.versionId}/waive`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ checkIds: [check.id] }),
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok) {
+          setNotice(data?.error ?? "关闭失败");
+          return;
+        }
+        await open(detail.project.id);
+        setNotice("已人工关闭该项");
+      } else if (context.runId) {
+        const res = await fetch(`/api/runs/${context.runId}/accept`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ waiveCheckIds: [check.id] }),
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok) {
+          setNotice(data?.error ?? "关闭失败");
+          return;
+        }
+        await open(detail.project.id);
+        if (data?.saved) setNotice(`已人工关闭该项并保存版本 ${data.version?.seq ?? ""}`);
+        else setNotice("已记录人工关闭，仍有未通过项");
+      }
+    } catch {
+      setNotice("操作失败，请稍后重试");
+    } finally {
+      setWaivingCheckId(null);
+    }
+  }
+
   // 把未通过项整理成第二轮定向修复的输入，用户可以在 Composer 里补充后再发送
   function fixIssues(report?: VerificationReport | null) {
     const versions = detail?.versions ?? [];
@@ -746,6 +815,9 @@ export default function Workspace() {
                   onRetryRun={retryRun}
                   onGenerateDirect={() => run(detail.project.id)}
                   onFixIssues={versions.length > 0 ? fixIssues : undefined}
+                  onWaiveCheck={waiveCheck}
+                  onManualVerify={manualVerify}
+                  waivingCheckId={waivingCheckId}
                 />
               ) : (
                 <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
@@ -840,6 +912,8 @@ export default function Workspace() {
               onFixError={fixError}
               verifying={liveVerification}
               onFixIssues={versions.length > 0 ? fixIssues : undefined}
+              onWaiveCheck={current ? (check) => waiveCheck({ versionId: current.id }, check) : undefined}
+              waivingCheckId={waivingCheckId}
               publication={detail?.publication ?? null}
               publishing={publishing}
               onPublish={publishVersion}
@@ -851,6 +925,14 @@ export default function Workspace() {
           </section>
         </div>
       </div>
+
+      {manualCandidate && (
+        <CandidatePreviewDialog
+          runId={manualCandidate.runId}
+          html={manualCandidate.html}
+          onClose={() => setManualCandidate(null)}
+        />
+      )}
 
       {rollbackTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4" onMouseDown={(e) => { if (e.target === e.currentTarget) setRollbackTarget(null); }}>

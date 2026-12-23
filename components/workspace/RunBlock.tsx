@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import VerificationPanel from "./VerificationPanel";
 import type { LiveVerification, Run, Version } from "./types";
+import type { VerificationCheck } from "@/lib/verify/spec";
 import { cn, formatTime, RUNNING_LABEL } from "./utils";
 
 export function VersionCard({
@@ -36,7 +37,8 @@ export function VersionCard({
   const isCurrent = version.id === currentVersionId;
   const isRollback = version.summary.startsWith("回滚自版本");
   const passed = version.verification?.checks.filter((c) => c.status === "passed").length ?? 0;
-  const failedChecks = version.verification?.checks.filter((c) => c.status === "failed") ?? [];
+  const waivedChecks = version.verification?.checks.filter((c) => c.status === "failed" && c.waived) ?? [];
+  const failedChecks = version.verification?.checks.filter((c) => c.status === "failed" && !c.waived) ?? [];
   const partial = version.verification?.verdict === "partial";
 
   // 非当前版本在长对话里使用紧凑行，避免版本卡片淹没对话
@@ -100,15 +102,15 @@ export function VersionCard({
             className="rounded-full bg-white px-2 py-0.5 text-[11px] font-medium text-brand"
             title={version.verification.checks.filter((c) => c.status === "passed").map((c) => c.title).join("、")}
           >
-            已通过 {passed} 项自动验收
+            已通过 {passed} 项自动验收{waivedChecks.length ? `，人工确认 ${waivedChecks.length} 项` : ""}
           </span>
         )}
         {partial && (
           <span
             className="rounded-full bg-white px-2 py-0.5 text-[11px] font-medium text-warn"
-            title={failedChecks.map((c) => c.title).join("、")}
+            title={failedChecks.map((c) => c.title).join("、") + (waivedChecks.length ? `（已人工确认：${waivedChecks.map((c) => c.title).join("、")}）` : "")}
           >
-            可用 · 已通过 {passed} 项，{failedChecks.length} 项待处理
+            可用 · 已通过 {passed + waivedChecks.length} 项，{failedChecks.length} 项待处理
           </span>
         )}
         <span className="text-[11px] text-faint">{formatTime(version.created_at)}</span>
@@ -151,6 +153,9 @@ type RunBlockProps = {
   retrying?: boolean;
   verification?: LiveVerification | null;
   onFixIssues?: () => void;
+  onWaiveCheck?: (check: VerificationCheck) => void;
+  onManualVerify?: () => void;
+  waivingCheckId?: string | null;
 };
 
 export default function RunBlock({
@@ -165,6 +170,9 @@ export default function RunBlock({
   retrying = false,
   verification,
   onFixIssues,
+  onWaiveCheck,
+  onManualVerify,
+  waivingCheckId,
 }: RunBlockProps) {
   const [open, setOpen] = useState(true);
   const running = run.status === "running";
@@ -269,6 +277,9 @@ export default function RunBlock({
         <VerificationPanel
           verification={shownVerification}
           onFixIssues={shownVerification.status !== "passed" ? onFixIssues : undefined}
+          onWaiveCheck={onWaiveCheck}
+          onManualVerify={onManualVerify}
+          waivingId={waivingCheckId}
         />
       )}
 

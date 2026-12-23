@@ -7,7 +7,7 @@ import PlanCard from "./PlanCard";
 import RunBlock, { VersionCard } from "./RunBlock";
 import type { AssistantBlock, Turn } from "./turns";
 import type { LiveRun, PlanStep, ProjectDetail, Run, RunKind, Version } from "./types";
-import type { VerificationReport } from "@/lib/verify/spec";
+import type { VerificationCheck, VerificationReport } from "@/lib/verify/spec";
 
 type Props = {
   turns: Turn[];
@@ -26,6 +26,9 @@ type Props = {
   onRetryRun: (run: Run, userText?: string) => void;
   onGenerateDirect: () => void;
   onFixIssues?: (report?: VerificationReport | null) => void;
+  onWaiveCheck?: (context: { runId?: string; versionId?: string }, check: VerificationCheck) => void;
+  onManualVerify?: (context: { runId?: string; versionId?: string }) => void;
+  waivingCheckId?: string | null;
 };
 
 const AI_AVATAR = (
@@ -51,6 +54,9 @@ export default function Thread({
   onRetryRun,
   onGenerateDirect,
   onFixIssues,
+  onWaiveCheck,
+  onManualVerify,
+  waivingCheckId,
 }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
@@ -172,7 +178,10 @@ export default function Thread({
           onRequestRollback={onRequestRollback}
           onRetry={() => onRetryRun(block.run, turn.user?.content)}
           retrying={busy}
-          onFixIssues={onFixIssues && block.version?.verification ? () => onFixIssues(block.version!.verification) : undefined}
+          onFixIssues={onFixIssues && (block.version?.verification || block.run.verification) ? () => onFixIssues(block.version?.verification ?? block.run.verification) : undefined}
+          onWaiveCheck={onWaiveCheck ? (check) => onWaiveCheck({ runId: block.run.id, versionId: block.version?.id }, check) : undefined}
+          onManualVerify={onManualVerify ? () => onManualVerify({ runId: block.run.id, versionId: block.version?.id }) : undefined}
+          waivingCheckId={waivingCheckId}
         />
       );
     }

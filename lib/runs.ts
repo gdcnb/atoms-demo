@@ -139,6 +139,11 @@ export function getCandidate(runId: string, candidateId?: string): CandidateReco
   return row ? toCandidate(row as Record<string, unknown>) : undefined;
 }
 
+export function getCandidatesForRun(runId: string): CandidateRecord[] {
+  return getDb().prepare("SELECT * FROM candidates WHERE run_id = ? ORDER BY attempt, created_at").all(runId)
+    .map((row) => toCandidate(row as Record<string, unknown>));
+}
+
 export function markCandidate(id: string, status: CandidateRecord["status"], report?: VerificationReport) {
   getDb().prepare("UPDATE candidates SET status = ?, report = COALESCE(?, report), updated_at = ? WHERE id = ?")
     .run(status, report ? JSON.stringify(report) : null, Date.now(), id);
@@ -193,6 +198,12 @@ export function getCurrentVersionFlows(projectId: string): AcceptanceFlow[] {
   return row ? parseJson<AcceptanceFlow[]>(row.flows, []) : [];
 }
 
+export function updateVersionReport(versionId: string, report: VerificationReport): boolean {
+  const result = getDb().prepare("UPDATE version_checks SET report = ? WHERE version_id = ?")
+    .run(JSON.stringify(report), versionId);
+  return Number(result.changes) > 0;
+}
+
 export function saveVersion(
   projectId: string,
   runId: string,
@@ -214,11 +225,16 @@ export function saveVersion(
       ? `修复：${(options.instruction ?? "").slice(0, 40)}`
       : `生成版本 ${seq}`;
   const passed = options.checks?.report.checks.filter((c) => c.status === "passed").length ?? 0;
-  const failed = options.checks?.report.checks.filter((c) => c.status === "failed").length ?? 0;
+  const waived = options.checks?.report.checks.filter((c) => c.status === "failed" && c.waived).length ?? 0;
+  const failed = options.checks?.report.checks.filter((c) => c.status === "failed" && !c.waived).length ?? 0;
   const verifiedText = options.checks
     ? options.checks.report.verdict === "partial"
-      ? `已通过 ${passed} 项验收，${failed} 项待处理，可继续试用并让 AI 定向修复。`
-      : `已通过 ${passed} 项自动验收。`
+      ? `已通过 ${passed + waived} 项验收，${failed} 项待处理，可继续试用并让 AI 定向修复。`
+      : waived > 0
+        ? passed > 0
+          ? `已通过 ${passed} 项自动验收，人工确认 ${waived} 项。`
+          : `已人工确认 ${waived} 项验收。`
+        : `已通过 ${passed} 项自动验收。`
     : "";
   const message = kind === "modify"
     ? `已根据要求修改并生成版本 ${seq}，可以在右侧预览。${verifiedText}`
@@ -236,7 +252,7 @@ export function saveVersion(
     db.prepare("UPDATE projects SET current_version_id = ?, status = 'ready' WHERE id = ?").run(id, projectId);
     db.prepare("INSERT INTO messages (id, project_id, role, content, created_at) VALUES (?, ?, 'assistant', ?, ?)")
       .run(crypto.randomUUID(), projectId, message, now);
-    db.prepare("UPDATE runs SET status = 'succeeded' WHERE id = ?").run(runId);
+    db.prepare("UPDATE runs SET status = 'succeeded', error = NULL WHERE id = ?").run(runId);
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");

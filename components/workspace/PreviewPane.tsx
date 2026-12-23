@@ -18,7 +18,7 @@ import { withRuntime } from "@/lib/preview";
 import PublishControl from "./PublishControl";
 import VersionSwitcher from "./VersionSwitcher";
 import type { LiveVerification, ProjectDetail, Publication, Version } from "./types";
-import type { VerificationReport } from "@/lib/verify/spec";
+import type { VerificationCheck, VerificationReport } from "@/lib/verify/spec";
 import { cn, formatTime } from "./utils";
 
 type Props = {
@@ -37,6 +37,8 @@ type Props = {
   onFixError: () => void;
   verifying?: LiveVerification | null;
   onFixIssues?: (report?: VerificationReport | null) => void;
+  onWaiveCheck?: (check: VerificationCheck) => void;
+  waivingCheckId?: string | null;
   publication?: Publication | null;
   publishing: boolean;
   onPublish: () => void | Promise<void>;
@@ -62,6 +64,8 @@ export default function PreviewPane({
   onFixError,
   verifying,
   onFixIssues,
+  onWaiveCheck,
+  waivingCheckId,
   publication,
   publishing,
   onPublish,
@@ -195,7 +199,8 @@ export default function PreviewPane({
         && shown?.id === current.id
         && verifying?.status !== "running"
         && (() => {
-          const failedCount = current.verification!.checks.filter((c) => c.status === "failed").length;
+          const openFailed = current.verification!.checks.filter((c) => c.status === "failed" && !c.waived);
+          const waivedCount = current.verification!.checks.filter((c) => c.status === "failed" && c.waived).length;
           return (
             <div
               role="status"
@@ -203,7 +208,7 @@ export default function PreviewPane({
             >
               <CircleAlert size={14} className="shrink-0" aria-hidden="true" />
               <span className="min-w-0 flex-1">
-                当前版本可用，但还有 {failedCount} 项验收未通过，可以继续试用或让 AI 定向修复。
+                当前版本可用，但还有 {openFailed.length} 项验收未通过{waivedCount ? `（另有 ${waivedCount} 项已人工确认）` : ""}，可以继续试用或让 AI 定向修复。
               </span>
               {onFixIssues && (
                 <button
@@ -214,6 +219,17 @@ export default function PreviewPane({
                   修复未通过项
                 </button>
               )}
+              {onWaiveCheck && openFailed.map((check) => (
+                <button
+                  key={check.id}
+                  type="button"
+                  disabled={waivingCheckId === check.id}
+                  onClick={() => onWaiveCheck(check)}
+                  className="shrink-0 rounded-lg border border-warn/30 bg-white/80 px-2 py-1 font-medium text-warn transition hover:bg-white disabled:opacity-40"
+                >
+                  {waivingCheckId === check.id ? "关闭中…" : `确认「${check.title}」没问题`}
+                </button>
+              ))}
             </div>
           );
         })()}

@@ -48,7 +48,7 @@ export type CompileResult = {
   note?: string;
 };
 
-export type FailureCode = "target" | "overlay" | "assertion" | "app-error" | "timeout" | "unknown";
+export type FailureCode = "target" | "overlay" | "assertion" | "app-error" | "timeout" | "verifier" | "unknown";
 
 export type VerificationCheck = {
   id: string;
@@ -59,8 +59,10 @@ export type VerificationCheck = {
   status: "running" | "passed" | "failed" | "skipped";
   detail?: string;
   errors?: string[];
-  // 失败归因：target/overlay 先修流程；assertion 也要先确认流程是否漏了操作
+  // 失败归因：target/overlay 先修流程；assertion 先确认是否漏操作；verifier 表示疑似验收器误判
   code?: FailureCode;
+  // 用户手动验证后确认“没问题”而关闭的自动失败项；保留原始失败原因
+  waived?: { at: number; note?: string };
 };
 
 export type Verdict = "passed" | "partial" | "blocked";
@@ -392,13 +394,14 @@ export function parseReviewOutput(raw: string, previous: AcceptanceFlow[]): { fl
 // 三级结论：硬检查（通用运行检查）全过且至少一条流程通过才可用；
 // 全部流程通过=完整通过，部分流程失败=可用但有未通过项，硬检查失败或无流程通过=不可用
 export function computeVerdict(checks: VerificationCheck[]): Verdict {
-  if (checks.some((c) => c.kind === "generic" && c.status === "failed")) return "blocked";
-  if (checks.some((c) => c.kind === "infra" && c.status === "failed")) return "blocked";
+  const openFailed = (c: VerificationCheck) => c.status === "failed" && !c.waived;
+  if (checks.some((c) => c.kind === "generic" && openFailed(c))) return "blocked";
+  if (checks.some((c) => c.kind === "infra" && openFailed(c))) return "blocked";
   const flows = checks.filter((c) => c.kind === "flow");
-  const flowPassed = flows.some((c) => c.status === "passed");
-  const flowFailed = flows.some((c) => c.status === "failed");
+  const flowPassed = flows.some((c) => c.status === "passed" || (c.status === "failed" && Boolean(c.waived)));
+  const flowFailed = flows.some(openFailed);
   if (flowFailed && !flowPassed) return "blocked";
-  if (checks.some((c) => c.status === "failed")) return flowPassed ? "partial" : "blocked";
+  if (checks.some(openFailed)) return flowPassed ? "partial" : "blocked";
   if (flows.length && !flowPassed) return "blocked";
   return "passed";
 }
@@ -407,7 +410,7 @@ export function computeVerdict(checks: VerificationCheck[]): Verdict {
 export function hasRegressionFailure(report: VerificationReport, flows: AcceptanceFlow[]): boolean {
   const existing = new Set(flows.filter((f) => f.source === "existing").map((f) => f.id));
   if (!existing.size) return false;
-  return report.checks.some((c) => c.kind === "flow" && c.status === "failed" && c.flowId && existing.has(c.flowId));
+  return report.checks.some((c) => c.kind === "flow" && c.status === "failed" && !c.waived && c.flowId && existing.has(c.flowId));
 }
 
 export function sanitizeVerificationReport(value: unknown): VerificationReport | null {
@@ -429,8 +432,12 @@ export function sanitizeVerificationReport(value: unknown): VerificationReport |
     const errors = Array.isArray(item.errors)
       ? item.errors.filter((e): e is string => typeof e === "string").slice(0, 5).map((e) => e.slice(0, 300))
       : undefined;
-    const code = item.code === "target" || item.code === "overlay" || item.code === "assertion" || item.code === "app-error" || item.code === "timeout"
+    const code = item.code === "target" || item.code === "overlay" || item.code === "assertion" || item.code === "app-error" || item.code === "timeout" || item.code === "verifier"
       ? item.code
+      : undefined;
+    const rawWaived = item.waived && typeof item.waived === "object" ? (item.waived as Record<string, unknown>) : null;
+    const waived = rawWaived && typeof rawWaived.at === "number" && Number.isFinite(rawWaived.at)
+      ? { at: Math.round(rawWaived.at), ...(typeof rawWaived.note === "string" && rawWaived.note.trim() ? { note: rawWaived.note.slice(0, 200) } : {}) }
       : undefined;
     checks.push({
       id, title, kind, status,
@@ -439,6 +446,7 @@ export function sanitizeVerificationReport(value: unknown): VerificationReport |
       ...(detail ? { detail } : {}),
       ...(errors?.length ? { errors } : {}),
       ...(code ? { code } : {}),
+      ...(waived ? { waived } : {}),
     });
   }
   const verdict = computeVerdict(checks);
@@ -450,6 +458,29 @@ export function sanitizeVerificationReport(value: unknown): VerificationReport |
     checks,
     ...(typeof source.note === "string" && source.note.trim() ? { note: source.note.slice(0, 300) } : {}),
   };
+}
+
+// 人工关闭某些失败项：保留原始失败信息，只在服务端写入 waived 并重算结论
+export function applyWaivers(report: VerificationReport, checkIds: string[], at = Date.now()): VerificationReport {
+  const wanted = new Set(checkIds.filter((id) => typeof id === "string" && id));
+  if (!wanted.size) return report;
+  const checks = report.checks.map((check) => (
+    check.status === "failed" && wanted.has(check.id) && !check.waived
+      ? { ...check, waived: { at } }
+      : check
+  ));
+  const verdict = computeVerdict(checks);
+  return { ...report, checks, verdict, ok: verdict === "passed" };
+}
+
+// 同一类失败签名：用于识别“修复后还是同一个失败”，停止重复修应用
+export function failureSignature(report: VerificationReport): string {
+  return report.checks
+    .filter((c) => c.status === "failed" && !c.waived)
+    // 去掉实际看到的页面内容/控件摘要等易变诊断，只保留步骤与失败原因
+    .map((c) => `${c.id}:${c.code ?? ""}:${(c.detail ?? "").split(/[（(]/)[0].trim().slice(0, 140)}`)
+    .sort()
+    .join("|");
 }
 
 export function reportFailureSummary(report: VerificationReport, maxLength = 1200) {

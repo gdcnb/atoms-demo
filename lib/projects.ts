@@ -89,7 +89,10 @@ export function getProject(ownerId: string, id: string) {
   const runs = db
     .prepare(`
       SELECT r.id, r.kind, r.status, r.steps, r.error, r.created_at,
-        (SELECT c.report FROM candidates c WHERE c.run_id = r.id ORDER BY c.attempt DESC, c.created_at DESC LIMIT 1) AS verification
+        COALESCE(
+          (SELECT vc.report FROM versions v JOIN version_checks vc ON vc.version_id = v.id WHERE v.run_id = r.id LIMIT 1),
+          (SELECT c.report FROM candidates c WHERE c.run_id = r.id ORDER BY c.attempt DESC, c.created_at DESC LIMIT 1)
+        ) AS verification
       FROM runs r WHERE r.project_id = ? ORDER BY r.created_at, r.rowid
     `)
     .all(id)

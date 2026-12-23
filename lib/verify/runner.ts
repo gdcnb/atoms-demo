@@ -341,7 +341,7 @@ export async function verifyCandidate(options: VerifyOptions): Promise<Verificat
   };
 
   const failureCode = (value: unknown): VerificationCheck["code"] => (
-    value === "target" || value === "overlay" || value === "assertion" || value === "app-error" || value === "timeout" || value === "unknown"
+    value === "target" || value === "overlay" || value === "assertion" || value === "app-error" || value === "timeout" || value === "verifier" || value === "unknown"
       ? value
       : undefined
   );

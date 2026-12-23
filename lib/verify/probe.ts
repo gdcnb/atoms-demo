@@ -187,8 +187,17 @@ const SCRIPT = `(() => {
     if (target && target.nth !== undefined) return all[target.nth] || null;
     return all[0] || null;
   };
+  // 定位失败时给出匹配证据：同名按钮在隐藏视图里也会被 findAll 找到，方便分辨“应用没有”还是“定位选错”
+  var matchStats = function (target) {
+    var all = findAll(target);
+    var visible = all.filter(isVisible);
+    var parts = ["匹配 " + all.length + " 个", "可见 " + visible.length + " 个"];
+    if (target && target.nth !== undefined) parts.push("nth=" + target.nth + "（在可见元素中取第 " + (target.nth + 1) + " 个）");
+    return parts.join("，");
+  };
+  var CONTROL_SELECTOR = "button,a[href],input,textarea,select,[role=button],[role=link],[role=tab],[role=checkbox],[role=switch],[role=combobox],[role=textbox]";
   var controlNames = function () {
-    var els = document.querySelectorAll("button,a[href],input,textarea,select,[role=button],[role=textbox]");
+    var els = document.querySelectorAll(CONTROL_SELECTOR);
     var out = [];
     for (var i = 0; i < els.length && out.length < 12; i++) {
       if (!isVisible(els[i])) continue;
@@ -200,6 +209,19 @@ const SCRIPT = `(() => {
   var targetLabel = function (target) {
     target = target || {};
     return target.text || target.label || target.placeholder || target.testId || target.css || target.role || "元素";
+  };
+  // 目标找不到但页面上明明有同名可见控件/文字：优先怀疑定位约束或验收器问题，不直接判应用坏。
+  // 操作类步骤只认同名可见控件；纯文字断言才看页面可见文字，避免页面残留文案掩盖“按钮真没实现”
+  var suspectTarget = function (target, name, controlOnly) {
+    if (!target || (!target.text && !target.placeholder && !target.label)) return false;
+    var q = norm(name).toLowerCase();
+    if (!q) return false;
+    var controls = controlNames();
+    for (var i = 0; i < controls.length; i++) {
+      if (controls[i].toLowerCase().indexOf(q) >= 0) return true;
+    }
+    if (controlOnly) return false;
+    return visibleText().toLowerCase().indexOf(q) >= 0;
   };
   var visibleText = function () {
     var body = document.body;
@@ -300,17 +322,26 @@ const SCRIPT = `(() => {
         }
         if (act === "fill") {
           var el = await poll(function () { var e = findVisible(target); return { ok: !!e, el: e }; }, 1500);
-          if (!el.ok) return { ok: false, stepIndex: i, message: "找不到可输入的元素「" + name + "」", code: "target", actual: "页面上的控件：" + controlNames().join("、") };
+          if (!el.ok) {
+            var missFill = suspectTarget(target, name, true);
+            return { ok: false, stepIndex: i, message: "找不到可输入的元素「" + name + "」", code: missFill ? "verifier" : "target", actual: matchStats(target) + "；页面上的控件：" + controlNames().join("、") + (missFill ? "（存在同名可见控件，疑似验收器定位误判）" : "") };
+          }
           el.el.scrollIntoView({ block: "center" });
           el.el.focus();
           setValue(el.el, String(step.value == null ? "" : step.value));
         } else if (act === "click") {
           var hit = await poll(function () { var e = findVisible(target); return { ok: !!e, el: e }; }, 1500);
-          if (!hit.ok) return { ok: false, stepIndex: i, message: "找不到可点击的元素「" + name + "」", code: "target", actual: "页面上的控件：" + controlNames().join("、") };
+          if (!hit.ok) {
+            var missClick = suspectTarget(target, name, true);
+            return { ok: false, stepIndex: i, message: "找不到可点击的元素「" + name + "」", code: missClick ? "verifier" : "target", actual: matchStats(target) + "；页面上的控件：" + controlNames().join("、") + (missClick ? "（存在同名可见控件，疑似验收器定位误判）" : "") };
+          }
           clickElement(hit.el);
         } else if (act === "press") {
           var pEl = target && Object.keys(target).length ? findVisible(target) : (document.activeElement || document.body);
-          if (!pEl) return { ok: false, stepIndex: i, message: "找不到按键盘的元素「" + name + "」", code: "target" };
+          if (!pEl) {
+            var missPress = suspectTarget(target, name, true);
+            return { ok: false, stepIndex: i, message: "找不到按键盘的元素「" + name + "」", code: missPress ? "verifier" : "target", actual: matchStats(target) };
+          }
           pEl.focus();
           var key = String(step.key || "Enter");
           var down = new KeyboardEvent("keydown", { key: key, bubbles: true, cancelable: true });
@@ -319,7 +350,10 @@ const SCRIPT = `(() => {
           pEl.dispatchEvent(new KeyboardEvent("keyup", { key: key, bubbles: true }));
         } else if (act === "select") {
           var sEl = await poll(function () { var e = findVisible(target); return { ok: !!e, el: e }; }, 1500);
-          if (!sEl.ok) return { ok: false, stepIndex: i, message: "找不到下拉框「" + name + "」", code: "target" };
+          if (!sEl.ok) {
+            var missSelect = suspectTarget(target, name, true);
+            return { ok: false, stepIndex: i, message: "找不到下拉框「" + name + "」", code: missSelect ? "verifier" : "target", actual: matchStats(target) };
+          }
           var sel = sEl.el;
           if (sel.tagName !== "SELECT") return { ok: false, stepIndex: i, message: "「" + name + "」不是下拉框", code: "assertion" };
           sel.value = String(step.value || "");
@@ -327,7 +361,10 @@ const SCRIPT = `(() => {
           sel.dispatchEvent(new Event("change", { bubbles: true }));
         } else if (act === "expectVisible") {
           var vis = await poll(function () { return { ok: !!findVisible(target) }; }, 2500);
-          if (!vis.ok) return { ok: false, stepIndex: i, message: "没有看到「" + name + "」", code: "target", actual: "页面文字：" + visibleText().slice(0, 180) };
+          if (!vis.ok) {
+            var missVis = suspectTarget(target, name);
+            return { ok: false, stepIndex: i, message: "没有看到「" + name + "」", code: missVis ? "verifier" : "target", actual: matchStats(target) + "；页面文字：" + visibleText().slice(0, 180) };
+          }
         } else if (act === "expectHidden") {
           var hid = await poll(function () { return { ok: !findVisible(target) }; }, 2500);
           if (!hid.ok) return { ok: false, stepIndex: i, message: "「" + name + "」仍然显示", code: "assertion" };
@@ -343,8 +380,8 @@ const SCRIPT = `(() => {
             return {
               ok: false, stepIndex: i,
               message: tx.missing ? "找不到断言目标「" + name + "」" : "没有看到文字「" + want + "」",
-              code: tx.missing ? "target" : "assertion",
-              actual: tx.text ? "实际看到：" + tx.text.slice(0, 180) : "页面文字：" + visibleText().slice(0, 180)
+              code: tx.missing ? (visibleText().indexOf(want) >= 0 ? "verifier" : "target") : "assertion",
+              actual: tx.missing && target && Object.keys(target).length ? matchStats(target) + "；页面文字：" + visibleText().slice(0, 180) : tx.text ? "实际看到：" + tx.text.slice(0, 180) : "页面文字：" + visibleText().slice(0, 180)
             };
           }
         } else if (act === "expectCount") {

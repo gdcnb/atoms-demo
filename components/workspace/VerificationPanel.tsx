@@ -25,32 +25,43 @@ const STATUS_LABEL: Record<VerificationCheck["status"], string> = {
 export default function VerificationPanel({
   verification,
   onFixIssues,
+  onWaiveCheck,
+  onManualVerify,
+  waivingId,
 }: {
   verification: LiveVerification;
   onFixIssues?: () => void;
+  onWaiveCheck?: (check: VerificationCheck) => void;
+  onManualVerify?: () => void;
+  waivingId?: string | null;
 }) {
   const [open, setOpen] = useState(false);
   const checks = verification.progress.length ? verification.progress : verification.report?.checks ?? [];
-  const failed = checks.filter((c) => c.status === "failed");
+  const allFailed = checks.filter((c) => c.status === "failed");
+  const waived = allFailed.filter((c) => c.waived);
+  const failed = allFailed.filter((c) => !c.waived);
   const passed = checks.filter((c) => c.status === "passed");
   const running = verification.status === "running";
   const current = [...checks].reverse().find((c) => c.status === "running");
   const repairing = running && failed.length > 0 && (verification.note ?? "").startsWith("正在根据未通过");
-  const partial = verification.status === "partial";
+  const partial = verification.status === "partial" && failed.length > 0;
+  const clearedByWaiver = !running && failed.length === 0 && waived.length > 0;
 
   const title = repairing
     ? `自动验收未通过 ${failed.length} 项，正在修复…`
     : running
       ? `正在自动验收${current ? `：${current.title}` : ""}${failed.length ? `（已有 ${failed.length} 项未通过）` : ""}`
-      : partial
-        ? `可用：已通过 ${passed.length} 项，${failed.length} 项待处理`
-        : verification.status === "passed"
-          ? `自动验收通过 ${passed.length} 项`
-          : `自动验收未通过 ${failed.length} 项`;
+      : clearedByWaiver
+        ? `已通过（人工确认关闭 ${waived.length} 项）`
+        : partial
+          ? `可用：已通过 ${passed.length} 项，${failed.length} 项待处理${waived.length ? `（已人工关闭 ${waived.length} 项）` : ""}`
+          : verification.status === "passed"
+            ? `自动验收通过 ${passed.length} 项${waived.length ? `，人工关闭 ${waived.length} 项` : ""}`
+            : `自动验收未通过 ${failed.length} 项${waived.length ? `（已人工关闭 ${waived.length} 项）` : ""}`;
 
   const hasFailure = failed.length > 0 && !partial;
   // 进行中、部分通过和失败时直接展开进度/原因；全部通过时折叠，避免占满对话
-  const expanded = open || running || verification.status !== "passed";
+  const expanded = open || running || verification.status !== "passed" || waived.length > 0;
 
   return (
     <div
@@ -95,6 +106,12 @@ export default function VerificationPanel({
         </p>
       )}
 
+      {!running && failed.length > 0 && (
+        <p className="mt-1.5 rounded-lg border border-warn/20 bg-warn-soft/60 px-2 py-1.5 text-[11px] leading-relaxed text-warn">
+          自动验收可能误判。请先在应用里手动试一遍：确认有问题可继续修复；确认没问题可关闭该项。
+        </p>
+      )}
+
       {!running && failed.length > 0 && onFixIssues && (
         <button
           type="button"
@@ -114,51 +131,85 @@ export default function VerificationPanel({
           {checks.length === 0 && running && (
             <li className="text-[11px] leading-relaxed text-muted">正在打开页面并执行核心操作…</li>
           )}
-          {checks.map((check) => (
-            <li
-              key={check.id}
-              data-check-status={check.status}
-              aria-current={check.status === "running" ? "step" : undefined}
-              className={cn(
-                "-mx-2 flex items-start gap-2 rounded-lg px-2 py-1.5 transition-colors",
-                check.status === "running" && "bg-white shadow-[0_1px_2px_rgba(15,23,42,0.06)] ring-1 ring-brand/15",
-                check.status === "failed" && "bg-white/90 ring-1 ring-danger/25",
-                check.status === "skipped" && "opacity-70",
-              )}
-            >
-              <CheckIcon status={check.status} />
-              <div className="min-w-0 flex-1">
-                <div className="flex items-start gap-2">
-                  <span className={cn(
-                    "min-w-0 flex-1 leading-snug",
-                    check.status === "failed" ? "font-medium text-danger" : check.status === "skipped" ? "text-faint" : "text-ink",
-                  )}>
-                    {check.title}
-                    {check.status === "skipped" && check.detail ? `（${check.detail}）` : ""}
-                  </span>
-                  <span
-                    className={cn(
-                      "shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium leading-none",
-                      check.status === "running" && "bg-brand-soft text-brand",
-                      check.status === "passed" && "bg-brand-soft/70 text-brand",
-                      check.status === "failed" && "bg-danger text-white",
-                      check.status === "skipped" && "bg-subtle text-faint",
-                    )}
-                  >
-                    {STATUS_LABEL[check.status]}
-                  </span>
-                </div>
-                {check.status === "failed" && check.detail && (
-                  <div className="mt-1 break-words text-[11px] leading-relaxed text-danger/80">{check.detail}</div>
+          {checks.map((check) => {
+            const isWaived = check.status === "failed" && Boolean(check.waived);
+            return (
+              <li
+                key={check.id}
+                data-check-status={check.status}
+                data-waived={isWaived ? "true" : undefined}
+                aria-current={check.status === "running" ? "step" : undefined}
+                className={cn(
+                  "-mx-2 flex items-start gap-2 rounded-lg px-2 py-1.5 transition-colors",
+                  check.status === "running" && "bg-white shadow-[0_1px_2px_rgba(15,23,42,0.06)] ring-1 ring-brand/15",
+                  check.status === "failed" && !isWaived && "bg-white/90 ring-1 ring-danger/25",
+                  isWaived && "bg-white/50 ring-1 ring-warn/20",
+                  check.status === "skipped" && "opacity-70",
                 )}
-                {check.errors?.length ? (
-                  <div className="mt-0.5 break-words text-[11px] leading-relaxed text-danger/70">
-                    页面报错：{check.errors.join("；")}
+              >
+                <CheckIcon status={check.status} />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-start gap-2">
+                    <span className={cn(
+                      "min-w-0 flex-1 leading-snug",
+                      check.status === "failed" && !isWaived ? "font-medium text-danger" : isWaived ? "text-muted" : check.status === "skipped" ? "text-faint" : "text-ink",
+                    )}>
+                      {check.title}
+                      {check.status === "skipped" && check.detail ? `（${check.detail}）` : ""}
+                    </span>
+                    <span
+                      className={cn(
+                        "shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium leading-none",
+                        check.status === "running" && "bg-brand-soft text-brand",
+                        check.status === "passed" && "bg-brand-soft/70 text-brand",
+                        check.status === "failed" && !isWaived && "bg-danger text-white",
+                        isWaived && "bg-warn-soft text-warn",
+                        check.status === "skipped" && "bg-subtle text-faint",
+                      )}
+                    >
+                      {isWaived ? "人工关闭" : STATUS_LABEL[check.status]}
+                    </span>
                   </div>
-                ) : null}
-              </div>
-            </li>
-          ))}
+                  {check.status === "failed" && check.detail && (
+                    <div className={cn(
+                      "mt-1 break-words text-[11px] leading-relaxed",
+                      isWaived ? "text-muted/80" : "text-danger/80",
+                    )}>
+                      {check.detail}
+                    </div>
+                  )}
+                  {check.errors?.length ? (
+                    <div className="mt-0.5 break-words text-[11px] leading-relaxed text-danger/70">
+                      页面报错：{check.errors.join("；")}
+                    </div>
+                  ) : null}
+                  {!running && check.status === "failed" && !isWaived && (onManualVerify || onWaiveCheck) && (
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                      {onManualVerify && (
+                        <button
+                          type="button"
+                          onClick={onManualVerify}
+                          className="rounded-md border border-line bg-white px-2 py-1 text-[11px] font-medium text-ink transition hover:bg-subtle"
+                        >
+                          手动验证
+                        </button>
+                      )}
+                      {onWaiveCheck && (
+                        <button
+                          type="button"
+                          disabled={waivingId === check.id}
+                          onClick={() => onWaiveCheck(check)}
+                          className="rounded-md border border-warn/25 bg-white px-2 py-1 text-[11px] font-medium text-warn transition hover:bg-warn-soft disabled:opacity-40"
+                        >
+                          {waivingId === check.id ? "关闭中…" : "确认没问题，关闭此项"}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </li>
+            );
+          })}
         </ul>
       )}
     </div>

@@ -110,6 +110,11 @@ document.getElementById("goCat").onclick = () => {
 </script>
 </body></html>`;
 
+// 修改后保存按钮失效、但页面仍显示 modified：已有保存流程回归失败，新增的“显示标题”流程通过
+const regressionPage = `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>regression</title></head>
+<body><h1>modified</h1><p id="out">loading</p><button id="save">save</button></body></html>`;
+
 const PATCH_DRAFT_TO_SAVED = [
   "<<<<<<< SEARCH",
   '    out.textContent = "draft";',
@@ -169,25 +174,47 @@ http.createServer(async (req, res) => {
   }
 
   // 验收流程编译/修正请求：给所有 mock 页面一套相同的操作（点击保存 → 页面显示 saved → 刷新后仍能读回）
-  const saveFlow = (saveSelector = "#save") => ({
+  const saveFlowObject = (saveSelector = "#save") => ({
+    id: "save",
+    title: "保存记录并在刷新后保留",
+    criterion: "保存内容刷新仍在",
+    steps: [
+      { act: "click", target: { css: saveSelector } },
+      { act: "expectText", target: { css: "#out" }, contains: "saved" },
+      { act: "reload" },
+      { act: "expectText", target: { css: "#out" }, contains: "loaded" },
+    ],
+  });
+  const saveFlow = (saveSelector = "#save") => ({ flows: [saveFlowObject(saveSelector)], removed: [] });
+  // 误判应用：选择器不存在但同一目标带 text，命中“页面存在同名可见控件”的疑似验收器误判
+  const badTargetFlow = () => ({
     flows: [{
-      id: "save",
-      title: "保存记录并在刷新后保留",
-      criterion: "保存内容刷新仍在",
-      steps: [
-        { act: "click", target: { css: saveSelector } },
-        { act: "expectText", target: { css: "#out" }, contains: "saved" },
-        { act: "reload" },
-        { act: "expectText", target: { css: "#out" }, contains: "loaded" },
-      ],
+      ...saveFlowObject(),
+      steps: saveFlowObject().steps.map((step, i) => (i === 0 ? { act: "click", target: { css: "#nope", text: "save" } } : step)),
     }],
     removed: [],
   });
+  const regressionFlows = () => ({
+    flows: [
+      saveFlowObject(),
+      {
+        id: "extra-pass",
+        title: "修改后的标题可见",
+        criterion: "页面显示 modified",
+        steps: [{ act: "expectText", contains: "modified" }],
+      },
+    ],
+    removed: [],
+  });
   if (system.includes("验收流程修正工程师")) {
+    if (allUser.includes("误判应用")) return sse(res, JSON.stringify(badTargetFlow()));
+    if (allUser.includes("回归失败场景")) return sse(res, JSON.stringify(regressionFlows()));
     // 错定位应用：修正时把不存在的 #nope 换回 #save；其余场景原样返回，进入应用修复
     return sse(res, JSON.stringify(saveFlow("#save")));
   }
   if (system.includes("自动化验收工程师")) {
+    if (allUser.includes("误判应用")) return sse(res, JSON.stringify(badTargetFlow()));
+    if (allUser.includes("回归失败场景")) return sse(res, JSON.stringify(regressionFlows()));
     if (allUser.includes("隐藏视图应用")) {
       return sse(res, JSON.stringify({
         flows: [{
@@ -219,6 +246,7 @@ http.createServer(async (req, res) => {
 
   // 补丁请求：修改补丁（修改流首选）与修复补丁（生成重试）按用户消息结尾区分
   if (system.includes("SEARCH/REPLACE")) {
+    if (allUser.includes("回归失败场景")) return sse(res, BAD_PATCH);
     if (allUser.includes("改坏交互")) return sse(res, BAD_PATCH);
     if (allUser.includes("需要补丁应用")) return sse(res, PATCH_DRAFT_TO_SAVED);
     if (allUser.includes("修改补丁")) {
@@ -233,10 +261,12 @@ http.createServer(async (req, res) => {
   const isFix = system.includes("运行时错误");
   const isModify = system.includes("修改要求");
   if (isFix) {
+    if (allUser.includes("回归失败场景")) return sse(res, regressionPage);
     const broken = brokenPage(allUser) ?? (allUser.includes("改坏交互") ? deadPage : null);
     return sse(res, broken ?? marked("fixed"));
   }
   if (isModify) {
+    if (allUser.includes("回归失败场景")) return sse(res, regressionPage);
     if (allUser.includes("改坏交互")) return sse(res, deadPage);
     return sse(res, marked("modified"));
   }

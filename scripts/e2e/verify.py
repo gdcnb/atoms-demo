@@ -1,7 +1,15 @@
+import json
 import os
+import urllib.request
 from playwright.sync_api import sync_playwright
 
 BASE = os.environ.get("BASE_URL", "http://127.0.0.1:3100")
+MOCK = os.environ.get("MOCK_URL", "http://127.0.0.1:3199")
+
+
+def mock_requests():
+    with urllib.request.urlopen(MOCK + "/__requests") as res:
+        return json.load(res)
 
 
 def create_project(page, prompt):
@@ -106,7 +114,31 @@ with sync_playwright() as p:
     assert d["versions"] == [], d["versions"]
     failed = [r for r in d["runs"] if r["kind"] == "generate"][-1]
     assert "打开后没有任何可见内容" in failed["error"], failed["error"]
-    print("4. blank page rejected by generic open check")
+
+    # 硬检查（打开页面）失败时，人工关闭必须二次确认；取消不改状态，确认后只记录关闭项，其他阻断仍在则不保存版本
+    row = page.locator('[data-check-status="failed"]').filter(has_text="打开后正常显示").first
+    row.wait_for(timeout=5000)
+    close_btn = row.get_by_role("button", name="确认没问题，关闭此项")
+    page.once("dialog", lambda dialog: dialog.dismiss())
+    close_btn.click()
+    page.wait_for_timeout(400)
+    dismissed = detail_of(page, pid)
+    open_check = [c for c in dismissed["runs"][-1]["verification"]["checks"] if c["id"] == "open"][0]
+    assert open_check.get("waived") is None, open_check
+
+    page.once("dialog", lambda dialog: dialog.accept())
+    with page.expect_response(lambda r: r.url.endswith(f"/api/runs/{failed['id']}/accept") and r.request.method == "POST") as resp_info:
+        close_btn.click()
+    resp = resp_info.value
+    body = resp.json()
+    assert resp.status == 200 and body["saved"] is False, body
+    page.get_by_text("已记录人工关闭，仍有未通过项").first.wait_for(timeout=5000)
+    d_hard = detail_of(page, pid)
+    assert d_hard["versions"] == [], d_hard["versions"]
+    open_check = [c for c in d_hard["runs"][-1]["verification"]["checks"] if c["id"] == "open"][0]
+    assert open_check.get("waived", {}).get("at"), open_check
+    assert page.get_by_text("人工关闭").count() >= 1
+    print("4. blank page rejected by generic open check; hard-check waiver requires confirmation and keeps other blockers")
     ctx.close()
 
     # 场景五：刷新丢数据 —— 操作生效但刷新后数据没了，验收流程失败
@@ -227,6 +259,143 @@ with sync_playwright() as p:
     assert [v["seq"] for v in d["versions"]] == [1], d["versions"]
     assert d["versions"][0]["verification"]["verdict"] == "passed", d["versions"][0]["verification"]
     print("11. nth locator chose the visible duplicate button and passed")
+    ctx.close()
+
+    # 场景十二：验收器疑似误判 —— 同名可见控件但定位失败，不触发应用修复，提示人工验证；关闭该项后保存版本
+    ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+    page = ctx.new_page()
+    pid = create_project(page, "误判应用")
+    page.goto("about:blank")
+    page.goto(BASE + "/#" + pid)
+    page.get_by_role("button", name="直接生成").click()
+    page.get_by_text("疑似验收器定位误判").first.wait_for(timeout=45000)
+    d = detail_of(page, pid)
+    assert d["versions"] == [], d["versions"]
+    failed_run = [r for r in d["runs"] if r["kind"] == "generate"][-1]
+    assert failed_run["status"] == "failed", failed_run
+    assert "疑似验收器定位误判" in failed_run["error"], failed_run["error"]
+    flow_check = [c for c in failed_run["verification"]["checks"] if c["id"] == "flow-save"][0]
+    assert flow_check["status"] == "failed" and flow_check["code"] == "verifier", flow_check
+    assert "疑似验收器定位误判" in flow_check["detail"], flow_check["detail"]
+    assert "匹配 " in flow_check["detail"] and "页面上的控件" in flow_check["detail"], flow_check["detail"]
+    repair_calls = [
+        r for r in mock_requests()
+        if "误判应用" in json.dumps(r, ensure_ascii=False)
+        and ("运行时错误或验收失败" in r["messages"][0].get("content", "") or "SEARCH/REPLACE" in r["messages"][0].get("content", ""))
+    ]
+    assert repair_calls == [], f"疑似验收器误判不应调用应用修复: {len(repair_calls)}"
+    page.get_by_text("自动验收可能误判").first.wait_for(timeout=5000)
+    page.get_by_role("button", name="确认没问题，关闭此项").first.wait_for(timeout=5000)
+
+    # 手动验证：尚未保存的候选打开可交互沙箱预览，使用独立数据
+    page.get_by_role("button", name="手动验证").first.click()
+    dialog = page.get_by_role("dialog", name="手动验证候选应用")
+    dialog.wait_for(timeout=5000)
+    candidate_frame = dialog.frame_locator("iframe[title='候选应用手动验证']")
+    candidate_frame.locator("h1").filter(has_text="v1").wait_for(timeout=15000)
+    candidate_frame.locator("#save").click()
+    candidate_frame.locator("#out").filter(has_text="saved").wait_for(timeout=5000)
+    page.get_by_role("button", name="关闭候选预览").click()
+    dialog.wait_for(state="detached", timeout=5000)
+
+    with page.expect_response(lambda r: r.url.endswith(f"/api/runs/{failed_run['id']}/accept") and r.request.method == "POST") as resp_info:
+        page.get_by_role("button", name="确认没问题，关闭此项").first.click()
+    resp = resp_info.value
+    body = resp.json()
+    assert resp.status == 200 and body["saved"] is True, body
+    page.get_by_text("已人工关闭该项并保存版本 1").first.wait_for(timeout=5000)
+    d = detail_of(page, pid)
+    assert [v["seq"] for v in d["versions"]] == [1], d["versions"]
+    version = d["versions"][0]
+    assert "<h1>v1</h1>" in version["html"], "人工关闭不应改动应用内容"
+    assert version["verification"]["verdict"] == "passed" and version["verification"]["ok"] is True
+    waived = [c for c in version["verification"]["checks"] if c["id"] == "flow-save"][0]
+    assert waived["status"] == "failed" and waived.get("waived"), waived
+    saved_run = [r for r in d["runs"] if r["kind"] == "generate"][-1]
+    assert saved_run["status"] == "succeeded" and saved_run["error"] is None, saved_run
+    print("12. suspected verifier misjudgement skipped app repair; manual preview worked and waived check saved version")
+    ctx.close()
+
+    # 场景十三：已保存的部分通过版本 —— 在版本上关闭未通过项，只更新验收记录，不改版本内容
+    ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+    page = ctx.new_page()
+    pid = create_project(page, "部分通过应用")
+    page.goto("about:blank")
+    page.goto(BASE + "/#" + pid)
+    page.get_by_role("button", name="直接生成").click()
+    frame = page.frame_locator("iframe[title='应用预览']")
+    frame.locator("h1").filter(has_text="v1").wait_for(timeout=30000)
+    before = detail_of(page, pid)
+    version_before = before["versions"][0]
+    assert version_before["verification"]["verdict"] == "partial"
+    html_before = version_before["html"]
+    summary_before = version_before["summary"]
+    close_btn = page.get_by_role("button", name="确认没问题，关闭此项").first
+    close_btn.wait_for(timeout=5000)
+    page.get_by_role("button", name="确认「额外检查（模拟未通过项）」没问题").wait_for(timeout=5000)
+    with page.expect_response(lambda r: "/waive" in r.url and r.request.method == "POST") as resp_info:
+        close_btn.click()
+    resp = resp_info.value
+    assert resp.status == 200, resp.text()
+    page.get_by_text("已人工关闭该项").first.wait_for(timeout=5000)
+    d = detail_of(page, pid)
+    assert [v["seq"] for v in d["versions"]] == [1], d["versions"]
+    version = d["versions"][0]
+    assert version["html"] == html_before and version["summary"] == summary_before
+    assert version["verification"]["verdict"] == "passed" and version["verification"]["ok"] is True
+    extra = [c for c in version["verification"]["checks"] if c["id"] == "flow-extra-check"][0]
+    assert extra["status"] == "failed" and extra.get("waived", {}).get("at"), extra
+    run = [r for r in d["runs"] if r["kind"] == "generate"][-1]
+    assert run["status"] == "succeeded" and run["verification"]["verdict"] == "passed"
+    page.get_by_text("人工确认 1 项").first.wait_for(timeout=5000)
+    assert page.get_by_text("当前版本可用，但还有 1 项验收未通过").count() == 0
+    print("13. saved partial version waived in place without changing immutable HTML")
+    ctx.close()
+
+    # 场景十四：修改破坏已有流程被拦下 —— 人工确认旧流程误报后可以保存，未关闭时当前版本保持不变
+    ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+    page = ctx.new_page()
+    pid = create_project(page, "做一个记事本")
+    page.goto("about:blank")
+    page.goto(BASE + "/#" + pid)
+    page.get_by_role("button", name="直接生成").click()
+    frame = page.frame_locator("iframe[title='应用预览']")
+    frame.locator("h1").filter(has_text="v1").wait_for(timeout=20000)
+    before = detail_of(page, pid)
+    assert [v["seq"] for v in before["versions"]] == [1]
+    current_before = before["project"]["current_version_id"]
+    page.get_by_placeholder("描述要修改的地方").fill("回归失败场景")
+    page.get_by_role("button", name="发送").click()
+    page.get_by_text("修复后仍是相同的失败").first.wait_for(timeout=60000)
+    d = detail_of(page, pid)
+    assert [v["seq"] for v in d["versions"]] == [1], d["versions"]
+    assert d["project"]["current_version_id"] == current_before
+    modify_run = [r for r in d["runs"] if r["kind"] == "modify"][-1]
+    assert modify_run["status"] == "failed"
+    assert "修复后仍是相同的失败" in modify_run["error"]
+    checks = {c["id"]: c for c in modify_run["verification"]["checks"]}
+    assert checks["flow-save"]["status"] == "failed" and checks["flow-save"]["flowId"] == "save", checks["flow-save"]
+    assert checks["flow-extra-pass"]["status"] == "passed", checks.get("flow-extra-pass")
+    assert modify_run["verification"]["verdict"] == "partial"
+
+    row = page.locator('[data-check-status="failed"]').filter(has_text="保存记录并在刷新后保留").first
+    row.wait_for(timeout=5000)
+    with page.expect_response(lambda r: r.url.endswith(f"/api/runs/{modify_run['id']}/accept") and r.request.method == "POST") as resp_info:
+        row.get_by_role("button", name="确认没问题，关闭此项").click()
+    resp = resp_info.value
+    body = resp.json()
+    assert resp.status == 200 and body["saved"] is True, body
+    d = detail_of(page, pid)
+    assert [v["seq"] for v in d["versions"]] == [1, 2], d["versions"]
+    version2 = d["versions"][1]
+    assert d["project"]["current_version_id"] == version2["id"]
+    assert version2["verification"]["verdict"] == "passed"
+    waived = [c for c in version2["verification"]["checks"] if c["id"] == "flow-save"][0]
+    assert waived["status"] == "failed" and waived.get("waived", {}).get("at"), waived
+    saved_run = [r for r in d["runs"] if r["kind"] == "modify"][-1]
+    assert saved_run["status"] == "succeeded" and saved_run["error"] is None, saved_run
+    frame.locator("h1").filter(has_text="modified").wait_for(timeout=15000)
+    print("14. regression-blocked modification saved only after manually waiving the existing flow")
     ctx.close()
 
     browser.close()

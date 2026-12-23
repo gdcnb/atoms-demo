@@ -2,8 +2,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  applyWaivers,
   computeVerdict,
   describeStep,
+  failureSignature,
   hasRegressionFailure,
   normalizeFlows,
   parseCompileOutput,
@@ -223,4 +225,74 @@ test("报告清洗会计算三级结论并保留 overlay 归因", () => {
   assert.equal(partial.ok, false);
   assert.equal(partial.checks[2].code, "overlay");
   assert.equal(partial.checks[2].flowId, "b");
+});
+
+
+test("人工关闭失败项后重新计算结论并保留原始失败原因", () => {
+  const report = sanitizeVerificationReport({
+    ok: false,
+    checks: [
+      { id: "open", title: "打开", kind: "generic", status: "failed", detail: "白屏" },
+      { id: "flow-a", title: "A", kind: "flow", flowId: "a", status: "passed" },
+    ],
+  });
+  assert.equal(report.verdict, "blocked");
+  const waived = applyWaivers(report, ["open"], 123456);
+  assert.equal(waived.verdict, "passed");
+  assert.equal(waived.ok, true);
+  assert.deepEqual(waived.checks[0].waived, { at: 123456 });
+  assert.equal(waived.checks[0].status, "failed");
+  assert.equal(waived.checks[0].detail, "白屏");
+  // 原报告不被修改，重复关闭已关闭项保持原时间
+  assert.equal(report.checks[0].waived, undefined);
+  assert.equal(applyWaivers(waived, ["open"], 999).checks[0].waived.at, 123456);
+  // 关闭通过项无效
+  assert.equal(applyWaivers(report, ["flow-a"], 123).checks[1].waived, undefined);
+});
+
+test("人工关闭全部失败流程后视为通过；关闭回归项后不再判回归", () => {
+  const flows = [
+    { id: "a", title: "A", source: "existing", steps: [{ act: "reload" }] },
+    { id: "b", title: "B", source: "added", steps: [{ act: "reload" }] },
+  ];
+  const report = sanitizeVerificationReport({
+    ok: true,
+    checks: [
+      { id: "open", title: "打开", kind: "generic", status: "passed" },
+      { id: "flow-a", title: "A", kind: "flow", flowId: "a", status: "failed", code: "target" },
+      { id: "flow-b", title: "B", kind: "flow", flowId: "b", status: "failed", code: "assertion" },
+    ],
+  });
+  assert.equal(report.verdict, "blocked");
+  assert.equal(hasRegressionFailure(report, flows), true);
+  const waived = applyWaivers(report, ["flow-a", "flow-b"], 1);
+  assert.equal(waived.verdict, "passed");
+  assert.equal(hasRegressionFailure(waived, flows), false);
+});
+
+test("报告清洗保留 verifier 归因和人工关闭标记", () => {
+  const report = sanitizeVerificationReport({
+    ok: false,
+    checks: [
+      { id: "open", title: "打开", kind: "generic", status: "passed" },
+      { id: "flow-a", title: "A", kind: "flow", flowId: "a", status: "failed", code: "verifier", detail: "同名可见控件", waived: { at: 10, note: "手动确认" } },
+    ],
+  });
+  assert.equal(report.verdict, "passed");
+  assert.equal(report.checks[1].code, "verifier");
+  assert.deepEqual(report.checks[1].waived, { at: 10, note: "手动确认" });
+});
+
+test("相同失败签名忽略易变诊断和人工关闭项", () => {
+  const make = (actual, waived) => ({
+    ok: false,
+    checks: [
+      check("flow-a", "flow", "failed", { code: "target", detail: `第 2 步「点击「加入购物车」」未通过：找不到可点击的元素（页面上的控件：${actual}）`, ...(waived ? { waived } : {}) }),
+      check("flow-b", "flow", "failed", { code: "verifier", detail: "同名控件", ...(waived ? { waived } : {}) }),
+    ],
+  });
+  const before = failureSignature(make("A、B", null));
+  const after = failureSignature(make("C、D", null));
+  assert.equal(before, after);
+  assert.notEqual(failureSignature(make("A、B", { at: 1 })), failureSignature(make("A、B", null)));
 });
