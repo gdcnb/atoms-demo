@@ -102,4 +102,21 @@ with sync_playwright() as p:
     page.get_by_text("完成标准：数据不丢失").first.wait_for(timeout=5000)
     print("5. reload restores failed run, step statuses and error message")
 
+    # 场景 5：内链死链（死链应用：a 标签指向站内路径 → 校验拦截 → 补丁定向修复步骤 2）
+    new_project_with_plan(page, "死链应用")
+    before = len(mock_requests())
+    page.get_by_role("button", name="确认并生成").click()
+    frame = page.frame_locator("iframe")
+    frame.locator("h1").filter(has_text="v1").wait_for(timeout=15000)
+    reqs = mock_requests()[before:]
+    patch_req = [r for r in reqs if "SEARCH/REPLACE" in r["messages"][0]["content"]]
+    assert len(patch_req) == 1, [r["messages"][0]["content"] for r in reqs]
+    patch_user = patch_req[0]["messages"][1]["content"]
+    assert "步骤 2" in patch_user and "内链指向不存在的页面" in patch_user, patch_user
+    pid5 = page.evaluate("location.hash.slice(1)")
+    detail5 = project_detail(page, pid5)
+    assert len(detail5["versions"]) == 1
+    assert "/product.html" not in detail5["versions"][0]["html"], detail5["versions"][0]["html"]
+    print("6. dead internal link caught by validation, patch retry targeted step 2, clean version saved")
+
     print("steps e2e 全部通过")

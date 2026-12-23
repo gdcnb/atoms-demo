@@ -3,43 +3,34 @@ import { streamChat, type ChatMessage } from "../llm";
 import { recordUsage, reserveCall } from "../limit";
 import { attributeProblems, type Problem } from "./attribution";
 import { applyPatch, PATCH_SYSTEM, stripStepMarkers } from "./patch";
+import { findProblems } from "./validate";
 import type { PlanStep } from "./plan";
 
 const RULES = `1. 只输出一个完整的 HTML 文档，以 <!DOCTYPE html> 开头、</html> 结尾，不要解释，不要代码块标记。
 2. CSS 和 JS 全部内联，不引用任何外部脚本、样式、字体或图片。
 3. 需要保存数据时，只用 await window.appStorage.get(key) 和 await window.appStorage.set(key, value)；禁止使用 localStorage、sessionStorage、IndexedDB。
-4. 不用 alert 代替界面反馈；适配手机屏幕；处理空状态。`;
+4. 不用 alert 代替界面反馈；适配手机屏幕；处理空状态。
+5. 单文件应用没有多页面：<a> 的 href 禁止指向站内路径（如 /about.html、./x），页面切换用视图切换或页内锚点（#id），占位交互用按钮；确实需要外链时用 href="https://…" target="_blank" rel="noopener noreferrer"。`;
 
 const GENERATE_SYSTEM = `你是网页应用工程师。根据需求和实现步骤生成一个可直接运行的单文件应用。
 ${RULES}
-5. 功能要能真正操作，控制在 600 行以内。
-6. 严格按给定步骤的顺序实现；每完成一步，紧接着输出一行注释 <!--STEP:n-->（n 是步骤序号），再继续实现下一步。`;
+6. 功能要能真正操作，控制在 600 行以内。
+7. 严格按给定步骤的顺序实现；每完成一步，紧接着输出一行注释 <!--STEP:n-->（n 是步骤序号），再继续实现下一步。`;
 
 const MODIFY_SYSTEM = `你是网页应用工程师。根据修改要求更新现有的单文件应用，输出修改后的完整 HTML。
 ${RULES}
-5. 保留原有功能和原有数据键，兼容旧数据格式，修改后用户已保存的数据不能丢。
-6. 只改与修改要求相关的内容，功能要能真正操作，控制在 600 行以内。`;
+6. 保留原有功能和原有数据键，兼容旧数据格式，修改后用户已保存的数据不能丢。
+7. 只改与修改要求相关的内容，功能要能真正操作，控制在 600 行以内。`;
 
 const FIX_SYSTEM = `你是网页应用工程师。根据运行时错误信息定位并修复现有的单文件应用，输出修复后的完整 HTML。
 ${RULES}
-5. 只做修复错误所需的最小修改，保留原有功能、界面和数据键，兼容旧数据格式，不能丢用户数据。
-6. 功能要能真正操作，控制在 600 行以内。`;
+6. 只做修复错误所需的最小修改，保留原有功能、界面和数据键，兼容旧数据格式，不能丢用户数据。
+7. 功能要能真正操作，控制在 600 行以内。`;
 
 export function extractHtml(text: string) {
   const start = text.search(/<!doctype html|<html/i);
   const end = text.toLowerCase().lastIndexOf("</html>");
   return start >= 0 && end > start ? text.slice(start, end + 7) : "";
-}
-
-export function findProblems(html: string, finishReason: string): Problem[] {
-  if (finishReason === "length") return [{ code: "truncated", text: "输出超长被截断，请精简实现" }];
-  if (!html) return [{ code: "no-html", text: "没有输出完整的 HTML 文档" }];
-  const problems: Problem[] = [];
-  if (html.length > 200_000) problems.push({ code: "too-large", text: "文件过大" });
-  if (/<(script|link|img|iframe|source|audio|video)\b[^>]*\b(src|href)\s*=\s*["']?(https?:)?\/\//i.test(html)
-    || /(url\(|@import)\s*["']?(https?:)?\/\//i.test(html)) problems.push({ code: "external-resource", text: "引用了外部资源" });
-  if (/\b(localStorage|sessionStorage|indexedDB)\b/.test(html)) problems.push({ code: "browser-storage", text: "使用了浏览器存储，应改用 window.appStorage" });
-  return problems;
 }
 
 const problemText = (problems: Problem[]) => problems.map((p) => p.text).join("；");

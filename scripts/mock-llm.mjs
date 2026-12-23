@@ -33,6 +33,13 @@ localStorage.setItem("notes", "x");
 =======
 >>>>>>> REPLACE`;
 
+// 修复内链死链的最小补丁（站内路径 → 页内锚点）
+const DEAD_LINK_PATCH = `<<<<<<< SEARCH
+<a href="/product.html">产品</a>
+=======
+<a href="#product">产品</a>
+>>>>>>> REPLACE`;
+
 const BAD_PATCH = "抱歉，这里没有可用的补丁。";
 
 function sse(res, content) {
@@ -74,8 +81,11 @@ http.createServer(async (req, res) => {
   const isRetry = allUser.includes("请修正后重新输出完整 HTML");
   res.writeHead(200, { "content-type": "text/event-stream" });
 
-  // 规划请求：返回「标题｜验收标准」格式；失败注入场景把数据步骤放在第 2 步
+  // 规划请求：返回「标题｜验收标准」格式；失败注入场景把目标步骤放在第 2 步
   if (system.includes("产品经理")) {
+    if (firstUser.includes("死链")) {
+      return sse(res, "界面布局｜结构完整\n页面导航｜链接可点击\n展示内容｜显示列表");
+    }
     if (firstUser.includes("失败") || firstUser.includes("双失败")) {
       return sse(res, "界面布局｜页面结构完整\n保存数据｜数据不丢失\n展示内容｜显示列表");
     }
@@ -85,6 +95,7 @@ http.createServer(async (req, res) => {
   // 补丁请求：返回 SEARCH/REPLACE 块
   if (system.includes("SEARCH/REPLACE")) {
     if (firstUser.includes("失败修复应用")) return sse(res, GOOD_PATCH);
+    if (firstUser.includes("死链应用")) return sse(res, DEAD_LINK_PATCH);
     return sse(res, BAD_PATCH); // 失败回退应用 / 双失败应用：补丁不可用
   }
 
@@ -98,6 +109,11 @@ http.createServer(async (req, res) => {
   if (firstUser.includes("慢速应用")) {
     // 保留旧的无标记慢速场景，用于测试停止生成
     return slowSse(req, res, marked("v1").replace(/<!--STEP:\d+-->\n/g, ""));
+  }
+  if (firstUser.includes("死链应用")) {
+    // 首次生成带站内死链，触发校验；重试（防御路径）返回干净页面
+    const deadLinkPage = marked("v1").replace("<button id=\"save\">save</button>", "<a href=\"/product.html\">产品</a>");
+    return sse(res, isRetry ? marked("v1") : deadLinkPage);
   }
   if (firstUser.includes("失败修复应用")) return sse(res, isRetry ? marked("fixed2") : marked("v1", true));
   if (firstUser.includes("失败回退应用")) return sse(res, isRetry ? marked("fallback") : marked("v1", true));
