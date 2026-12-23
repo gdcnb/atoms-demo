@@ -36,6 +36,7 @@ export const RUNNING_LABEL: Record<string, string> = {
 };
 
 export const EXAMPLES = [
+  "做一个AI眼镜的电商独立站",
   "做一个记账应用，可以添加、删除支出并统计总额",
   "做一个番茄钟，带任务清单",
   "做一个习惯打卡工具，按天记录",
