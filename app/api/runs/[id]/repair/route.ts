@@ -1,5 +1,5 @@
 import { headers } from "next/headers";
-import { compileAcceptance } from "@/lib/agent/acceptance";
+import { compileAcceptance, reviewAcceptance } from "@/lib/agent/acceptance";
 import { fix } from "@/lib/agent/generate";
 import { getOwnerId } from "@/lib/auth";
 import { getProject } from "@/lib/projects";
@@ -64,17 +64,19 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   const ip = (await headers()).get("x-forwarded-for")?.split(",")[0].trim() || "local";
   const failureSummary = reportFailureSummary(report);
   const failed = report.checks.filter((c) => c.status === "failed");
-  const onlyTargetMiss = failed.length > 0 && failed.every((c) => c.code === "target");
+  // 定位不到元素或界面断言没通过，都可能只是验收流程漏了“进入订单/埋点视图”这类操作；
+  // 先做一次受保护的流程修正（原有断言一个都不能少或改），确认是应用问题才修应用
+  const reviewable = failed.length > 0 && failed.every((c) => c.code === "target" || c.code === "assertion");
 
-  // 候选上还没有失败报告 ⇒ 本次失败尚未尝试过重绑定位器
-  if (onlyTargetMiss && !candidate.report) {
+  // 候选上还没有失败报告 ⇒ 还没试过“先修验收流程”
+  if (reviewable && !candidate.report) {
     const controller = registerRun(runId);
-    let rebound: Awaited<ReturnType<typeof compileAcceptance>> | null = null;
+    let reviewed: Awaited<ReturnType<typeof reviewAcceptance>> | null = null;
     try {
-      const compiled = await compileAcceptance({
+      const result = await reviewAcceptance({
         mode: "fix",
         requirement,
-        instruction: `验收时找不到操作目标，请只根据当前 HTML 重新绑定定位器。${failureSummary}`,
+        instruction: failureSummary,
         previousFlows: candidate.flows,
         html: candidate.html,
         ownerId,
@@ -82,34 +84,32 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         runId,
         signal: controller.signal,
       });
-      if (!controller.signal.aborted && compiled.compiled && JSON.stringify(compiled.flows) !== JSON.stringify(candidate.flows)) {
-        rebound = compiled;
-      }
+      if (!controller.signal.aborted && result.compiled && result.changed) reviewed = result;
     } catch (error) {
       if (controller.signal.aborted) {
         failRun(runId, "已停止生成");
         return Response.json({ error: "已停止生成" }, { status: 409 });
       }
-      console.warn("rebind failed", runId, error instanceof Error ? error.message : error);
+      console.warn("acceptance review failed", runId, error instanceof Error ? error.message : error);
     } finally {
       unregisterRun(runId);
     }
-    if (rebound) {
-      updateCandidateFlows(candidate.id, rebound.flows);
+    if (reviewed) {
+      updateCandidateFlows(candidate.id, reviewed.flows);
       setCandidateReport(candidate.id, report);
       return sse((emit) => {
         emit("run", { id: runId });
-        emit("step", { text: "正在按当前页面重新绑定验收操作位置" });
+        emit("step", { text: "正在检查验收流程是否漏了操作" });
         emit("candidate", {
           id: candidate.id,
           runId,
           kind: candidate.kind,
           html: candidate.html,
-          flows: rebound.flows,
+          flows: reviewed.flows,
           instruction: candidate.instruction,
           attempt: candidate.attempt,
           maxAttempts: MAX_REPAIR_ATTEMPTS,
-          note: "验收操作位置已重新绑定，再次验收（未改动应用）",
+          note: "验收流程已补充操作步骤/更新定位器，未改动应用；再次验收",
         });
         emit("done", { pending: true });
       });

@@ -5,6 +5,7 @@ import {
   describeStep,
   normalizeFlows,
   parseCompileOutput,
+  parseReviewOutput,
   sanitizeVerificationReport,
 } from "../lib/verify/spec.ts";
 
@@ -112,4 +113,64 @@ test("步骤描述可读", () => {
   assert.equal(describeStep({ act: "click", target: { text: "添加" } }), "点击「添加」");
   assert.equal(describeStep({ act: "reload" }), "刷新页面");
   assert.match(describeStep({ act: "expectText", contains: "已保存" }), /已保存/);
+});
+
+const orderFlow = () => ({
+  id: "order",
+  title: "下单后能看订单",
+  criterion: "下单后可查订单",
+  steps: [
+    { act: "click", target: { css: "#cta" } },
+    { act: "reload" },
+    { act: "expectText", contains: "我的订单" },
+  ],
+});
+const review = (flow) => JSON.stringify({ flows: [flow], removed: [] });
+
+test("验收流程修正：允许在断言前补进入视图的点击", () => {
+  const prev = [orderFlow()];
+  const fixed = {
+    ...orderFlow(),
+    steps: [
+      orderFlow().steps[0],
+      { act: "reload" },
+      { act: "click", target: { css: "nav button[data-go='orders']" } },
+      { act: "expectText", contains: "我的订单" },
+    ],
+  };
+  const parsed = parseReviewOutput(review(fixed), prev);
+  assert.ok("flows" in parsed);
+  assert.equal(parsed.flows[0].steps.length, 4);
+});
+
+test("验收流程修正：只改定位器也允许", () => {
+  const prev = [orderFlow()];
+  const fixed = { ...orderFlow(), steps: [{ act: "click", target: { text: "去选购" } }, prev[0].steps[1], prev[0].steps[2]] };
+  assert.ok("flows" in parseReviewOutput(review(fixed), prev));
+});
+
+test("验收流程修正：不能删除原有步骤或断言", () => {
+  const prev = [orderFlow()];
+  const fewer = { ...orderFlow(), steps: [orderFlow().steps[0], orderFlow().steps[2]] };
+  assert.ok("error" in parseReviewOutput(review(fewer), prev));
+  const changed = { ...orderFlow(), steps: [orderFlow().steps[0], orderFlow().steps[1], { act: "expectText", contains: "订单" }] };
+  assert.ok("error" in parseReviewOutput(review(changed), prev));
+});
+
+test("验收流程修正：不能新增断言或删流程", () => {
+  const prev = [orderFlow()];
+  const extraAssert = { ...orderFlow(), steps: [...orderFlow().steps, { act: "expectVisible", target: { css: "#x" } }] };
+  assert.ok("error" in parseReviewOutput(review(extraAssert), prev));
+  const removed = JSON.stringify({ flows: [], removed: [{ id: "order", reason: "x", quote: "y" }] });
+  assert.ok("error" in parseReviewOutput(removed, prev));
+  const extraFlow = JSON.stringify({ flows: [orderFlow(), { ...orderFlow(), id: "extra" }], removed: [] });
+  assert.ok("error" in parseReviewOutput(extraFlow, prev));
+});
+
+test("验收流程修正：保留标题与标准原文", () => {
+  const prev = [orderFlow()];
+  const fixed = { ...orderFlow(), title: "改短标题", steps: [...orderFlow().steps, { act: "click", target: { text: "订单" } }] };
+  const parsed = parseReviewOutput(review(fixed), prev);
+  assert.ok("flows" in parsed);
+  assert.equal(parsed.flows[0].title, "下单后能看订单");
 });

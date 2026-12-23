@@ -140,26 +140,29 @@ http.createServer(async (req, res) => {
     return sse(res, "添加记录｜保存内容刷新仍在\n展示统计｜显示记录总数\n删除记录｜可删除任意一条");
   }
 
-  // 验收流程编译请求：给所有 mock 页面一套相同的操作（点击保存 → 页面显示 saved → 刷新后仍能读回）
+  // 验收流程编译/修正请求：给所有 mock 页面一套相同的操作（点击保存 → 页面显示 saved → 刷新后仍能读回）
+  const saveFlow = (saveSelector = "#save") => ({
+    flows: [{
+      id: "save",
+      title: "保存记录并在刷新后保留",
+      criterion: "保存内容刷新仍在",
+      steps: [
+        { act: "click", target: { css: saveSelector } },
+        { act: "expectText", target: { css: "#out" }, contains: "saved" },
+        { act: "reload" },
+        { act: "expectText", target: { css: "#out" }, contains: "loaded" },
+      ],
+    }],
+    removed: [],
+  });
+  if (system.includes("验收流程修正工程师")) {
+    // 错定位应用：修正时把不存在的 #nope 换回 #save；其余场景原样返回，进入应用修复
+    return sse(res, JSON.stringify(saveFlow("#save")));
+  }
   if (system.includes("自动化验收工程师")) {
-    // 错定位应用：第一次编译故意给一个不存在的选择器，重绑时按当前页面改回 #save
+    // 错定位应用：第一次编译故意给一个不存在的选择器，修正时按当前页面改回 #save
     const wrongTarget = allUser.includes("错定位应用") && !allUser.includes("#nope");
-    const saveSelector = wrongTarget ? "#nope" : "#save";
-    const flow = {
-      flows: [{
-        id: "save",
-        title: "保存记录并在刷新后保留",
-        criterion: "保存内容刷新仍在",
-        steps: [
-          { act: "click", target: { css: saveSelector } },
-          { act: "expectText", target: { css: "#out" }, contains: "saved" },
-          { act: "reload" },
-          { act: "expectText", target: { css: "#out" }, contains: "loaded" },
-        ],
-      }],
-      removed: [],
-    };
-    return sse(res, JSON.stringify(flow));
+    return sse(res, JSON.stringify(saveFlow(wrongTarget ? "#nope" : "#save")));
   }
 
   // 补丁请求：修改补丁（修改流首选）与修复补丁（生成重试）按用户消息结尾区分

@@ -317,6 +317,69 @@ function validateCompileResult(
   return { flows, removed };
 }
 
+// 验收流程修正：只允许补充操作（如进入订单/埋点视图）和改定位器，
+// 原有每一步操作/输入/断言都必须按顺序保留，且不能新增断言，防止把测试改松。
+function coreStepKey(step: VerifyStep): string {
+  switch (step.act) {
+    case "fill": return `fill:${step.value}`;
+    case "select": return `select:${step.value}`;
+    case "press": return `press:${step.key}`;
+    case "expectText": return `expectText:${step.contains}`;
+    case "expectCount": return `expectCount:${step.equals ?? ""}:${step.min ?? ""}:${step.max ?? ""}`;
+    case "click": return "click";
+    case "expectVisible": return "expectVisible";
+    case "expectHidden": return "expectHidden";
+    case "reload": return "reload";
+  }
+}
+
+export function parseReviewOutput(raw: string, previous: AcceptanceFlow[]): { flows: AcceptanceFlow[] } | { error: string } {
+  const objects = extractJsonObjects(raw);
+  if (!objects.length) return { error: "输出不是合法 JSON" };
+  let lastError = "输出不是合法的验收流程 JSON";
+  for (const parsed of objects) {
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+    const source = parsed as Record<string, unknown>;
+    if (Array.isArray(source.removed) && source.removed.length) {
+      lastError = "修正验收流程时不能移除流程";
+      continue;
+    }
+    const normalized = normalizeFlows(source.flows);
+    if ("error" in normalized) { lastError = normalized.error; continue; }
+    const flows = normalized.flows;
+    if (flows.length !== previous.length) { lastError = "修正验收流程时不能增删流程"; continue; }
+    let ok = true;
+    for (const prev of previous) {
+      const next = flows.find((f) => f.id === prev.id);
+      if (!next) { lastError = `缺少流程 ${prev.id}`; ok = false; break; }
+      next.title = prev.title;
+      next.criterion = prev.criterion;
+      let j = 0;
+      const required = prev.steps.map(coreStepKey);
+      for (const step of next.steps) {
+        if (j < required.length && coreStepKey(step) === required[j]) {
+          j++;
+          continue;
+        }
+        // 新增的步骤只能是操作，不能是新的断言
+        if (step.act.startsWith("expect")) {
+          lastError = `流程 ${prev.id} 不能新增断言或改写原有断言，只能补充操作步骤或更新定位器`;
+          ok = false;
+          break;
+        }
+      }
+      if (!ok) break;
+      if (j !== required.length) {
+        lastError = `流程 ${prev.id} 的原操作/断言必须按原顺序保留，不能删除或改写`;
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return { flows };
+  }
+  return { error: lastError };
+}
+
 export function sanitizeVerificationReport(value: unknown): VerificationReport | null {
   if (!value || typeof value !== "object") return null;
   const source = value as Record<string, unknown>;

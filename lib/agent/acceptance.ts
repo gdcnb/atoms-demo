@@ -6,6 +6,7 @@ import {
   MAX_FLOWS,
   MAX_STEPS,
   parseCompileOutput,
+  parseReviewOutput,
   type AcceptanceFlow,
   type CompileResult,
   type RemovedFlow,
@@ -41,8 +42,9 @@ const SYSTEM = `你是自动化验收工程师。你的任务是把已经确定�
 6. 列表/表格/结果区在空数据时可能不渲染或隐藏：不要一上来就 expectVisible 列表容器；先通过输入框/按钮创建一条数据，再断言这条数据的文字出现。空状态只用页面已有文字断言，或只断言输入框/添加按钮可见。
 7. 断言文字必须来自 HTML 中已有的文案或流程里刚输入的值。判断“筛选/分类切换”时，先准备状态不同的两条数据，再切到对应筛选，只断言当前筛选下应该出现的那条文字（整页 expectText）；不要猜没见过的文案，也不要用 expectHidden 断言“不该出现”。
 8. 不要用 expectCount 统计整个列表容器里的所有后代；定位到明确的条目元素。只有在关闭弹层/删除固定元素时才用 expectHidden，且目标应为页面原本存在的元素。
-9. removed 只在本次修改要求明确取消/替换旧行为时使用：{"id":"旧流程id","reason":"原因","quote":"修改要求里的原话"}。引用必须是修改要求中连续出现的一段文字，不能改写。其余旧流程必须保留原 id、标题、操作顺序、输入和断言，只允许改定位器。
-10. removed 为空数组时也要输出 "removed":[]。`;
+9. 单页多视图应用（多个 section/页面用 display:none 切换）：断言订单页、数据看板、结果页或弹层里的内容前，必须先点击进入该视图/打开弹层的按钮（如导航「订单」「埋点」）；reload 后通常回到默认首页，需重新点击导航进入目标视图再断言。不要假设 HTML 里存在但当前隐藏的视图文字会出现在页面上。
+10. removed 只在本次修改要求明确取消/替换旧行为时使用：{"id":"旧流程id","reason":"原因","quote":"修改要求里的原话"}。引用必须是修改要求中连续出现的一段文字，不能改写。其余旧流程必须保留原 id、标题、操作顺序、输入和断言，只允许改定位器。
+11. removed 为空数组时也要输出 "removed":[]。`;
 
 const compactHtml = (html: string) => (html.length > 90_000 ? `${html.slice(0, 90_000)}\n<!-- 后文截断 -->` : html);
 
@@ -172,6 +174,82 @@ export async function compileAcceptance(input: CompileInput): Promise<CompileRes
     };
   }
   throw new Error(`验收流程生成失败：${lastError || "模型输出不合格"}`);
+}
+
+const REVIEW_SYSTEM = `你是自动化验收流程修正工程师。应用刚在验收中失败。失败可能是验收流程漏了操作，也可能是应用真的没有实现功能。
+
+你只能做两类输出：
+A. 补充/调整操作步骤或定位器：例如单页多视图应用里，断言订单页、数据看板、结果页或弹层前需要先点击进入它的按钮；reload 后通常回到首页，需要重新点击导航进入目标视图。可以在原步骤之间插入新的操作步骤（click/fill/select/press/reload），或更新 target 定位器。
+B. 如果根据 HTML 判断应用确实缺少入口/功能/数据，原样返回上一版流程，表示需要修改应用。
+
+绝对禁止：增删流程、删除或改写原有步骤、删除或改写原有断言、新增断言、放宽断言（例如把明确目标改成整页）。上一版的每个步骤必须按原顺序完整保留，只能插入新的操作步骤和改定位器。
+
+只输出 JSON，不要解释：{"flows":[...],"removed":[]}。`;
+
+export type ReviewResult = {
+  flows: AcceptanceFlow[];
+  compiled: boolean;
+  changed: boolean;
+  note?: string;
+};
+
+// 断言失败时先检查“是不是流程漏了进入视图的步骤”，而不是立刻让模型改应用。
+// 校验器保证原有操作/输入/断言一个都不能少或改，只能补操作和定位器，避免把测试改松。
+export async function reviewAcceptance(input: CompileInput): Promise<ReviewResult> {
+  const previous = input.previousFlows ?? [];
+  if (!previous.length) return { flows: previous, compiled: false, changed: false };
+  input.onStep?.("正在检查验收流程是否漏了操作");
+  const messages: ChatMessage[] = [
+    { role: "system", content: REVIEW_SYSTEM },
+    {
+      role: "user",
+      content: `原始需求：${input.requirement}
+验收失败：${input.instruction}
+
+上一版流程（原有步骤必须按顺序保留，只能插入操作或改定位器）：
+${JSON.stringify({ flows: previous }, null, 2)}
+
+当前完整 HTML：
+${compactHtml(input.html)}
+
+只输出 JSON。`,
+    },
+  ];
+  let lastError = "";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let raw = "";
+    try {
+      raw = await callModel(messages, input);
+    } catch (error) {
+      if (input.signal?.aborted || (error instanceof Error && error.message === "已停止生成")) throw error;
+      lastError = error instanceof Error ? error.message : "模型调用失败";
+      if (attempt === 0) continue;
+      break;
+    }
+    const parsed = parseReviewOutput(raw, previous);
+    if ("flows" in parsed) {
+      const changed = JSON.stringify(parsed.flows) !== JSON.stringify(previous);
+      return {
+        flows: parsed.flows,
+        compiled: true,
+        changed,
+        ...(changed ? {} : { note: "验收流程判断为应用行为问题，保持原流程" }),
+      };
+    }
+    lastError = parsed.error;
+    if (attempt === 0) {
+      messages.push(
+        { role: "assistant", content: raw.slice(0, 2000) },
+        { role: "user", content: `不合格：${parsed.error}。只能补充操作步骤或改定位器，原有步骤和断言必须按顺序保留；如果应用确实存在问题就原样返回上一版。` },
+      );
+    }
+  }
+  return {
+    flows: previous,
+    compiled: false,
+    changed: false,
+    note: `验收流程未能确认是否漏步骤（${lastError.slice(0, 160)}），保持原流程`,
+  };
 }
 
 export function removedFlowSummary(removed: RemovedFlow[]) {
