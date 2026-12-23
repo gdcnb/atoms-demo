@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   applyWaivers,
+  buildSnapshotDocument,
   computeVerdict,
   describeStep,
   failureSignature,
@@ -10,7 +11,9 @@ import {
   normalizeFlows,
   parseCompileOutput,
   parseReviewOutput,
+  sanitizeCheckVisual,
   sanitizeVerificationReport,
+  stripSnapshotHtml,
 } from "../lib/verify/spec.ts";
 
 const flow = (id = "save", contains = "saved") => ({
@@ -295,4 +298,73 @@ test("相同失败签名忽略易变诊断和人工关闭项", () => {
   const after = failureSignature(make("C、D", null));
   assert.equal(before, after);
   assert.notEqual(failureSignature(make("A、B", { at: 1 })), failureSignature(make("A、B", null)));
+});
+
+
+test("失败现场快照清洗：去脚本/事件/外部链接并保留红框坐标", () => {
+  const html = stripSnapshotHtml('<!DOCTYPE html><html><head><script>alert(1)</script><link rel="stylesheet" href="https://x/a.css"></head><body onload="evil()"><div onclick="bad()">全天候续航</div><a href="javascript:alert(1)">x</a><iframe src="https://x"></iframe></body></html>');
+  assert.ok(!/script|iframe|onload|onclick|javascript:|https:\/\//i.test(html), html);
+  const visual = sanitizeCheckVisual({
+    html,
+    width: 1280,
+    height: 800,
+    scrollY: 40,
+    highlights: [
+      { x: 98.6, y: 120.2, width: 88.4, height: 24.8, kind: "similar", label: "页面相近文案「全天候续航」", step: 2 },
+      { x: -20, y: 10, width: 0, height: 5, kind: "nope" },
+    ],
+  });
+  assert.ok(visual);
+  assert.equal(visual.highlights.length, 1);
+  assert.equal(visual.highlights[0].kind, "similar");
+  assert.equal(visual.highlights[0].step, 2);
+  assert.equal(visual.highlights[0].x, 99);
+  assert.equal(visual.scrollY, 40);
+});
+
+test("失败现场快照超限或非法时丢弃，不影响检查报告", () => {
+  assert.equal(sanitizeCheckVisual({ html: "<html><body>" + "x".repeat(90000) + "</body></html>", width: 1280, height: 800, highlights: [] }), undefined);
+  const report = sanitizeVerificationReport({
+    ok: false,
+    checks: [
+      { id: "open", title: "打开", kind: "generic", status: "passed" },
+      { id: "flow-a", title: "A", kind: "flow", flowId: "a", status: "failed", detail: "没有看到文字", visual: { html: "<html><body>ok</body></html>", width: 1280, height: 800, highlights: [{ x: 1, y: 2, width: 3, height: 4, kind: "page" }] } },
+    ],
+  });
+  assert.ok(report.checks[1].visual);
+  assert.equal(report.checks[1].visual.highlights[0].kind, "page");
+  assert.ok(report.checks[1].visual.html.includes("ok"));
+});
+
+test("展示快照文档：叠加红框与编号、禁止脚本和网络，且人工关闭/失败签名不丢快照", () => {
+  const html = '<!DOCTYPE html><html><head><style>.x{color:red}</style><script>bad()</script></head><body><div class="x">全天候续航</div></body></html>';
+  const visual = sanitizeCheckVisual({
+    html,
+    width: 1280,
+    height: 800,
+    highlights: [{ x: 100, y: 160, width: 90, height: 24, kind: "similar", label: "页面相近文案「全天候续航」", step: 7 }],
+  });
+  assert.ok(visual);
+  const doc = buildSnapshotDocument(visual);
+  assert.match(doc, /Content-Security-Policy/);
+  assert.match(doc, /data-atoms-highlight="1"/);
+  assert.match(doc, /data-highlight-kind="similar"/);
+  assert.match(doc, />1<\/span>|>1<\/span>?/);
+  assert.ok(!/<script/i.test(doc), doc);
+  assert.ok(doc.includes("transform:translate(-76px,-88px)"));
+  const report = sanitizeVerificationReport({
+    ok: false,
+    checks: [
+      { id: "open", title: "打开", kind: "generic", status: "passed" },
+      { id: "flow-a", title: "A", kind: "flow", flowId: "a", status: "failed", detail: "第 7 步「看到文字「全天续航」」未通过", visual },
+    ],
+  });
+  const waived = applyWaivers(report, ["flow-a"], 1);
+  assert.ok(waived.checks[1].visual);
+  assert.equal(waived.checks[1].visual.highlights.length, 1);
+  const noVisual = sanitizeVerificationReport({
+    ok: false,
+    checks: [{ id: "flow-a", title: "A", kind: "flow", flowId: "a", status: "failed", detail: "第 7 步「看到文字「全天续航」」未通过" }],
+  });
+  assert.equal(failureSignature(report), failureSignature(noVisual));
 });

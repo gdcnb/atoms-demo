@@ -210,18 +210,88 @@ const SCRIPT = `(() => {
     target = target || {};
     return target.text || target.label || target.placeholder || target.testId || target.css || target.role || "元素";
   };
+  var normKey = function (s) {
+    return norm(s).toLowerCase().replace(/[\\s"'“”‘’·,，。.!！?？:：;；、（）()\\[\\]【】「」『』\\-_/\\\\]/g, "");
+  };
+  var lcsLen = function (a, b) {
+    if (!a.length || !b.length) return 0;
+    var dp = [];
+    for (var i = 0; i <= b.length; i++) dp[i] = 0;
+    for (var x = 1; x <= a.length; x++) {
+      var prev = 0;
+      for (var y = 1; y <= b.length; y++) {
+        var tmp = dp[y];
+        dp[y] = a.charCodeAt(x - 1) === b.charCodeAt(y - 1) ? prev + 1 : Math.max(dp[y], dp[y - 1]);
+        prev = tmp;
+      }
+    }
+    return dp[b.length];
+  };
+  var textSimilarity = function (q, key) {
+    if (!q || !key) return 0;
+    if (key === q) return 1;
+    if (key.indexOf(q) >= 0) return 0.92;
+    if (q.length >= 3 && key.length <= q.length + 8) {
+      var l = lcsLen(q, key);
+      if (l >= Math.min(3, q.length)) return (2 * l) / (q.length + key.length);
+    }
+    return 0;
+  };
+  // 定位失败时找一个“页面上明明存在”的相近可见控件/文案，仅用于人工复核高亮，不参与断言判定
+  var findSimilarControl = function (target, name) {
+    var q = normKey(name);
+    if (!q) return null;
+    var els = document.querySelectorAll(CONTROL_SELECTOR);
+    var best = null;
+    var bestScore = 0;
+    for (var i = 0; i < els.length; i++) {
+      if (!isVisible(els[i])) continue;
+      var text = accessibleName(els[i]);
+      var key = normKey(text);
+      if (!key || key.length > Math.max(40, q.length + 12)) continue;
+      var score = textSimilarity(q, key);
+      if (score > bestScore || (score === bestScore && score > 0 && best && text.length < best.text.length)) {
+        best = { el: els[i], text: norm(text), control: true };
+        bestScore = score;
+      }
+    }
+    return bestScore >= 0.62 ? best : null;
+  };
+  var findSimilarText = function (want) {
+    var q = normKey(want);
+    if (!q || q.length < 2) return null;
+    var els = document.querySelectorAll("p,li,div,span,button,a,label,h1,h2,h3,h4,h5,h6,td,th,strong,em,small");
+    var best = null;
+    var bestScore = 0;
+    for (var i = 0; i < els.length; i++) {
+      var el = els[i];
+      if (!isVisible(el)) continue;
+      var raw = norm(el.innerText || el.textContent || "");
+      if (!raw || raw.length > Math.max(60, q.length * 4 + 8)) continue;
+      var key = normKey(raw);
+      var score = textSimilarity(q, key);
+      if (score > bestScore || (score === bestScore && score > 0 && best && raw.length < best.text.length)) {
+        best = { el: el, text: raw, control: false };
+        bestScore = score;
+      }
+    }
+    return bestScore >= 0.62 ? best : null;
+  };
   // 目标找不到但页面上明明有同名可见控件/文字：优先怀疑定位约束或验收器问题，不直接判应用坏。
   // 操作类步骤只认同名可见控件；纯文字断言才看页面可见文字，避免页面残留文案掩盖“按钮真没实现”
   var suspectTarget = function (target, name, controlOnly) {
     if (!target || (!target.text && !target.placeholder && !target.label)) return false;
-    var q = norm(name).toLowerCase();
-    if (!q) return false;
-    var controls = controlNames();
-    for (var i = 0; i < controls.length; i++) {
-      if (controls[i].toLowerCase().indexOf(q) >= 0) return true;
-    }
+    if (findSimilarControl(target, name)) return true;
     if (controlOnly) return false;
-    return visibleText().toLowerCase().indexOf(q) >= 0;
+    var q = norm(name).toLowerCase();
+    return !!q && visibleText().toLowerCase().indexOf(q) >= 0;
+  };
+  var similarSpec = function (target, name, controlOnly) {
+    var hit = findSimilarControl(target, name) || (controlOnly ? null : findSimilarText(name));
+    if (hit) {
+      return [{ el: hit.el, kind: "similar", ...(hit.control ? {} : { text: hit.text }), label: "页面相近" + (hit.control ? "控件" : "文案") + "「" + hit.text.slice(0, 24) + "」" }];
+    }
+    return [{ kind: "page", label: "未找到「" + String(name).slice(0, 24) + "」" }];
   };
   var visibleText = function () {
     var body = document.body;
@@ -236,6 +306,123 @@ const SCRIPT = `(() => {
     var els = document.querySelectorAll("canvas,svg,input,textarea,select,button,img,video,audio");
     for (var i = 0; i < els.length; i++) if (isVisible(els[i])) return true;
     return false;
+  };
+  // 文案高亮尽量框住文字本身（不是整行容器）；跨节点/匹配不到时回退到元素矩形
+  var tightTextRect = function (el, text) {
+    try {
+      var target = norm(text);
+      if (!target || !el) return null;
+      var walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, null);
+      var node;
+      while ((node = walker.nextNode())) {
+        var raw = node.nodeValue || "";
+        var at = raw.indexOf(target);
+        if (at < 0) continue;
+        var range = document.createRange();
+        range.setStart(node, at);
+        range.setEnd(node, at + target.length);
+        var rect = range.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) return rect;
+      }
+    } catch (e) {}
+    return null;
+  };
+  // 失败瞬间的静态页面快照：保留已渲染 DOM/CSS/表单值，剔除脚本与事件，供界面红框定位
+  var captureSnapshot = function (specs) {
+    try {
+      var clone = document.documentElement.cloneNode(true);
+      var liveFields = document.querySelectorAll("input,textarea,select,option,details");
+      var clonedFields = clone.querySelectorAll("input,textarea,select,option,details");
+      for (var fi = 0; fi < liveFields.length && fi < clonedFields.length; fi++) {
+        var live = liveFields[fi];
+        var copy = clonedFields[fi];
+        var tag = live.tagName;
+        if (tag === "INPUT") {
+          var type = (live.getAttribute("type") || "").toLowerCase();
+          if (type === "checkbox" || type === "radio") {
+            if (live.checked) copy.setAttribute("checked", ""); else copy.removeAttribute("checked");
+          } else {
+            copy.setAttribute("value", live.value == null ? "" : String(live.value));
+          }
+        } else if (tag === "TEXTAREA") {
+          copy.textContent = live.value == null ? "" : String(live.value);
+        } else if (tag === "OPTION") {
+          if (live.selected) copy.setAttribute("selected", ""); else copy.removeAttribute("selected");
+        } else if (tag === "DETAILS") {
+          if (live.open) copy.setAttribute("open", ""); else copy.removeAttribute("open");
+        }
+      }
+      var dropSelectors = "script,iframe,object,embed,noscript,link,[data-atoms-probe],[data-atoms-settle]";
+      var drops = clone.querySelectorAll(dropSelectors);
+      for (var di = 0; di < drops.length; di++) {
+        if (drops[di].parentNode) drops[di].parentNode.removeChild(drops[di]);
+      }
+      var metas = clone.querySelectorAll("meta");
+      for (var mi = 0; mi < metas.length; mi++) {
+        var he = (metas[mi].getAttribute("http-equiv") || "").toLowerCase();
+        if (he === "refresh" || he === "content-security-policy") {
+          if (metas[mi].parentNode) metas[mi].parentNode.removeChild(metas[mi]);
+        }
+      }
+      var all = [clone].concat(Array.prototype.slice.call(clone.querySelectorAll("*")));
+      for (var ai = 0; ai < all.length; ai++) {
+        var el = all[ai];
+        var attrs = el.attributes;
+        if (!attrs) continue;
+        for (var bi = attrs.length - 1; bi >= 0; bi--) {
+          var attr = attrs[bi];
+          var an = attr.name.toLowerCase();
+          if (an.indexOf("on") === 0 || an === "srcdoc") { el.removeAttribute(attr.name); continue; }
+          if ((an === "href" || an === "src" || an === "action" || an === "xlink:href") && /^\\s*javascript:/i.test(attr.value || "")) {
+            el.setAttribute(attr.name, "#");
+          }
+        }
+      }
+      var html = "<!DOCTYPE html>" + clone.outerHTML;
+      if (html.length > 80000) return null;
+      var sx = Math.round(window.scrollX || window.pageXOffset || 0);
+      var sy = Math.round(window.scrollY || window.pageYOffset || 0);
+      var vw = Math.max(320, Math.round(window.innerWidth || 1280));
+      var vh = Math.max(200, Math.round(window.innerHeight || 800));
+      var pageRect = { x: Math.max(0, sx), y: Math.max(0, sy), width: vw, height: vh };
+      var highlights = [];
+      for (var si = 0; si < specs.length && highlights.length < 8; si++) {
+        var spec = specs[si] || {};
+        var kind = spec.kind || "target";
+        var isPage = kind === "page";
+        var rect = null;
+        if (!isPage && spec.el && spec.el.getBoundingClientRect && isVisible(spec.el)) {
+          var r = (spec.text ? tightTextRect(spec.el, spec.text) : null) || spec.el.getBoundingClientRect();
+          if (r.width > 0 && r.height > 0) {
+            rect = {
+              x: Math.max(0, Math.round(r.left + sx - 4)),
+              y: Math.max(0, Math.round(r.top + sy - 4)),
+              width: Math.max(4, Math.round(r.width + 8)),
+              height: Math.max(4, Math.round(r.height + 8)),
+            };
+          }
+        }
+        if (!rect) { rect = { x: pageRect.x, y: pageRect.y, width: pageRect.width, height: pageRect.height }; isPage = true; }
+        highlights.push({
+          x: Math.min(rect.x, 200000), y: Math.min(rect.y, 200000),
+          width: Math.min(rect.width, 20000), height: Math.min(rect.height, 20000),
+          kind: isPage ? "page" : kind,
+          ...(spec.label ? { label: String(spec.label).slice(0, 80) } : {}),
+          ...(spec.step ? { step: spec.step } : {}),
+        });
+      }
+      if (!highlights.length) highlights.push({ x: pageRect.x, y: pageRect.y, width: pageRect.width, height: pageRect.height, kind: "page" });
+      return {
+        html: html,
+        width: vw,
+        height: vh,
+        ...(sx ? { scrollX: sx } : {}),
+        ...(sy ? { scrollY: sy } : {}),
+        highlights: highlights,
+      };
+    } catch (e) {
+      return null;
+    }
   };
   var sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
   var poll = function (check, timeoutMs) {
@@ -299,6 +486,8 @@ const SCRIPT = `(() => {
       var cover = top.tagName.toLowerCase() + (top.id ? "#" + top.id : "") + cls + (coverText ? "「" + coverText + "」" : "");
       var blocked = new Error("元素被「" + cover + "」遮挡，无法点击");
       blocked.code = "overlay";
+      blocked.targetEl = el;
+      blocked.overlayEl = top;
       throw blocked;
     }
     var opts = { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y };
@@ -312,11 +501,16 @@ const SCRIPT = `(() => {
   var runSteps = async function (steps) {
     var overall = Date.now();
     var failures = [];
+    var visualSpecs = [];
     // 断言不改变页面状态：继续执行后面的断言，把同一流程里所有未通过项一次报全，
     // 避免“修完第一条才暴露第二条”导致一轮修复永远修不完
-    var pushFailure = function (stepIndex, message, code, actual) {
+    var pushFailure = function (stepIndex, message, code, actual, specs) {
       if (failures.length >= 8) return;
       failures.push({ stepIndex: stepIndex, message: message, code: code || "assertion", actual: actual || "" });
+      var chosen = specs && specs.length ? specs : [{ kind: "page", label: message }];
+      for (var si = 0; si < chosen.length && visualSpecs.length < 8; si++) {
+        visualSpecs.push(Object.assign({ step: stepIndex + 1 }, chosen[si]));
+      }
     };
     var failureResult = function (extraErrors) {
       if (!failures.length) return null;
@@ -329,10 +523,14 @@ const SCRIPT = `(() => {
         });
       }
       if (extraErrors) out.errors = extraErrors;
+      if (visualSpecs.length) {
+        var visual = captureSnapshot(visualSpecs);
+        if (visual) out.visual = visual;
+      }
       return out;
     };
-    var stopWith = function (stepIndex, message, code, actual, errs) {
-      pushFailure(stepIndex, message, code, actual);
+    var stopWith = function (stepIndex, message, code, actual, errs, specs) {
+      pushFailure(stepIndex, message, code, actual, specs);
       return failureResult(errs);
     };
     for (var i = 0; i < steps.length; i++) {
@@ -342,13 +540,13 @@ const SCRIPT = `(() => {
       var name = targetLabel(target);
       try {
         if (errors.length) {
-          return stopWith(i, "操作前页面已出现报错", "app-error", "", errors.slice(-3));
+          return stopWith(i, "操作前页面已出现报错", "app-error", "", errors.slice(-3), [{ kind: "page", label: "页面已出现脚本报错" }]);
         }
         if (act === "fill") {
           var el = await poll(function () { var e = findVisible(target); return { ok: !!e, el: e }; }, 1500);
           if (!el.ok) {
             var missFill = suspectTarget(target, name, true);
-            return stopWith(i, "找不到可输入的元素「" + name + "」", missFill ? "verifier" : "target", matchStats(target) + "；页面上的控件：" + controlNames().join("、") + (missFill ? "（存在同名可见控件，疑似验收器定位误判）" : ""), null);
+            return stopWith(i, "找不到可输入的元素「" + name + "」", missFill ? "verifier" : "target", matchStats(target) + "；页面上的控件：" + controlNames().join("、") + (missFill ? "（存在同名可见控件，疑似验收器定位误判）" : ""), null, similarSpec(target, name, true));
           }
           el.el.scrollIntoView({ block: "center" });
           el.el.focus();
@@ -357,14 +555,14 @@ const SCRIPT = `(() => {
           var hit = await poll(function () { var e = findVisible(target); return { ok: !!e, el: e }; }, 1500);
           if (!hit.ok) {
             var missClick = suspectTarget(target, name, true);
-            return stopWith(i, "找不到可点击的元素「" + name + "」", missClick ? "verifier" : "target", matchStats(target) + "；页面上的控件：" + controlNames().join("、") + (missClick ? "（存在同名可见控件，疑似验收器定位误判）" : ""), null);
+            return stopWith(i, "找不到可点击的元素「" + name + "」", missClick ? "verifier" : "target", matchStats(target) + "；页面上的控件：" + controlNames().join("、") + (missClick ? "（存在同名可见控件，疑似验收器定位误判）" : ""), null, similarSpec(target, name, true));
           }
           clickElement(hit.el);
         } else if (act === "press") {
           var pEl = target && Object.keys(target).length ? findVisible(target) : (document.activeElement || document.body);
           if (!pEl) {
             var missPress = suspectTarget(target, name, true);
-            return stopWith(i, "找不到按键盘的元素「" + name + "」", missPress ? "verifier" : "target", matchStats(target), null);
+            return stopWith(i, "找不到按键盘的元素「" + name + "」", missPress ? "verifier" : "target", matchStats(target), null, similarSpec(target, name, true));
           }
           pEl.focus();
           var key = String(step.key || "Enter");
@@ -376,10 +574,10 @@ const SCRIPT = `(() => {
           var sEl = await poll(function () { var e = findVisible(target); return { ok: !!e, el: e }; }, 1500);
           if (!sEl.ok) {
             var missSelect = suspectTarget(target, name, true);
-            return stopWith(i, "找不到下拉框「" + name + "」", missSelect ? "verifier" : "target", matchStats(target), null);
+            return stopWith(i, "找不到下拉框「" + name + "」", missSelect ? "verifier" : "target", matchStats(target), null, similarSpec(target, name, true));
           }
           var sel = sEl.el;
-          if (sel.tagName !== "SELECT") return stopWith(i, "「" + name + "」不是下拉框", "assertion", "", null);
+          if (sel.tagName !== "SELECT") return stopWith(i, "「" + name + "」不是下拉框", "assertion", "", null, [{ el: sel, kind: "target", label: "不是下拉框" }]);
           sel.value = String(step.value || "");
           sel.dispatchEvent(new Event("input", { bubbles: true }));
           sel.dispatchEvent(new Event("change", { bubbles: true }));
@@ -387,11 +585,14 @@ const SCRIPT = `(() => {
           var vis = await poll(function () { return { ok: !!findVisible(target) }; }, 2500);
           if (!vis.ok) {
             var missVis = suspectTarget(target, name);
-            pushFailure(i, "没有看到「" + name + "」", missVis ? "verifier" : "target", matchStats(target) + "；页面文字：" + visibleText().slice(0, 360));
+            pushFailure(i, "没有看到「" + name + "」", missVis ? "verifier" : "target", matchStats(target) + "；页面文字：" + visibleText().slice(0, 360), similarSpec(target, name, false));
           }
         } else if (act === "expectHidden") {
           var hid = await poll(function () { return { ok: !findVisible(target) }; }, 2500);
-          if (!hid.ok) pushFailure(i, "「" + name + "」仍然显示", "assertion", "");
+          if (!hid.ok) {
+            var still = findVisible(target);
+            pushFailure(i, "「" + name + "」仍然显示", "assertion", "", still ? [{ el: still, kind: "target", label: "「" + name.slice(0, 24) + "」仍然显示" }] : [{ kind: "page", label: "「" + name.slice(0, 24) + "」仍然显示" }]);
+          }
         } else if (act === "expectText") {
           var want = norm(step.contains);
           var tx = await poll(function () {
@@ -405,11 +606,22 @@ const SCRIPT = `(() => {
             var txActual = missTarget
               ? matchStats(target) + "；页面文字：" + visibleText().slice(0, 360)
               : tx.text ? "实际看到：" + tx.text.slice(0, 360) : "页面文字：" + visibleText().slice(0, 360);
+            var near = findSimilarText(want);
+            var scopeEl = target && Object.keys(target).length ? findVisible(target) : null;
+            var textSpecs;
+            if (near) {
+              textSpecs = [{ el: near.el, kind: "similar", text: near.text, label: "页面相近文案「" + near.text.slice(0, 24) + "」" }];
+            } else if (scopeEl) {
+              textSpecs = [{ el: scopeEl, kind: "scope", label: "该区域未出现「" + want.slice(0, 24) + "」" }];
+            } else {
+              textSpecs = [{ kind: "page", label: "页面未出现文字「" + want.slice(0, 24) + "」" }];
+            }
             pushFailure(
               i,
               tx.missing ? "找不到断言目标「" + name + "」" : "没有看到文字「" + want + "」",
               tx.missing ? (visibleText().indexOf(want) >= 0 ? "verifier" : "target") : "assertion",
-              txActual
+              txActual,
+              textSpecs
             );
           }
         } else if (act === "expectCount") {
@@ -425,29 +637,53 @@ const SCRIPT = `(() => {
           }, 2500);
           if (!cnt.ok) {
             var expected = step.equals !== undefined ? String(step.equals) : (step.min !== undefined ? "至少 " + step.min : "") + (step.max !== undefined ? " 最多 " + step.max : "");
-            pushFailure(i, "「" + name + "」数量不对，期望 " + expected + "，实际 " + cnt.n, "assertion", "");
+            var cntEls = findAll(target).filter(isVisible);
+            if (target.nth !== undefined) cntEls = cntEls.slice(target.nth, target.nth + 1);
+            var cntSpecs = [];
+            for (var ci = 0; ci < cntEls.length && ci < 3; ci++) {
+              cntSpecs.push({ el: cntEls[ci], kind: "target", label: "匹配到「" + name.slice(0, 24) + "」" });
+            }
+            if (!cntSpecs.length) cntSpecs = [{ kind: "page", label: "未匹配到「" + name.slice(0, 24) + "」" }];
+            pushFailure(i, "「" + name + "」数量不对，期望 " + expected + "，实际 " + cnt.n, "assertion", "", cntSpecs);
           }
         } else {
-          return stopWith(i, "不支持的验收步骤：" + act, "assertion", "", null);
+          return stopWith(i, "不支持的验收步骤：" + act, "assertion", "", null, [{ kind: "page", label: "不支持的验收步骤" }]);
         }
         await sleep(40);
         if (errors.length) {
-          return stopWith(i, "操作后页面出现报错", "app-error", "", errors.slice(-3));
+          return stopWith(i, "操作后页面出现报错", "app-error", "", errors.slice(-3), [{ kind: "page", label: "操作后页面出现报错" }]);
         }
-        if (Date.now() - overall > 20000) return stopWith(i, "验收步骤执行超时", "timeout", "", null);
+        if (Date.now() - overall > 20000) return stopWith(i, "验收步骤执行超时", "timeout", "", null, [{ kind: "page", label: "验收步骤执行超时" }]);
       } catch (err) {
-        return stopWith(i, errText(err), (err && err.code) || "unknown", "", errors.slice(-3));
+        var errSpecs;
+        if (err && err.overlayEl) {
+          errSpecs = [
+            { el: err.targetEl, kind: "target", label: "被遮挡的目标" },
+            { el: err.overlayEl, kind: "overlay", label: "遮挡元素" },
+          ];
+        } else if (err && err.targetEl) {
+          errSpecs = [{ el: err.targetEl, kind: "target", label: errText(err) }];
+        } else {
+          errSpecs = [{ kind: "page", label: errText(err) }];
+        }
+        return stopWith(i, errText(err), (err && err.code) || "unknown", "", errors.slice(-3), errSpecs);
       }
     }
     if (failures.length) return failureResult();
     await sleep(120);
-    if (errors.length) return { ok: false, stepIndex: steps.length - 1, message: "操作结束后页面出现报错", errors: errors.slice(-3), code: "app-error" };
+    if (errors.length) {
+      pushFailure(steps.length - 1, "操作结束后页面出现报错", "app-error", "", [{ kind: "page", label: "操作结束后页面出现报错" }]);
+      return failureResult(errors.slice(-3));
+    }
     return { ok: true, steps: steps.length };
   };
 
   var handle = async function (command, payload) {
     if (command === "snapshot") return snapshot();
     if (command === "run") return runSteps(payload.steps || []);
+    if (command === "capture") {
+      return captureSnapshot([{ kind: "page", label: (payload && payload.label) ? String(payload.label).slice(0, 80) : "验收未通过" }]);
+    }
     if (command === "ping") return { pong: true };
     throw new Error("未知验收指令");
   };
@@ -458,6 +694,6 @@ const SCRIPT = `(() => {
 export function withVerifyRuntime(html: string) {
   // 隐藏/离屏 iframe 的 CSS 动画可能被暂停或延迟，元素会停在 opacity:0；验收时把动画/过渡归零，保证检查的是最终状态
   const settleCss = "*,*::before,*::after{animation-duration:0s!important;animation-delay:0s!important;transition-duration:0s!important;transition-delay:0s!important;scroll-behavior:auto!important}";
-  const inject = `<meta http-equiv="Content-Security-Policy" content="${VERIFY_CSP}"><style>${settleCss}</style><script>${SCRIPT}</script>`;
+  const inject = `<meta http-equiv="Content-Security-Policy" content="${VERIFY_CSP}"><style data-atoms-settle>${settleCss}</style><script data-atoms-probe>${SCRIPT}</script>`;
   return /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (head) => head + inject) : inject + html;
 }

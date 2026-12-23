@@ -1,9 +1,10 @@
 "use client";
 
-import { useState } from "react";
-import { CheckCircle2, ChevronDown, ChevronUp, CircleAlert, Loader2, Wrench } from "lucide-react";
+import { useCallback, useState } from "react";
+import { CheckCircle2, ChevronDown, ChevronUp, CircleAlert, Eye, Loader2, Wrench } from "lucide-react";
 import type { LiveVerification } from "./types";
 import type { VerificationCheck } from "@/lib/verify/spec";
+import { FailureSnapshotDialog, SnapshotThumb, summarizeFailure } from "./CheckVisual";
 import { cn } from "./utils";
 
 function CheckIcon({ status }: { status: VerificationCheck["status"] }) {
@@ -36,7 +37,10 @@ export default function VerificationPanel({
   waivingId?: string | null;
 }) {
   const [open, setOpen] = useState(false);
+  const [snapshotCheckId, setSnapshotCheckId] = useState<string | null>(null);
+  const closeSnapshot = useCallback(() => setSnapshotCheckId(null), []);
   const checks = verification.progress.length ? verification.progress : verification.report?.checks ?? [];
+  const snapshotCheck = snapshotCheckId ? checks.find((c) => c.id === snapshotCheckId) ?? null : null;
   const allFailed = checks.filter((c) => c.status === "failed");
   const waived = allFailed.filter((c) => c.waived);
   const failed = allFailed.filter((c) => !c.waived);
@@ -64,6 +68,7 @@ export default function VerificationPanel({
   const expanded = open || running || verification.status !== "passed" || waived.length > 0;
 
   return (
+    <>
     <div
       className={cn(
         "mt-2.5 rounded-xl border px-3 py-2 text-xs",
@@ -133,6 +138,8 @@ export default function VerificationPanel({
           )}
           {checks.map((check) => {
             const isWaived = check.status === "failed" && Boolean(check.waived);
+            const visual = check.status === "failed" ? check.visual : undefined;
+            const summary = visual ? summarizeFailure(check, visual) : null;
             return (
               <li
                 key={check.id}
@@ -170,19 +177,75 @@ export default function VerificationPanel({
                       {isWaived ? "人工关闭" : STATUS_LABEL[check.status]}
                     </span>
                   </div>
-                  {check.status === "failed" && check.detail && (
+                  {check.status === "failed" && !isWaived && visual && summary ? (
+                    <>
+                      <SnapshotThumb check={check} visual={visual} onOpen={() => setSnapshotCheckId(check.id)} />
+                      <div className="mt-1.5 space-y-0.5 text-[11px] leading-relaxed">
+                        {summary.expected ? (
+                          <div className="break-words">
+                            <span className="text-muted">期望：</span>
+                            <span className="font-medium text-ink">{summary.expected}</span>
+                          </div>
+                        ) : null}
+                        <div className="break-words">
+                          <span className="text-muted">页面实际：</span>
+                          <span className="text-danger/85">{summary.actual}</span>
+                        </div>
+                      </div>
+                      {summary.legend.length > 1 ? (
+                        <ul className="mt-1.5 flex flex-col gap-1 text-[11px] leading-relaxed text-muted">
+                          {summary.legend.map((item) => (
+                            <li key={item.index} className="flex items-start gap-1.5">
+                              <span className="mt-0.5 grid size-4 shrink-0 place-items-center rounded-full bg-danger text-[10px] font-bold leading-none text-white">
+                                {item.index}
+                              </span>
+                              <span className="min-w-0 break-words">
+                                {item.step ? `第 ${item.step} 步：` : ""}{item.label}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
+                    </>
+                  ) : null}
+                  {check.status === "failed" && check.detail && (visual && !isWaived ? (
+                    <details className="mt-1.5 text-[11px] leading-relaxed text-muted">
+                      <summary className="cursor-pointer select-none transition hover:text-ink">诊断详情</summary>
+                      <div className="mt-1 whitespace-pre-wrap break-words rounded-md bg-subtle/70 px-2 py-1.5">
+                        {check.detail}
+                      </div>
+                      {check.errors?.length ? (
+                        <div className="mt-1 whitespace-pre-wrap break-words text-danger/70">
+                          页面报错：{check.errors.join("；")}
+                        </div>
+                      ) : null}
+                    </details>
+                  ) : (
                     <div className={cn(
                       "mt-1 break-words text-[11px] leading-relaxed",
                       isWaived ? "text-muted/80" : "text-danger/80",
                     )}>
                       {check.detail}
                     </div>
-                  )}
-                  {check.errors?.length ? (
+                  ))}
+                  {check.errors?.length && !(check.status === "failed" && check.detail && visual && !isWaived) ? (
                     <div className="mt-0.5 break-words text-[11px] leading-relaxed text-danger/70">
                       页面报错：{check.errors.join("；")}
                     </div>
                   ) : null}
+                  {check.status === "failed" && visual && (
+                    <button
+                      type="button"
+                      onClick={() => setSnapshotCheckId(check.id)}
+                      className={cn(
+                        "mt-1.5 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium transition",
+                        isWaived ? "text-muted hover:bg-subtle hover:text-ink" : "text-danger hover:bg-white",
+                      )}
+                    >
+                      <Eye size={11} aria-hidden="true" />
+                      查看问题现场
+                    </button>
+                  )}
                   {!running && check.status === "failed" && !isWaived && (onManualVerify || onWaiveCheck) && (
                     <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                       {onManualVerify && (
@@ -213,5 +276,16 @@ export default function VerificationPanel({
         </ul>
       )}
     </div>
+    {snapshotCheck?.visual && snapshotCheck.status === "failed" ? (
+      <FailureSnapshotDialog
+        check={snapshotCheck}
+        visual={snapshotCheck.visual}
+        onClose={closeSnapshot}
+        onManualVerify={onManualVerify}
+        onWaiveCheck={onWaiveCheck}
+        waiving={waivingId === snapshotCheck.id}
+      />
+    ) : null}
+    </>
   );
 }

@@ -1,4 +1,4 @@
-import { computeVerdict, describeStep, type AcceptanceFlow, type VerificationCheck, type VerificationReport, type VerifyStep } from "./spec";
+import { computeVerdict, describeStep, sanitizeCheckVisual, type AcceptanceFlow, type CheckVisual, type VerificationCheck, type VerificationReport, type VerifyStep } from "./spec";
 import { withVerifyRuntime } from "./probe";
 
 type CheckStatus = VerificationCheck["status"];
@@ -23,6 +23,7 @@ type CommandResult = {
   errors?: string[];
   code?: string;
   failures?: { stepIndex: number; message: string; code?: string; actual?: string }[];
+  visual?: unknown;
   result?: unknown;
 };
 
@@ -251,6 +252,15 @@ class FrameSession {
     return res.result && typeof res.result === "object" ? (res.result as CommandResult) : res;
   }
 
+  async capture(label: string): Promise<CheckVisual | null> {
+    try {
+      const res = await this.command("capture", { label }, 3500);
+      return res.ok ? sanitizeCheckVisual(res.result) ?? null : null;
+    } catch {
+      return null;
+    }
+  }
+
   destroy() {
     if (this.destroyed) return;
     this.destroyed = true;
@@ -347,11 +357,28 @@ export async function verifyCandidate(options: VerifyOptions): Promise<Verificat
       : undefined
   );
 
+  const captureActive = async (label: string): Promise<CheckVisual | undefined> => {
+    const session = active;
+    if (!session) return undefined;
+    try {
+      return (await session.capture(label)) ?? undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
+  type CheckOutcome = { ok: boolean; detail?: string; errors?: string[]; skipped?: boolean; code?: VerificationCheck["code"]; visual?: CheckVisual };
+  const withFailureVisual = async <T extends CheckOutcome>(result: T): Promise<T> => {
+    if (result.ok) return result;
+    const visual = await captureActive(result.detail || "检查未通过");
+    return visual ? { ...result, visual } : result;
+  };
+
   const runCheck = async (
     id: string,
     title: string,
     kind: VerificationCheck["kind"],
-    fn: () => Promise<{ ok: boolean; detail?: string; errors?: string[]; skipped?: boolean; code?: VerificationCheck["code"] }>,
+    fn: () => Promise<CheckOutcome>,
     criterion?: string,
     flowId?: string,
   ) => {
@@ -371,6 +398,7 @@ export async function verifyCandidate(options: VerifyOptions): Promise<Verificat
         ...(result.detail ? { detail: result.detail } : {}),
         ...(result.errors?.length ? { errors: result.errors.slice(0, 3) } : {}),
         ...(result.code ? { code: result.code } : {}),
+        ...(result.visual ? { visual: result.visual } : {}),
       });
     } catch (e) {
       const message = e instanceof Error ? e.message : "检查执行失败";
@@ -399,21 +427,21 @@ export async function verifyCandidate(options: VerifyOptions): Promise<Verificat
     await runCheck("open", "打开后正常显示", "generic", async () => {
       const session = await mount({});
       const result = await boot(session, 3000);
-      return { ...result, detail: result.ok ? (result.snapshot?.title ? `标题：${result.snapshot.title}` : undefined) : result.detail };
+      return withFailureVisual({ ...result, detail: result.ok ? (result.snapshot?.title ? `标题：${result.snapshot.title}` : undefined) : result.detail });
     });
 
     // 通用检查二：存储响应慢时不能一直空白
     await runCheck("slow-storage", "存储较慢时仍能显示", "generic", async () => {
       const session = await mount({}, { delayMs: 900 });
       const result = await boot(session, 4500, { settleMs: 1300 });
-      return { ...result, detail: result.ok ? undefined : result.detail };
+      return withFailureVisual({ ...result, detail: result.ok ? undefined : result.detail });
     });
 
     // 通用检查三：存储读写失败时仍应显示可用界面（应用需自行兜底）
     await runCheck("storage-error", "存储读写失败时仍能使用", "generic", async () => {
       const session = await mount({}, { failGet: true, failSet: true });
       const result = await boot(session, 3000);
-      return { ...result, detail: result.ok ? undefined : result.detail };
+      return withFailureVisual({ ...result, detail: result.ok ? undefined : result.detail });
     });
 
     // 通用检查四：带当前项目已有数据打开（有数据才跑）
@@ -422,7 +450,7 @@ export async function verifyCandidate(options: VerifyOptions): Promise<Verificat
       if (!seedEntries.length) return { ok: true, skipped: true, detail: "项目还没有已保存的数据" };
       const session = await mount(clone(projectData ?? {}));
       const result = await boot(session, 3000);
-      return { ...result, detail: result.ok ? undefined : result.detail };
+      return withFailureVisual({ ...result, detail: result.ok ? undefined : result.detail });
     });
 
     if (!flows.length) {
@@ -436,7 +464,17 @@ export async function verifyCandidate(options: VerifyOptions): Promise<Verificat
     }
 
     type FlowFailure = { stepIndex: number; message: string; code?: string; actual?: string };
-    type FlowResult = { ok: boolean; detail?: string; errors?: string[]; code?: VerificationCheck["code"]; failures?: FlowFailure[] };
+    type FlowResult = { ok: boolean; detail?: string; errors?: string[]; code?: VerificationCheck["code"]; failures?: FlowFailure[]; visual?: CheckVisual };
+    const flowVisual = (raw: unknown, batch: { step: VerifyStep; index: number }[]): CheckVisual | undefined => {
+      const clean = sanitizeCheckVisual(raw);
+      if (!clean) return undefined;
+      const highlights = clean.highlights.map((h) => {
+        if (!h.step) return h;
+        const original = batch[h.step - 1]?.index;
+        return original === undefined ? h : { ...h, step: original + 1 };
+      });
+      return { ...clean, highlights };
+    };
     const runFlowOnce = async (flow: AcceptanceFlow): Promise<FlowResult> => {
       if (aborted()) throw new Error("已停止验收");
       const store: Record<string, unknown> = {};
@@ -463,7 +501,8 @@ export async function verifyCandidate(options: VerifyOptions): Promise<Verificat
                 res.actual ? `（${res.actual}）` : ""
               }`;
             }
-            return { ok: false, detail: detail.slice(0, 1200), errors: res.errors, code: failureCode(res.code), failures: res.failures };
+            const visual = flowVisual(res.visual, batch);
+            return { ok: false, detail: detail.slice(0, 1200), errors: res.errors, code: failureCode(res.code), failures: res.failures, ...(visual ? { visual } : {}) };
           }
           // 流式操作后留一点时间让异步保存落地
           await sleep(80);
@@ -475,18 +514,23 @@ export async function verifyCandidate(options: VerifyOptions): Promise<Verificat
         session = await mount(store);
         const booted = await boot(session, 3000);
         if (!booted.ok) {
+          const visual = await session.capture(`第 ${reloadStep.index + 1} 步「刷新页面」未通过`);
           return {
             ok: false,
             detail: `第 ${reloadStep.index + 1} 步「刷新页面」未通过：${booted.detail || "刷新后页面异常"}`,
             errors: booted.errors,
             code: booted.errors?.length ? "app-error" : "assertion",
+            ...(visual ? { visual } : {}),
           };
         }
         pendingSteps = pendingSteps.slice(reloadAt + 1);
       }
       // 流程末尾再确认一次没有延迟报错
       const end = await session.snapshot();
-      if (end.errors.length) return { ok: false, detail: `操作结束后脚本报错：${end.errors[0]}`, errors: end.errors, code: "app-error" };
+      if (end.errors.length) {
+        const visual = await session.capture("操作结束后脚本报错");
+        return { ok: false, detail: `操作结束后脚本报错：${end.errors[0]}`, errors: end.errors, code: "app-error", ...(visual ? { visual } : {}) };
+      }
       return { ok: true };
     };
 

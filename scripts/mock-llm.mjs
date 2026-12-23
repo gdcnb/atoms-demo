@@ -120,6 +120,12 @@ const multiAssertPage = `<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>multi</title></head>
 <body><h1>v1</h1><p id="out">none</p></body></html>`;
 
+// 失败现场快照场景：页面实际显示近义文案“全天候续航”，验收期望“全天续航”
+const nearCopyPage = `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>near-copy</title></head>
+<body><h1>v1</h1><p id="out">🔋 全天候续航</p><p id="dynamic"></p><input id="nick" aria-label="昵称" value="">
+<script>document.getElementById("dynamic").textContent = "动态内容"; document.getElementById("nick").value = "已输入昵称";</script></body></html>`;
+
 const PATCH_NONE_TO_ALPHA = [
   "<<<<<<< SEARCH",
   '<p id="out">none</p>',
@@ -215,6 +221,26 @@ http.createServer(async (req, res) => {
     }],
     removed: [],
   });
+  const nearCopyFlow = () => ({
+    flows: [
+      {
+        id: "home-title",
+        title: "首页标题展示",
+        criterion: "首页有标题",
+        steps: [{ act: "expectText", contains: "v1" }],
+      },
+      {
+        id: "near-copy",
+        title: "首页展示续航卖点",
+        criterion: "展示全天续航",
+        steps: [
+          { act: "expectText", contains: "全天续航" },
+          { act: "expectText", contains: "不存在卖点" },
+        ],
+      },
+    ],
+    removed: [],
+  });
   const multiAssertFlow = () => ({
     flows: [{
       id: "copy-check",
@@ -240,6 +266,7 @@ http.createServer(async (req, res) => {
     removed: [],
   });
   if (system.includes("验收流程修正工程师")) {
+    if (allUser.includes("近似文案应用")) return sse(res, JSON.stringify(nearCopyFlow()));
     if (allUser.includes("多项断言应用")) return sse(res, JSON.stringify(multiAssertFlow()));
     if (allUser.includes("误判应用")) return sse(res, JSON.stringify(badTargetFlow()));
     if (allUser.includes("回归失败场景")) return sse(res, JSON.stringify(regressionFlows()));
@@ -247,6 +274,7 @@ http.createServer(async (req, res) => {
     return sse(res, JSON.stringify(saveFlow("#save")));
   }
   if (system.includes("自动化验收工程师")) {
+    if (allUser.includes("近似文案应用")) return sse(res, JSON.stringify(nearCopyFlow()));
     if (allUser.includes("多项断言应用")) return sse(res, JSON.stringify(multiAssertFlow()));
     if (allUser.includes("误判应用")) return sse(res, JSON.stringify(badTargetFlow()));
     if (allUser.includes("回归失败场景")) return sse(res, JSON.stringify(regressionFlows()));
@@ -312,6 +340,7 @@ http.createServer(async (req, res) => {
   }
 
   // 生成请求：按需求关键词注入场景
+  if (firstUser.includes("近似文案应用")) return sse(res, nearCopyPage);
   if (firstUser.includes("多项断言应用")) return sse(res, multiAssertPage);
   if (firstUser.includes("慢速标记应用")) return slowSse(req, res, marked("slow", false));
   if (firstUser.includes("慢速应用")) {

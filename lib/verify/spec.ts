@@ -50,6 +50,26 @@ export type CompileResult = {
 
 export type FailureCode = "target" | "overlay" | "assertion" | "app-error" | "timeout" | "verifier" | "unknown";
 
+export type CheckVisualHighlight = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  kind: "target" | "overlay" | "similar" | "scope" | "page";
+  label?: string;
+  step?: number;
+};
+
+// 失败瞬间的静态页面快照 + 红框标注（文档坐标）；没有快照的旧报告回退到纯文字展示
+export type CheckVisual = {
+  html: string;
+  width: number;
+  height: number;
+  scrollX?: number;
+  scrollY?: number;
+  highlights: CheckVisualHighlight[];
+};
+
 export type VerificationCheck = {
   id: string;
   title: string;
@@ -61,6 +81,8 @@ export type VerificationCheck = {
   errors?: string[];
   // 失败归因：target/overlay 先修流程；assertion 先确认是否漏操作；verifier 表示疑似验收器误判
   code?: FailureCode;
+  // 失败现场快照（用于界面红框定位）；不参与结论和修复签名
+  visual?: CheckVisual;
   // 用户手动验证后确认“没问题”而关闭的自动失败项；保留原始失败原因
   waived?: { at: number; note?: string };
 };
@@ -413,6 +435,81 @@ export function hasRegressionFailure(report: VerificationReport, flows: Acceptan
   return report.checks.some((c) => c.kind === "flow" && c.status === "failed" && !c.waived && c.flowId && existing.has(c.flowId));
 }
 
+const VISUAL_HTML_MAX = 80_000;
+const VISUAL_HIGHLIGHT_KINDS = new Set<CheckVisualHighlight["kind"]>(["target", "overlay", "similar", "scope", "page"]);
+
+// 快照只作为静态页面展示：去掉脚本、嵌入对象、事件处理属性、javascript: 链接和 meta refresh
+export function stripSnapshotHtml(html: string): string {
+  return html
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, "")
+    .replace(/<script\b[^>]*\/>/gi, "")
+    .replace(/<script\b[^>]*>/gi, "")
+    .replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe\s*>/gi, "")
+    .replace(/<iframe\b[^>]*\/>/gi, "")
+    .replace(/<object\b[^>]*>[\s\S]*?<\/object\s*>/gi, "")
+    .replace(/<embed\b[^>]*\/?>/gi, "")
+    .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript\s*>/gi, "")
+    .replace(/<link\b[^>]*>/gi, "")
+    .replace(/<meta\b[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*>/gi, "")
+    .replace(/<meta\b[^>]*http-equiv\s*=\s*["']?content-security-policy["']?[^>]*>/gi, "")
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+    .replace(/\s(?:href|src|action|xlink:href)\s*=\s*(["'])\s*javascript:[\s\S]*?\1/gi, ' href="#"')
+    .replace(/\s(?:href|src|action|xlink:href)\s*=\s*javascript:[^\s>]+/gi, ' href="#"')
+    .replace(/\ssrcdoc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "");
+}
+
+const clampNumber = (value: unknown, min: number, max: number): number | null => {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  return Math.min(max, Math.max(min, value));
+};
+
+export function sanitizeCheckVisual(value: unknown): CheckVisual | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const source = value as Record<string, unknown>;
+  if (typeof source.html !== "string" || source.html.trim().length < 20) return undefined;
+  const html = stripSnapshotHtml(source.html);
+  if (html.length > VISUAL_HTML_MAX) return undefined;
+  const width = clampNumber(source.width, 320, 3840);
+  const height = clampNumber(source.height, 200, 3840);
+  if (width === null || height === null) return undefined;
+  if (!Array.isArray(source.highlights)) return undefined;
+  const highlights: CheckVisualHighlight[] = [];
+  for (const raw of source.highlights.slice(0, 8)) {
+    if (!raw || typeof raw !== "object") continue;
+    const item = raw as Record<string, unknown>;
+    const within = (raw: unknown, min: number, max: number): number | null => {
+      if (typeof raw !== "number" || !Number.isFinite(raw) || raw < min || raw > max) return null;
+      return raw;
+    };
+    const x = within(item.x, 0, 200_000);
+    const y = within(item.y, 0, 200_000);
+    const w = within(item.width, 1, 20_000);
+    const h = within(item.height, 1, 20_000);
+    if (x === null || y === null || w === null || h === null) continue;
+    const kind = typeof item.kind === "string" && VISUAL_HIGHLIGHT_KINDS.has(item.kind as CheckVisualHighlight["kind"])
+      ? item.kind as CheckVisualHighlight["kind"]
+      : "target";
+    const label = typeof item.label === "string" && item.label.trim() ? item.label.trim().slice(0, 80) : undefined;
+    const step = typeof item.step === "number" && Number.isInteger(item.step) && item.step >= 1 && item.step <= 100 ? item.step : undefined;
+    highlights.push({
+      x: Math.round(x), y: Math.round(y), width: Math.round(w), height: Math.round(h), kind,
+      ...(label ? { label } : {}),
+      ...(step ? { step } : {}),
+    });
+  }
+  if (!highlights.length) return undefined;
+  const scrollX = clampNumber(source.scrollX, 0, 200_000);
+  const scrollY = clampNumber(source.scrollY, 0, 200_000);
+  return {
+    html,
+    width: Math.round(width),
+    height: Math.round(height),
+    ...(scrollX ? { scrollX: Math.round(scrollX) } : {}),
+    ...(scrollY ? { scrollY: Math.round(scrollY) } : {}),
+    highlights,
+  };
+}
+
 export function sanitizeVerificationReport(value: unknown): VerificationReport | null {
   if (!value || typeof value !== "object") return null;
   const source = value as Record<string, unknown>;
@@ -428,7 +525,7 @@ export function sanitizeVerificationReport(value: unknown): VerificationReport |
     if (!id || !title || !status) return null;
     const criterion = item.criterion === undefined ? undefined : text(item.criterion, 200);
     const flowId = item.flowId === undefined ? undefined : text(item.flowId, 80);
-    const detail = item.detail === undefined ? undefined : typeof item.detail === "string" ? item.detail.slice(0, 1000) : undefined;
+    const detail = item.detail === undefined ? undefined : typeof item.detail === "string" ? item.detail.slice(0, 1200) : undefined;
     const errors = Array.isArray(item.errors)
       ? item.errors.filter((e): e is string => typeof e === "string").slice(0, 5).map((e) => e.slice(0, 300))
       : undefined;
@@ -439,6 +536,7 @@ export function sanitizeVerificationReport(value: unknown): VerificationReport |
     const waived = rawWaived && typeof rawWaived.at === "number" && Number.isFinite(rawWaived.at)
       ? { at: Math.round(rawWaived.at), ...(typeof rawWaived.note === "string" && rawWaived.note.trim() ? { note: rawWaived.note.slice(0, 200) } : {}) }
       : undefined;
+    const visual = item.visual === undefined ? undefined : sanitizeCheckVisual(item.visual);
     checks.push({
       id, title, kind, status,
       ...(criterion ? { criterion } : {}),
@@ -446,6 +544,7 @@ export function sanitizeVerificationReport(value: unknown): VerificationReport |
       ...(detail ? { detail } : {}),
       ...(errors?.length ? { errors } : {}),
       ...(code ? { code } : {}),
+      ...(visual ? { visual } : {}),
       ...(waived ? { waived } : {}),
     });
   }
@@ -513,4 +612,66 @@ export function describeStep(step: VerifyStep): string {
     }
     case "reload": return "刷新页面";
   }
+}
+
+const SNAPSHOT_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src 'none'; form-action 'none'; base-uri 'none'";
+
+const HIGHLIGHT_BASE = [
+  "position:absolute",
+  "box-sizing:border-box",
+  "pointer-events:none",
+  "border-radius:6px",
+  "z-index:2147483646",
+  "border:3px solid #dc2626",
+  "background:rgba(239,68,68,.07)",
+  "box-shadow:0 0 0 3px rgba(220,38,38,.16)",
+].join(";");
+
+const BADGE_STYLE = [
+  "position:absolute",
+  "width:22px",
+  "height:22px",
+  "border-radius:999px",
+  "background:#dc2626",
+  "color:#fff",
+  "border:2px solid #fff",
+  "box-shadow:0 1px 4px rgba(15,23,42,.3)",
+  "font:700 13px/18px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif",
+  "text-align:center",
+  "pointer-events:none",
+].join(";");
+
+// 把保存的失败现场快照包装成可安全静态展示的文档：
+// 禁止所有脚本/网络，叠加红框和编号，并按首个问题区域做纯 CSS 视口聚焦。
+export function buildSnapshotDocument(visual: CheckVisual): string {
+  const clean = sanitizeCheckVisual(visual);
+  if (!clean) return "";
+  const nonPage = clean.highlights.find((h) => h.kind !== "page");
+  const focusX = nonPage ? Math.max(0, nonPage.x - 24) : clean.scrollX ?? 0;
+  const focusY = nonPage ? Math.max(0, nonPage.y - 72) : clean.scrollY ?? 0;
+
+  const boxes = clean.highlights.map((h, index) => {
+    if (h.kind === "page") return "";
+    const badgeTop = h.y < 26 ? 4 : -11;
+    const badgeLeft = h.x < 16 ? 4 : -11;
+    const overlayStyle = h.kind === "overlay" ? "border-style:dashed;background:rgba(245,158,11,.08);border-color:#f59e0b;box-shadow:0 0 0 3px rgba(245,158,11,.16);" : "";
+    return `<div data-atoms-highlight="${index + 1}" data-highlight-kind="${h.kind}" style="${HIGHLIGHT_BASE};left:${h.x}px;top:${h.y}px;width:${h.width}px;height:${h.height}px;${overlayStyle}">`
+      + `<span style="${BADGE_STYLE};left:${badgeLeft}px;top:${badgeTop}px;">${index + 1}</span></div>`;
+  }).join("");
+
+  // 不用脚本滚动页面：快照静态渲染时直接平移根元素，把首个问题区域带入视口。
+  const style = `<style data-atoms-snapshot-style>`
+    + `html{overflow-x:hidden!important;transform:translate(${-focusX}px,${-focusY}px)!important;transform-origin:top left!important;}`
+    + `*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important;}`
+    + `[data-atoms-snapshot-overlay]{position:absolute!important;left:0!important;top:0!important;width:0!important;height:0!important;z-index:2147483646!important;pointer-events:none!important;}`
+    + `</style>`;
+  const headInject = `<meta http-equiv="Content-Security-Policy" content="${SNAPSHOT_CSP}">${style}`;
+  const overlay = boxes ? `<div data-atoms-snapshot-overlay>${boxes}</div>` : "";
+
+  let html = clean.html;
+  if (/<\/head\s*>/i.test(html)) html = html.replace(/<\/head\s*>/i, (head) => headInject + head);
+  else html = headInject + html;
+  if (/<\/body\s*>/i.test(html)) html = html.replace(/<\/body\s*>/i, (body) => overlay + body);
+  else html += overlay;
+  return html;
 }

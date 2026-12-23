@@ -115,9 +115,13 @@ with sync_playwright() as p:
     failed = [r for r in d["runs"] if r["kind"] == "generate"][-1]
     assert "打开后没有任何可见内容" in failed["error"], failed["error"]
 
-    # 硬检查（打开页面）失败时，人工关闭必须二次确认；取消不改状态，确认后只记录关闭项，其他阻断仍在则不保存版本
+    # 硬检查（打开页面）失败时也有失败现场快照与整页红框；人工关闭必须二次确认
+    open_check = [c for c in failed["verification"]["checks"] if c["id"] == "open"][0]
+    assert open_check.get("visual"), open_check
+    assert open_check["visual"]["highlights"][0]["kind"] == "page", open_check["visual"]
     row = page.locator('[data-check-status="failed"]').filter(has_text="打开后正常显示").first
     row.wait_for(timeout=5000)
+    row.locator('[data-check-visual="open"]').wait_for(timeout=5000)
     close_btn = row.get_by_role("button", name="确认没问题，关闭此项")
     page.once("dialog", lambda dialog: dialog.dismiss())
     close_btn.click()
@@ -425,6 +429,91 @@ with sync_playwright() as p:
     second_block = failure_block(patch_reqs[1])
     assert "没有看到文字「beta」" in second_block and "没有看到文字「alpha」" not in second_block, second_block
     print("15. one flow reported all failed assertions together; reduced failures allowed a second repair round")
+    ctx.close()
+
+    # 场景十六：失败现场快照 + 红框 —— 近似文案定位、多失败编号标注、问题现场弹层与移动端适配
+    ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+    page = ctx.new_page()
+    pid = create_project(page, "近似文案应用")
+    page.goto("about:blank")
+    page.goto(BASE + "/#" + pid)
+    page.get_by_role("button", name="直接生成").click()
+    frame = page.frame_locator("iframe[title='应用预览']")
+    frame.locator("h1").filter(has_text="v1").wait_for(timeout=30000)
+    d = detail_of(page, pid)
+    assert [v["seq"] for v in d["versions"]] == [1], d["versions"]
+    version = d["versions"][0]
+    assert version["verification"]["verdict"] == "partial", version["verification"]
+    failed_check = [c for c in version["verification"]["checks"] if c["id"] == "flow-near-copy"][0]
+    visual = failed_check.get("visual")
+    assert visual, failed_check
+    assert visual["html"].find("全天候续航") >= 0, "快照应保留失败现场 DOM"
+    assert visual["html"].find("动态内容") >= 0, "快照应保留脚本执行后的 DOM 状态"
+    assert 'value="已输入昵称"' in visual["html"], "快照应同步输入框当前值"
+    assert "<script" not in visual["html"].lower(), "快照必须剔除脚本"
+    assert len(visual["highlights"]) == 2, visual["highlights"]
+    similar_hl = visual["highlights"][0]
+    assert similar_hl["kind"] == "similar" and similar_hl["step"] == 1, similar_hl
+    assert "全天候续航" in similar_hl.get("label", ""), similar_hl
+    assert similar_hl["width"] > 10 and similar_hl["height"] > 10, similar_hl
+    assert visual["highlights"][1]["kind"] == "page" and visual["highlights"][1]["step"] == 2, visual["highlights"][1]
+    assert "没有看到文字「全天续航」" in failed_check["detail"] and "没有看到文字「不存在卖点」" in failed_check["detail"]
+
+    # 失败节点直接显示缩略图、红框和期望/实际对照，长诊断折叠
+    thumb = page.locator('[data-check-visual="flow-near-copy"]')
+    thumb.wait_for(timeout=5000)
+    assert thumb.locator('[data-snapshot-page-highlight="2"]').count() == 1
+    failed_node = page.locator('[data-check-status="failed"]').filter(has_text="首页展示续航卖点").first
+    assert failed_node.get_by_text("页面相近文案").first.is_visible()
+    assert failed_node.get_by_text("全天候续航").first.is_visible()
+    assert failed_node.get_by_text("诊断详情").first.is_visible()
+    page.get_by_role("button", name="查看问题现场：首页展示续航卖点").click()
+    dialog = page.locator('[role="dialog"]').filter(has_text="问题现场：首页展示续航卖点")
+    dialog.wait_for(timeout=5000)
+    assert dialog.get_by_text("看到文字「全天续航」").first.is_visible()
+    assert dialog.get_by_text("页面相近文案").first.is_visible()
+    assert dialog.get_by_text("全天候续航").first.is_visible()
+    assert dialog.get_by_text("第 1 步：页面相近文案").first.is_visible()
+    assert dialog.get_by_text("第 2 步：页面未出现文字「不存在卖点」").first.is_visible()
+    assert dialog.locator('[data-snapshot-page-highlight="2"]').count() == 1
+
+    # 快照 iframe 无脚本且红框确实覆盖页面上的相近文案
+    snap_frame = dialog.frame_locator("iframe[title='问题现场大图：首页展示续航卖点']")
+    snap_frame.locator("p").filter(has_text="全天候续航").wait_for(timeout=10000)
+    overlap = snap_frame.locator('[data-atoms-highlight="1"]').evaluate(
+        """(el) => {
+            const a = el.getBoundingClientRect();
+            const p = Array.from(document.querySelectorAll('p')).find(x => (x.textContent || '').includes('全天候续航'));
+            if (!p) return null;
+            const b = p.getBoundingClientRect();
+            return {
+                overlap: a.left <= b.right && a.right >= b.left && a.top <= b.bottom && a.bottom >= b.top,
+                border: getComputedStyle(el).borderTopColor,
+                width: a.width, height: a.height,
+            };
+        }"""
+    )
+    assert overlap and overlap["overlap"] is True, overlap
+    assert overlap["width"] > 20 and overlap["height"] > 15, overlap
+    assert overlap["border"] == "rgb(220, 38, 38)", overlap
+    assert dialog.get_by_role("button", name="手动验证").is_visible()
+    assert dialog.get_by_role("button", name="确认没问题，关闭此项").is_visible()
+    page.keyboard.press("Escape")
+    dialog.wait_for(state="detached", timeout=5000)
+
+    # 移动端：缩略图和弹层都不溢出，关闭按钮可用
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.wait_for_timeout(300)
+    box = thumb.bounding_box()
+    assert box and box["x"] >= 0 and box["x"] + box["width"] <= 390, box
+    page.get_by_role("button", name="查看问题现场：首页展示续航卖点").click()
+    dialog = page.locator('[role="dialog"]').filter(has_text="问题现场：首页展示续航卖点")
+    dialog.wait_for(timeout=5000)
+    dialog_box = dialog.bounding_box()
+    assert dialog_box and dialog_box["x"] >= 0 and dialog_box["x"] + dialog_box["width"] <= 390, dialog_box
+    dialog.get_by_role("button", name="关闭", exact=True).click()
+    dialog.wait_for(state="detached", timeout=5000)
+    print("16. failure snapshot with red highlight opened in dialog, showed expected/actual and fit mobile")
     ctx.close()
 
     browser.close()
