@@ -93,6 +93,23 @@ const brokenPage = (text) => brokenScenarios.find(([key]) => text.includes(key))
 // 首版点击后显示 draft，流程期望 saved；补丁只需把 draft 改成 saved，页面其余部分应保持原样
 const needPatchPage = () => marked("v1").replace('out.textContent = "saved";', 'out.textContent = "draft";');
 
+// 隐藏视图里也有同名按钮：nth 必须先过滤可见元素，否则会选中隐藏按钮造成误报
+const hiddenViewPage = `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>hidden-view</title>
+<style>.view{display:none}.view.active{display:block}</style></head>
+<body>
+<nav><button id="goCat">全部商品</button></nav>
+<section id="home" class="view active"><button>查看详情</button></section>
+<section id="cat" class="view"><button onclick="document.getElementById('out').textContent='detail-ok'">查看详情</button></section>
+<p id="out">loading</p>
+<script>
+document.getElementById("goCat").onclick = () => {
+  document.getElementById("home").classList.remove("active");
+  document.getElementById("cat").classList.add("active");
+};
+</script>
+</body></html>`;
+
 const PATCH_DRAFT_TO_SAVED = [
   "<<<<<<< SEARCH",
   '    out.textContent = "draft";',
@@ -171,6 +188,21 @@ http.createServer(async (req, res) => {
     return sse(res, JSON.stringify(saveFlow("#save")));
   }
   if (system.includes("自动化验收工程师")) {
+    if (allUser.includes("隐藏视图应用")) {
+      return sse(res, JSON.stringify({
+        flows: [{
+          id: "hidden-view",
+          title: "切换视图后点击可见按钮",
+          criterion: "同名按钮不误选",
+          steps: [
+            { act: "click", target: { text: "全部商品" } },
+            { act: "click", target: { text: "查看详情", nth: 0 } },
+            { act: "expectText", contains: "detail-ok" },
+          ],
+        }],
+        removed: [],
+      }));
+    }
     // 错定位应用：第一次编译故意给一个不存在的选择器，修正时按当前页面改回 #save
     const wrongTarget = allUser.includes("错定位应用") && !allUser.includes("#nope");
     const result = saveFlow(wrongTarget ? "#nope" : "#save");
@@ -225,6 +257,7 @@ http.createServer(async (req, res) => {
   if (firstUser.includes("双失败应用")) return sse(res, marked("v1", true)); // 重试也违规 → 最终失败
   if (firstUser.includes("出错应用")) return sse(res, `<!DOCTYPE html><html><body><h1>broken</h1><script>throw new Error("测试报错")</script></body></html>`);
   if (firstUser.includes("需要补丁应用")) return sse(res, needPatchPage());
+  if (firstUser.includes("隐藏视图应用")) return sse(res, hiddenViewPage);
   const broken = brokenPage(firstUser);
   if (broken) return sse(res, broken);
   return sse(res, marked("v1"));

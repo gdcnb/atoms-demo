@@ -214,5 +214,20 @@ with sync_playwright() as p:
     print("10. patch repair preserved the existing artifact and passed")
     ctx.close()
 
+    # 场景十一：隐藏视图里有同名按钮 —— nth 必须只在可见元素中取，不能误选隐藏按钮
+    ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+    page = ctx.new_page()
+    pid = create_project(page, "隐藏视图应用")
+    page.goto("about:blank")
+    page.goto(BASE + "/#" + pid)
+    page.get_by_role("button", name="直接生成").click()
+    frame = page.frame_locator("iframe[title='应用预览']")
+    frame.locator("#out").wait_for(timeout=30000)
+    d = detail_of(page, pid)
+    assert [v["seq"] for v in d["versions"]] == [1], d["versions"]
+    assert d["versions"][0]["verification"]["verdict"] == "passed", d["versions"][0]["verification"]
+    print("11. nth locator chose the visible duplicate button and passed")
+    ctx.close()
+
     browser.close()
     print("verify e2e 全部通过")
