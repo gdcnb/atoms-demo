@@ -115,6 +115,27 @@ const regressionPage = `<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>regression</title></head>
 <body><h1>modified</h1><p id="out">loading</p><button id="save">save</button></body></html>`;
 
+// 同一流程里两条断言都不满足：首轮验收要一次报全，修复第一项后第二轮只报剩下的一项
+const multiAssertPage = `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>multi</title></head>
+<body><h1>v1</h1><p id="out">none</p></body></html>`;
+
+const PATCH_NONE_TO_ALPHA = [
+  "<<<<<<< SEARCH",
+  '<p id="out">none</p>',
+  "=======",
+  '<p id="out">alpha</p>',
+  ">>>>>>> REPLACE",
+].join("\n");
+
+const PATCH_ALPHA_TO_BOTH = [
+  "<<<<<<< SEARCH",
+  '<p id="out">alpha</p>',
+  "=======",
+  '<p id="out">alpha beta</p>',
+  ">>>>>>> REPLACE",
+].join("\n");
+
 const PATCH_DRAFT_TO_SAVED = [
   "<<<<<<< SEARCH",
   '    out.textContent = "draft";',
@@ -194,6 +215,18 @@ http.createServer(async (req, res) => {
     }],
     removed: [],
   });
+  const multiAssertFlow = () => ({
+    flows: [{
+      id: "copy-check",
+      title: "展示两项文案",
+      criterion: "同时展示 alpha 和 beta",
+      steps: [
+        { act: "expectText", contains: "alpha" },
+        { act: "expectText", contains: "beta" },
+      ],
+    }],
+    removed: [],
+  });
   const regressionFlows = () => ({
     flows: [
       saveFlowObject(),
@@ -207,12 +240,14 @@ http.createServer(async (req, res) => {
     removed: [],
   });
   if (system.includes("验收流程修正工程师")) {
+    if (allUser.includes("多项断言应用")) return sse(res, JSON.stringify(multiAssertFlow()));
     if (allUser.includes("误判应用")) return sse(res, JSON.stringify(badTargetFlow()));
     if (allUser.includes("回归失败场景")) return sse(res, JSON.stringify(regressionFlows()));
     // 错定位应用：修正时把不存在的 #nope 换回 #save；其余场景原样返回，进入应用修复
     return sse(res, JSON.stringify(saveFlow("#save")));
   }
   if (system.includes("自动化验收工程师")) {
+    if (allUser.includes("多项断言应用")) return sse(res, JSON.stringify(multiAssertFlow()));
     if (allUser.includes("误判应用")) return sse(res, JSON.stringify(badTargetFlow()));
     if (allUser.includes("回归失败场景")) return sse(res, JSON.stringify(regressionFlows()));
     if (allUser.includes("隐藏视图应用")) {
@@ -246,6 +281,11 @@ http.createServer(async (req, res) => {
 
   // 补丁请求：修改补丁（修改流首选）与修复补丁（生成重试）按用户消息结尾区分
   if (system.includes("SEARCH/REPLACE")) {
+    if (allUser.includes("多项断言应用")) {
+      if (allUser.includes('<p id="out">none</p>')) return sse(res, PATCH_NONE_TO_ALPHA);
+      if (allUser.includes('<p id="out">alpha</p>')) return sse(res, PATCH_ALPHA_TO_BOTH);
+      return sse(res, BAD_PATCH);
+    }
     if (allUser.includes("回归失败场景")) return sse(res, BAD_PATCH);
     if (allUser.includes("改坏交互")) return sse(res, BAD_PATCH);
     if (allUser.includes("需要补丁应用")) return sse(res, PATCH_DRAFT_TO_SAVED);
@@ -272,6 +312,7 @@ http.createServer(async (req, res) => {
   }
 
   // 生成请求：按需求关键词注入场景
+  if (firstUser.includes("多项断言应用")) return sse(res, multiAssertPage);
   if (firstUser.includes("慢速标记应用")) return slowSse(req, res, marked("slow", false));
   if (firstUser.includes("慢速应用")) {
     // 保留旧的无标记慢速场景，用于测试停止生成

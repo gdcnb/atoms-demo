@@ -398,5 +398,34 @@ with sync_playwright() as p:
     print("14. regression-blocked modification saved only after manually waiving the existing flow")
     ctx.close()
 
+    # 场景十五：同一流程有多条断言失败 —— 一次验收报全，失败项减少时允许再进行一轮修复
+    ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+    page = ctx.new_page()
+    pid = create_project(page, "多项断言应用")
+    page.goto("about:blank")
+    page.goto(BASE + "/#" + pid)
+    page.get_by_role("button", name="直接生成").click()
+    frame = page.frame_locator("iframe[title='应用预览']")
+    frame.locator("#out").filter(has_text="alpha beta").wait_for(timeout=60000)
+    d = detail_of(page, pid)
+    assert [v["seq"] for v in d["versions"]] == [1], d["versions"]
+    assert d["versions"][0]["verification"]["verdict"] == "passed", d["versions"][0]["verification"]
+    run = [r for r in d["runs"] if r["kind"] == "generate"][-1]
+    assert run["status"] == "succeeded" and run["error"] is None, run
+    patch_reqs = [
+        r for r in mock_requests()
+        if "多项断言应用" in json.dumps(r, ensure_ascii=False)
+        and "SEARCH/REPLACE" in r["messages"][0].get("content", "")
+    ]
+    assert len(patch_reqs) >= 2, f"应进行两轮修复，实际 {len(patch_reqs)}"
+    def failure_block(req):
+        return req["messages"][1]["content"].split("验收未通过项：")[-1].split("请只修复")[0]
+    first_block = failure_block(patch_reqs[0])
+    assert "没有看到文字「alpha」" in first_block and "没有看到文字「beta」" in first_block, first_block
+    second_block = failure_block(patch_reqs[1])
+    assert "没有看到文字「beta」" in second_block and "没有看到文字「alpha」" not in second_block, second_block
+    print("15. one flow reported all failed assertions together; reduced failures allowed a second repair round")
+    ctx.close()
+
     browser.close()
     print("verify e2e 全部通过")

@@ -311,6 +311,30 @@ const SCRIPT = `(() => {
 
   var runSteps = async function (steps) {
     var overall = Date.now();
+    var failures = [];
+    // 断言不改变页面状态：继续执行后面的断言，把同一流程里所有未通过项一次报全，
+    // 避免“修完第一条才暴露第二条”导致一轮修复永远修不完
+    var pushFailure = function (stepIndex, message, code, actual) {
+      if (failures.length >= 8) return;
+      failures.push({ stepIndex: stepIndex, message: message, code: code || "assertion", actual: actual || "" });
+    };
+    var failureResult = function (extraErrors) {
+      if (!failures.length) return null;
+      var first = failures[0];
+      var out = { ok: false, stepIndex: first.stepIndex, message: first.message, code: first.code };
+      if (first.actual) out.actual = first.actual;
+      if (failures.length > 1) {
+        out.failures = failures.map(function (f) {
+          return { stepIndex: f.stepIndex, message: f.message, code: f.code, actual: f.actual || undefined };
+        });
+      }
+      if (extraErrors) out.errors = extraErrors;
+      return out;
+    };
+    var stopWith = function (stepIndex, message, code, actual, errs) {
+      pushFailure(stepIndex, message, code, actual);
+      return failureResult(errs);
+    };
     for (var i = 0; i < steps.length; i++) {
       var step = steps[i] || {};
       var act = step.act;
@@ -318,13 +342,13 @@ const SCRIPT = `(() => {
       var name = targetLabel(target);
       try {
         if (errors.length) {
-          return { ok: false, stepIndex: i, message: "操作前页面已出现报错", errors: errors.slice(-3), code: "app-error" };
+          return stopWith(i, "操作前页面已出现报错", "app-error", "", errors.slice(-3));
         }
         if (act === "fill") {
           var el = await poll(function () { var e = findVisible(target); return { ok: !!e, el: e }; }, 1500);
           if (!el.ok) {
             var missFill = suspectTarget(target, name, true);
-            return { ok: false, stepIndex: i, message: "找不到可输入的元素「" + name + "」", code: missFill ? "verifier" : "target", actual: matchStats(target) + "；页面上的控件：" + controlNames().join("、") + (missFill ? "（存在同名可见控件，疑似验收器定位误判）" : "") };
+            return stopWith(i, "找不到可输入的元素「" + name + "」", missFill ? "verifier" : "target", matchStats(target) + "；页面上的控件：" + controlNames().join("、") + (missFill ? "（存在同名可见控件，疑似验收器定位误判）" : ""), null);
           }
           el.el.scrollIntoView({ block: "center" });
           el.el.focus();
@@ -333,14 +357,14 @@ const SCRIPT = `(() => {
           var hit = await poll(function () { var e = findVisible(target); return { ok: !!e, el: e }; }, 1500);
           if (!hit.ok) {
             var missClick = suspectTarget(target, name, true);
-            return { ok: false, stepIndex: i, message: "找不到可点击的元素「" + name + "」", code: missClick ? "verifier" : "target", actual: matchStats(target) + "；页面上的控件：" + controlNames().join("、") + (missClick ? "（存在同名可见控件，疑似验收器定位误判）" : "") };
+            return stopWith(i, "找不到可点击的元素「" + name + "」", missClick ? "verifier" : "target", matchStats(target) + "；页面上的控件：" + controlNames().join("、") + (missClick ? "（存在同名可见控件，疑似验收器定位误判）" : ""), null);
           }
           clickElement(hit.el);
         } else if (act === "press") {
           var pEl = target && Object.keys(target).length ? findVisible(target) : (document.activeElement || document.body);
           if (!pEl) {
             var missPress = suspectTarget(target, name, true);
-            return { ok: false, stepIndex: i, message: "找不到按键盘的元素「" + name + "」", code: missPress ? "verifier" : "target", actual: matchStats(target) };
+            return stopWith(i, "找不到按键盘的元素「" + name + "」", missPress ? "verifier" : "target", matchStats(target), null);
           }
           pEl.focus();
           var key = String(step.key || "Enter");
@@ -352,10 +376,10 @@ const SCRIPT = `(() => {
           var sEl = await poll(function () { var e = findVisible(target); return { ok: !!e, el: e }; }, 1500);
           if (!sEl.ok) {
             var missSelect = suspectTarget(target, name, true);
-            return { ok: false, stepIndex: i, message: "找不到下拉框「" + name + "」", code: missSelect ? "verifier" : "target", actual: matchStats(target) };
+            return stopWith(i, "找不到下拉框「" + name + "」", missSelect ? "verifier" : "target", matchStats(target), null);
           }
           var sel = sEl.el;
-          if (sel.tagName !== "SELECT") return { ok: false, stepIndex: i, message: "「" + name + "」不是下拉框", code: "assertion" };
+          if (sel.tagName !== "SELECT") return stopWith(i, "「" + name + "」不是下拉框", "assertion", "", null);
           sel.value = String(step.value || "");
           sel.dispatchEvent(new Event("input", { bubbles: true }));
           sel.dispatchEvent(new Event("change", { bubbles: true }));
@@ -363,11 +387,11 @@ const SCRIPT = `(() => {
           var vis = await poll(function () { return { ok: !!findVisible(target) }; }, 2500);
           if (!vis.ok) {
             var missVis = suspectTarget(target, name);
-            return { ok: false, stepIndex: i, message: "没有看到「" + name + "」", code: missVis ? "verifier" : "target", actual: matchStats(target) + "；页面文字：" + visibleText().slice(0, 180) };
+            pushFailure(i, "没有看到「" + name + "」", missVis ? "verifier" : "target", matchStats(target) + "；页面文字：" + visibleText().slice(0, 360));
           }
         } else if (act === "expectHidden") {
           var hid = await poll(function () { return { ok: !findVisible(target) }; }, 2500);
-          if (!hid.ok) return { ok: false, stepIndex: i, message: "「" + name + "」仍然显示", code: "assertion" };
+          if (!hid.ok) pushFailure(i, "「" + name + "」仍然显示", "assertion", "");
         } else if (act === "expectText") {
           var want = norm(step.contains);
           var tx = await poll(function () {
@@ -377,12 +401,16 @@ const SCRIPT = `(() => {
             return { ok: text.indexOf(want) >= 0, text: text, missing: false };
           }, 2500);
           if (!tx.ok) {
-            return {
-              ok: false, stepIndex: i,
-              message: tx.missing ? "找不到断言目标「" + name + "」" : "没有看到文字「" + want + "」",
-              code: tx.missing ? (visibleText().indexOf(want) >= 0 ? "verifier" : "target") : "assertion",
-              actual: tx.missing && target && Object.keys(target).length ? matchStats(target) + "；页面文字：" + visibleText().slice(0, 180) : tx.text ? "实际看到：" + tx.text.slice(0, 180) : "页面文字：" + visibleText().slice(0, 180)
-            };
+            var missTarget = tx.missing && target && Object.keys(target).length;
+            var txActual = missTarget
+              ? matchStats(target) + "；页面文字：" + visibleText().slice(0, 360)
+              : tx.text ? "实际看到：" + tx.text.slice(0, 360) : "页面文字：" + visibleText().slice(0, 360);
+            pushFailure(
+              i,
+              tx.missing ? "找不到断言目标「" + name + "」" : "没有看到文字「" + want + "」",
+              tx.missing ? (visibleText().indexOf(want) >= 0 ? "verifier" : "target") : "assertion",
+              txActual
+            );
           }
         } else if (act === "expectCount") {
           var cnt = await poll(function () {
@@ -397,20 +425,21 @@ const SCRIPT = `(() => {
           }, 2500);
           if (!cnt.ok) {
             var expected = step.equals !== undefined ? String(step.equals) : (step.min !== undefined ? "至少 " + step.min : "") + (step.max !== undefined ? " 最多 " + step.max : "");
-            return { ok: false, stepIndex: i, message: "「" + name + "」数量不对，期望 " + expected + "，实际 " + cnt.n, code: "assertion" };
+            pushFailure(i, "「" + name + "」数量不对，期望 " + expected + "，实际 " + cnt.n, "assertion", "");
           }
         } else {
-          return { ok: false, stepIndex: i, message: "不支持的验收步骤：" + act, code: "assertion" };
+          return stopWith(i, "不支持的验收步骤：" + act, "assertion", "", null);
         }
         await sleep(40);
         if (errors.length) {
-          return { ok: false, stepIndex: i, message: "操作后页面出现报错", errors: errors.slice(-3), code: "app-error" };
+          return stopWith(i, "操作后页面出现报错", "app-error", "", errors.slice(-3));
         }
-        if (Date.now() - overall > 20000) return { ok: false, stepIndex: i, message: "验收步骤执行超时", code: "timeout" };
+        if (Date.now() - overall > 20000) return stopWith(i, "验收步骤执行超时", "timeout", "", null);
       } catch (err) {
-        return { ok: false, stepIndex: i, message: errText(err), errors: errors.slice(-3), code: (err && err.code) || "unknown" };
+        return stopWith(i, errText(err), (err && err.code) || "unknown", "", errors.slice(-3));
       }
     }
+    if (failures.length) return failureResult();
     await sleep(120);
     if (errors.length) return { ok: false, stepIndex: steps.length - 1, message: "操作结束后页面出现报错", errors: errors.slice(-3), code: "app-error" };
     return { ok: true, steps: steps.length };

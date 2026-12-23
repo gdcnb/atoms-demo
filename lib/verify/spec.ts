@@ -478,7 +478,7 @@ export function failureSignature(report: VerificationReport): string {
   return report.checks
     .filter((c) => c.status === "failed" && !c.waived)
     // 去掉实际看到的页面内容/控件摘要等易变诊断，只保留步骤与失败原因
-    .map((c) => `${c.id}:${c.code ?? ""}:${(c.detail ?? "").split(/[（(]/)[0].trim().slice(0, 140)}`)
+    .map((c) => `${c.id}:${c.code ?? ""}:${(c.detail ?? "").split(/[（(]/)[0].trim().slice(0, 500)}`)
     .sort()
     .join("|");
 }

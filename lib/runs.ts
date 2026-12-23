@@ -2,7 +2,9 @@ import { getDb } from "./db";
 import type { AcceptanceFlow, VerificationReport } from "./verify/spec";
 
 export type RunKind = "plan" | "generate" | "modify" | "fix";
-export const MAX_REPAIR_ATTEMPTS = 1;
+// 修复候选轮次上限：失败签名不变时会在 repair 路由提前停止（避免原地打转）；
+// 只有失败项确实变化/减少时才允许再修一轮，最多 2 轮修复候选
+export const MAX_REPAIR_ATTEMPTS = 2;
 
 export type CandidateRecord = {
   id: string;

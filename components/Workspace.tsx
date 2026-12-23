@@ -568,7 +568,7 @@ export default function Workspace() {
     const target = report ?? currentVersion?.verification ?? null;
     const failed = target?.checks.filter((c) => c.status === "failed") ?? [];
     if (!failed.length) return;
-    const lines = failed.slice(0, 6).map((c, i) => `${i + 1}. ${c.title}${c.detail ? `：${c.detail.slice(0, 260)}` : ""}`);
+    const lines = failed.slice(0, 6).map((c, i) => `${i + 1}. ${c.title}${c.detail ? `：${c.detail.slice(0, 700)}` : ""}`);
     const text = `请修复以下验收未通过项，保持其他功能、界面和数据不变：\n${lines.join("\n")}`.slice(0, 2000);
     setComposer(text);
     setMobileTab("chat");
