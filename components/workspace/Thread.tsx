@@ -209,6 +209,7 @@ export default function Thread({
                   <RunBlock
                     run={liveRun}
                     live={{ chars: live.chars }}
+                    verification={live.verification}
                     currentVersionId={currentVersionId}
                     onViewVersion={onViewVersion}
                     onRequestRollback={onRequestRollback}

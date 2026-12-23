@@ -85,6 +85,7 @@ function session() {
   const jar = new Map();
   const cookie = () => [...jar.entries()].map(([k, v]) => `${k}=${v}`).join("; ");
   return {
+    cookie: cookie,
     async post(path, body) {
       const res = await fetch(`${baseUrl}${path}`, {
         method: "POST",
@@ -107,7 +108,7 @@ function session() {
 
 // 读取 SSE：收集事件与关键指标（跨 chunk 缓冲，事件块可能被 TCP 切分）
 async function sse(res) {
-  const stats = { runId: null, done: false, error: "", version: null, markers: 0, retried: false, patchUsed: false, patchOk: false, fallback: false, steps: [] };
+  const stats = { runId: null, done: false, candidate: false, error: "", version: null, markers: 0, retried: false, patchUsed: false, patchOk: false, fallback: false, steps: [] };
   let buffer = "";
   for await (const chunk of res.body.pipeThrough(new TextDecoderStream())) {
     buffer += chunk;
@@ -126,12 +127,23 @@ async function sse(res) {
       }
       if (event === "step_progress") stats.markers = Math.max(stats.markers, (data.index ?? -1) + 1);
       if (event === "step_retrying") stats.retried = true;
+      if (event === "candidate") stats.candidate = true;
       if (event === "version") stats.version = data;
       if (event === "error") stats.error = data.message;
       if (event === "done") stats.done = true;
     }
   }
   return stats;
+}
+
+// 打开项目页面，让真实浏览器里的自动验收把候选判断完（必要时会触发修复）
+function verifyPending(projectId, cookie) {
+  const res = spawnSync("python3", ["scripts/verify_pending.py"], {
+    stdio: "inherit",
+    env: { ...process.env, BASE_URL: baseUrl, PROJECT_ID: projectId, OWNER_COOKIE: cookie },
+    timeout: 300_000,
+  });
+  return res.status === 0;
 }
 
 async function runScenario(label) {
@@ -148,6 +160,13 @@ async function runScenario(label) {
   if (!planRun?.steps?.length) return { label, error: "规划步骤为空", duration: Date.now() - t0 };
   const genRes = await s.post(`/api/projects/${created.id}/runs`, { kind: "generate", plan: planRun.steps });
   const stats = await sse(genRes);
+  if (!stats.error && stats.candidate && !stats.version) {
+    const verified = verifyPending(created.id, s.cookie());
+    const detail = await (await s.get(`/api/projects/${created.id}`)).json();
+    const version = detail.versions?.at(-1);
+    if (verified && version) stats.version = { id: version.id, seq: version.seq };
+    else stats.error = detail.runs?.at(-1)?.error || "自动验收未通过";
+  }
   return {
     label,
     projectId: created.id,
@@ -237,12 +256,15 @@ async function measureModify(results) {
       stats.runIds.push(s.runId);
       if (s.patchOk) stats.patchOk += 1;
       if (s.fallback) stats.fallback += 1;
-      if (s.version) {
+      let ok = !s.error;
+      if (ok && s.candidate && !s.version) ok = verifyPending(r.projectId, r.session.cookie());
+      if (ok) {
         const detail = await (await r.session.get(`/api/projects/${r.projectId}`)).json();
         const html = detail.versions?.at(-1)?.html ?? "";
         if (html.includes("ROOT 演示")) stats.semanticOk += 1;
+        else stats.errors.push("新版本不含目标文案");
       } else {
-        stats.errors.push(s.error || "无版本");
+        stats.errors.push(s.error || "验收未通过");
       }
     } catch (error) {
       stats.errors.push(error.message);

@@ -18,7 +18,7 @@ with sync_playwright() as p:
     composer.press("Enter")
     page.get_by_role("textbox", name="步骤 1", exact=True).wait_for(timeout=10000)
     page.get_by_role("button", name="确认并生成").click()
-    frame = page.frame_locator("iframe")
+    frame = page.frame_locator("iframe[title='应用预览']")
     frame.locator("h1").filter(has_text="v1").wait_for(timeout=15000)
 
     modify = page.get_by_placeholder("描述要修改的地方")
@@ -62,7 +62,7 @@ with sync_playwright() as p:
     assert detail["publication"]["version_id"] == v2["id"]
 
     page.reload(wait_until="networkidle")
-    frame = page.frame_locator("iframe")
+    frame = page.frame_locator("iframe[title='应用预览']")
     frame.locator("h1").filter(has_text="v1").wait_for(timeout=15000)
     page.wait_for_timeout(300)
 
@@ -135,7 +135,7 @@ with sync_playwright() as p:
     mp = mobile_ctx.new_page()
     mp.goto(f"{BASE}/#{pid}", wait_until="networkidle")
     mp.get_by_role("tablist", name="工作区视图").get_by_role("tab", name="预览").click()
-    mp.frame_locator("iframe").locator("h1").filter(has_text="v1").wait_for(timeout=10000)
+    mp.frame_locator("iframe[title='应用预览']").locator("h1").filter(has_text="v1").wait_for(timeout=10000)
     mobile_strip = mp.get_by_role("group", name="版本时间线")
     visible_chips = mobile_strip.locator("button:visible").count()
     assert visible_chips <= 3, visible_chips

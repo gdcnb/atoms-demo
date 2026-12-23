@@ -17,7 +17,8 @@
 - UI 使用 Ant Design X（Bubble、ThoughtChain、Conversations、Sender、Welcome、Prompts）+ antd + lucide-react，布局和预览画布用 Tailwind 4
 - 多版本展示：预览工具栏横向版本条最多显示最近 3 个版本，正在查看的早期版本固定显示在最前（替换最早的一个最近版本），「更多」按钮紧跟最近版本之后；版本总数 > 3 时提供「更多」历史面板（搜索版本号/摘要、倒序滚动列表、当前/已发布/正在查看标记）；对话线程中当前版本卡片保持完整，历史版本卡片使用紧凑行（查看/回滚），避免版本多时对话被淹没
 - `lib/preview.ts` 预览注入（CSP + `appStorage` postMessage 桥接脚本）；`lib/bridge.ts` 服务端项目数据读写
-- `lib/` db、auth、projects、llm、agent/（plan、generate、attribution、patch）、bridge、limit
+- `lib/verify/` 自动验收：`spec.ts` 流程/报告结构（前后端共用）+ 防放宽校验，`probe.ts` 注入候选页的执行探针，`runner.ts` 父页面离屏 iframe 执行器；`components/workspace/VerificationPanel.tsx` 展示检查项
+- `lib/` db、auth、projects、llm、agent/（plan、generate、acceptance、attribution、patch）、verify/、bridge、limit
 - `seeds/` 预置项目
 - 工作台采用三栏布局（项目导航 / 对话线程 / 预览画布），左侧栏可折叠为图标栏（状态存 localStorage）并把空间让给对话与预览，移动端「对话 / 预览」切换；执行步骤持久化到 `runs.steps`，`GET /api/projects/:id` 返回 runs 与版本元数据，刷新后可还原计划、执行过程、版本产物卡片
 
@@ -25,8 +26,11 @@
 表结构以 `lib/db.ts` 为准。
 
 ## 接口
-- GET/POST `/api/projects`，GET `/api/projects/:id`（含 publication 元数据）
-- POST `/api/projects/:id/runs`：plan/generate/modify/fix，返回 SSE（事件 run、step、delta、version、plan、error、done）
+- GET/POST `/api/projects`，GET `/api/projects/:id`（含 publication 元数据、版本验收结果、待验收候选 `pendingCandidate`）
+- POST `/api/projects/:id/runs`：plan/generate/modify/fix，返回 SSE（事件 run、step、delta、candidate、plan、error、done）；generate/modify/fix 只产出候选，run 保持 running
+- POST `/api/runs/:id/accept`：候选验收报告通过后保存为不可变版本并结束任务；重复调用幂等
+- POST `/api/runs/:id/repair`：候选验收未通过——定位不到元素时先重绑验收流程（同一候选，不改应用），否则调用模型修复产出下一候选；达到上限后结束任务并保留当前版本
+- POST `/api/runs/:id/reject`：验收器自身无法运行时结束任务，不用模型修改应用
 - POST `/api/runs/:id/cancel`
 - POST `/api/projects/:id/rollback`
 - GET/PUT `/api/projects/:id/data`
@@ -42,13 +46,23 @@
 - 应用数据跟项目走：所有者打开公开页看到 `app_data`（与工作台预览一致）；其他访客按 `app_visitor_id` 隔离到 `app_visitor_data`，复用 32KB/键长度/最多 100 项限制
 
 ## 智能体流程
-- 新项目：需求 → 规划 3–5 条（每条「标题｜验收标准」）→ 用户确认或编辑 → 流式生成 → 校验 → 存版本
-- 修改（补丁优先阶梯）：修改要求 + 当前 HTML + 最近对话 → 最小补丁（SEARCH/REPLACE）→ 应用后校验，通过即存版本；补丁不可用或校验不过 → 回退全量重写
-- 修复：报错 + 当前 HTML + 计划 + 最近几条消息 → 完整 HTML → 校验 → 存版本
-- 校验：结构完整、未被长度截断、大小在上限内、无外部链接、未使用浏览器存储、无指向站内路径的死链（`#` 锚点、外链、mailto/tel/javascript: 放行）
+- 新项目：需求 → 规划 3–5 条（每条「标题｜验收标准」）→ 用户确认或编辑 → 流式生成 → 静态校验 → 编译验收流程 → 保存为候选（不写 `versions`、不改当前版本）→ 浏览器自动验收 → 通过后 `accept` 保存为版本
+- 修改（补丁优先阶梯）：修改要求 + 当前**已验收版本** HTML + 最近对话 → 最小补丁（SEARCH/REPLACE）→ 应用后静态校验 → 更新/回归验收流程 → 浏览器验收通过才存版本；补丁不可用或校验不过 → 回退全量重写。不会基于未通过验收的候选继续修改
+- 修复：报错 + 当前 HTML + 计划 + 最近几条消息 → 完整 HTML → 静态校验 → 保留全部旧验收流程并重新绑定定位器 → 浏览器验收通过才存版本
+- 静态校验：结构完整、未被长度截断、大小在上限内、无外部链接、未使用浏览器存储、无指向站内路径的死链（`#` 锚点、外链、mailto/tel/javascript: 放行）、脚本语法可编译（`node:vm` 只编译不执行）
 - 生成的重试阶梯：问题归属到计划步骤（关键词规则表，归属不到走整体）→ 最小补丁重试（SEARCH/REPLACE 模糊应用，任一块失败即整单失败）→ 回退定向全量重试 → 仍失败报错（含步骤名）并保留当前版本；每次调用前检查停止信号并计限流额度
-- 步骤进度：生成提示词约定每完成一步输出 `<!--STEP:n-->` 注释，流中增量解析为 `step_progress` 事件；存储前移除标记；模型漏标时优雅降级（只影响展示精细度）。`runs.steps` 存计划步骤对象（title/criteria/status），失败与停止时每步状态持久化，刷新可还原
+- 步骤进度：生成提示词约定每开始一步输出 `<!--STEP:n-->` 注释，流中增量解析为 `step_progress` 事件；存储前移除标记；模型漏标时优雅降级（只影响展示精细度）。`runs.steps` 存计划步骤对象（title/criteria/status），失败与停止时每步状态持久化，刷新可还原
 - 停止用 AbortController；进程重启后由 `instrumentation.ts` 把遗留的 running 记录标记为失败
+
+## 自动验收（版本门禁）
+- 目的：把“生成了合法 HTML”升级为“在真实浏览器里跑过核心行为”。当前版本永远是最近一个通过验收的版本；坏候选不进入版本历史、不改变预览，失败原因可见。
+- 验收流程先于实现确定：来源是用户确认的计划验收标准或修改要求。HTML 生成后再调用一次模型，只负责把流程编译成操作步骤（`fill/click/press/select/expectText/expectVisible/expectHidden/expectCount/reload` + 定位器）。编译结果必须通过结构校验；保留的旧流程只能改定位器，断言/操作顺序/输入变化或删除旧流程会被拒绝，删除必须附带修改要求里的原话。修复时不允许删改任何流程；编译失败时修改/修复退回旧流程并标注，首次生成直接报错，不拿“没有流程的候选”冒充通过。
+- 通用检查：打开无未捕获错误且有实际可见内容；存储慢返回（900ms）时仍显示；存储读写被拒绝时仍能显示；项目已有数据时能打开。白屏判断基于真实布局/可见性（`innerText` 在 body 隐藏时会退回 textContent，必须先用布局判断）。
+- 流程执行：每条流程用独立内存测试存储从空数据开始，通过 `reload` 拆分重挂 iframe 验证持久化；操作前检查可见、未禁用、未被遮挡，断言轮询等待；页面未捕获错误直接失败。失败带 `code`：`target`（定位不到元素）、`assertion`（界面未达预期）、`app-error`、`timeout`，用于决定重绑流程还是修应用。
+- 执行环境：验收 iframe 离屏但正常布局（不能 display:none）、沙箱无 `allow-same-origin`、与预览相同的 CSP；注入探针先于应用脚本执行并保存原生 API。离屏 iframe 会暂停 CSS 动画，验收样式把动画/过渡归零，避免元素停在 opacity:0 造成误报。
+- 失败处理：失败报告先落候选；若全是 `target` 且尚未重绑，按当前 HTML 重绑一次流程再验（同一候选、不改应用）；否则标记候选失败并带结构化失败（哪条流程、第几步、期望与实际）调用修复模型，生成下一候选；累计 2 次修复失败就结束任务，报错含具体失败，当前版本不变。候选不改变 `current_version_id`，只有 `accept` 才调用 `saveVersion` 并写入 `version_checks`（流程+报告）；回滚复制来源版本的流程与结果。
+- 断线与恢复：候选落库；页面关闭后 run 保持 running，下次打开项目由 `pendingCandidate` 自动继续验收；取消/验收器故障（`reject`）结束任务并清理待验收状态。
+- 验收的边界：只证明需求/计划里写明且被编译成流程的行为，不证明所有边界；因此还要用故障注入样本验证验收器能拦住坏结果、用真实模型多次运行统计通过率，而不是只靠一份通过报告。
 
 ## 生成提示词硬约束
 1. 只输出一个完整 HTML，CSS/JS 内联，不引用外部资源
@@ -57,12 +71,14 @@
 4. 适配手机屏幕，处理空状态
 5. 首次生成时每完成一个计划步骤输出一行 `<!--STEP:n-->` 进度标记（存储前移除，漏标不影响校验）
 6. 单文件应用没有多页面：`<a>` 的 href 禁止指向站内路径（如 `/about.html`），页面切换用视图切换或页内锚点；占位交互用按钮；外链才用 `href="https://…" target="_blank" rel="noopener noreferrer"`
+7. 稳定性：先同步渲染完整界面再异步读数据（禁止脚本顶层 `await`），读取加 try/catch 并在空值/格式不符时用默认值；禁止 eval/new Function；脚本放在 body 末尾并确保访问的元素已存在。验收会实际执行这些行为，提示词只是第一道预防。
 
 ## 预览与安全
-- `srcdoc` + `sandbox="allow-scripts allow-forms allow-modals"`
+- `srcdoc` + `sandbox="allow-scripts allow-forms allow-modals"`（无 `allow-same-origin`）
 - 渲染时注入数据桥接、错误捕获脚本和 CSP（禁止外部请求）
 - 父页面校验 `event.source`；项目 ID 取自父页面；限制单条数据大小
-- 捕获到报错时显示“一键修复”
+- 自动验收使用同样的 sandbox/CSP，但 `appStorage` 换成父页面内存存储，不读写真实项目数据；探针先于应用脚本注入并保存原生 API
+- 捕获到报错时显示“一键修复”，修复候选同样通过验收后才成为当前版本；空白检测等运行时报错只作为预览兜底，不替代验收门禁
 
 ## 限流
 每访客每天 20 次模型调用，每 IP 40 次，全站 200 次；同一访客同时 1 个任务；输入最长 2000 字。

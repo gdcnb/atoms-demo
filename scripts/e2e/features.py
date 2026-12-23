@@ -22,7 +22,7 @@ with sync_playwright() as p:
     # 预置项目
     page.locator("button", has_text="记录收支并统计总额").wait_for(timeout=5000)
     page.locator("button", has_text="记录收支并统计总额").click()
-    frame = page.frame_locator("iframe")
+    frame = page.frame_locator("iframe[title='应用预览']")
     frame.locator("h1").filter(has_text="记账本").wait_for(timeout=10000)
     pid = page.evaluate("location.hash.slice(1)")
     detail = page.evaluate("async (id) => (await (await fetch(`/api/projects/${id}`)).json())", pid)
@@ -56,7 +56,7 @@ with sync_playwright() as p:
     page2.goto(BASE)
     page2.locator("button", has_text="记录收支并统计总额").wait_for(timeout=5000)
     page2.locator("button", has_text="记录收支并统计总额").click()
-    page2.frame_locator("iframe").locator("h1").filter(has_text="记账本").wait_for(timeout=10000)
+    page2.frame_locator("iframe[title='应用预览']").locator("h1").filter(has_text="记账本").wait_for(timeout=10000)
     pid3 = page2.evaluate("location.hash.slice(1)")
     assert pid3 != pid
     data3 = page2.evaluate("async (id) => (await (await fetch(`/api/projects/${id}/data`)).json()).data", pid3)
@@ -69,19 +69,23 @@ with sync_playwright() as p:
     page.goto("about:blank")
     page.goto(BASE + "/#" + broken_id)
     page.get_by_role("button", name="直接生成").click()
-    frame = page.frame_locator("iframe")
-    # 生成后立即报错：应自动修复一次，无需点击
-    frame.locator("h1").filter(has_text="fixed").wait_for(timeout=20000)
-    print("5. runtime error auto-fixed after generation")
+    frame = page.frame_locator("iframe[title='应用预览']")
+    # 生成的候选运行报错：验收不通过并由模型修复，修好的候选直接成为版本 1
+    frame.locator("h1").filter(has_text="fixed").wait_for(timeout=25000)
+    print("5. runtime error repaired before version was accepted")
     detail = page.evaluate("async (id) => (await (await fetch(`/api/projects/${id}`)).json())", broken_id)
-    assert [v["seq"] for v in detail["versions"]] == [1, 2], detail["versions"]
-    assert detail["versions"][1]["summary"].startswith("修复："), detail["versions"][1]["summary"]
-    assert any("修复运行报错" in m["content"] for m in detail["messages"])
+    assert [v["seq"] for v in detail["versions"]] == [1], detail["versions"]
+    assert detail["versions"][0]["summary"] == "生成版本 1", detail["versions"][0]["summary"]
+    assert detail["versions"][0]["verification"]["ok"] is True, detail["versions"][0]["verification"]
+    assert any(c["id"] == "flow-save" for c in detail["versions"][0]["verification"]["checks"])
     assert page.get_by_role("alert").filter(has_text="应用运行出错").count() == 0
     reqs = mock_requests()
-    fix_req = reqs[-1]["messages"][1]["content"]
-    assert "测试报错" in fix_req and "<h1>broken</h1>" in fix_req, fix_req[:200]
-    print("6. one-click fix created repaired version:", detail["versions"][1]["summary"])
+    fix_req = next(
+        r["messages"][1]["content"] for r in reqs
+        if "运行时错误" in r["messages"][0]["content"] and "测试报错" in r["messages"][1]["content"]
+    )
+    assert "<h1>broken</h1>" in fix_req, fix_req[:200]
+    print("6. repaired candidate passed verification and became version 1")
 
     # 预置项目番茄钟和习惯打卡冒烟
     page.goto("about:blank")
@@ -118,7 +122,7 @@ with sync_playwright() as p:
     tabs = mp.get_by_role("tablist", name="工作区视图")
     tabs.get_by_role("tab", name="对话").click()
     tabs.get_by_role("tab", name="预览").click()
-    mp.frame_locator("iframe").locator("h1").filter(has_text="记账本").wait_for(timeout=10000)
+    mp.frame_locator("iframe[title='应用预览']").locator("h1").filter(has_text="记账本").wait_for(timeout=10000)
     tabs.get_by_role("tab", name="对话").click()
     mp.get_by_text("版本 1").first.wait_for(timeout=5000)
     mobile.close()

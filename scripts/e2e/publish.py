@@ -26,7 +26,7 @@ with sync_playwright() as p:
     composer.press("Enter")
     page.get_by_role("textbox", name="步骤 1", exact=True).wait_for(timeout=10000)
     page.get_by_role("button", name="确认并生成").click()
-    frame = page.frame_locator("iframe")
+    frame = page.frame_locator("iframe[title='应用预览']")
     frame.locator("h1").wait_for(state="visible", timeout=15000)
     assert frame.locator("h1").inner_text() == "v1"
     frame.locator("#save").click()

@@ -19,7 +19,7 @@ const marked = (label, withViolation = false) => `<!DOCTYPE html>
 (async () => {
   const out = document.getElementById("out");
   const show = (v) => { out.textContent = "loaded:" + JSON.stringify(v); };
-  show(await window.appStorage.get("notes"));
+  try { show(await window.appStorage.get("notes")); } catch (e) { show(null); }
   document.getElementById("save").onclick = async () => {
 ${withViolation ? '    localStorage.setItem("notes", "x");\n' : ""}    await window.appStorage.set("notes", { text: "hello", count: 1 });
     out.textContent = "saved";
@@ -50,6 +50,45 @@ const MODIFY_PATCH = `<<<<<<< SEARCH
 >>>>>>> REPLACE`;
 
 const BAD_PATCH = "抱歉，这里没有可用的补丁。";
+
+// 验收故障注入场景：静态检查都通过，但运行起来会失败
+const deadPage = `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>dead</title></head>
+<body><h1>dead</h1><p id="out">loading</p><button id="save">save</button></body></html>`;
+
+const blankPage = `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>blank</title><style>body{display:none}</style></head>
+<body><div>看不见的内容</div></body></html>`;
+
+const noPersistPage = `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>nopersist</title></head>
+<body><h1>nopersist</h1><p id="out">loading</p><button id="save">save</button>
+<script>
+document.getElementById("save").onclick = () => { document.getElementById("out").textContent = "saved"; };
+</script></body></html>`;
+
+const dataCrashPage = `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>datacrash</title></head>
+<body><h1>datacrash</h1><p id="out">loading</p><button id="save">save</button>
+<script>
+(async () => {
+  const data = await window.appStorage.get("notes").catch(() => null);
+  if (data) { document.body.innerHTML = ""; throw new Error("数据加载崩溃"); }
+  document.getElementById("out").textContent = "loaded";
+  document.getElementById("save").onclick = async () => {
+    await window.appStorage.set("notes", { text: "hello" });
+    document.getElementById("out").textContent = "saved";
+  };
+})();
+</script></body></html>`;
+
+const brokenScenarios = [
+  ["验收失败应用", deadPage],
+  ["白屏应用", blankPage],
+  ["刷新丢数据应用", noPersistPage],
+  ["存数据崩应用", dataCrashPage],
+];
+const brokenPage = (text) => brokenScenarios.find(([key]) => text.includes(key))?.[1];
 
 function sse(res, content) {
   res.write(`data: ${JSON.stringify({ choices: [{ delta: { content }, finish_reason: null }] })}\n\n`);
@@ -101,8 +140,31 @@ http.createServer(async (req, res) => {
     return sse(res, "添加记录｜保存内容刷新仍在\n展示统计｜显示记录总数\n删除记录｜可删除任意一条");
   }
 
+  // 验收流程编译请求：给所有 mock 页面一套相同的操作（点击保存 → 页面显示 saved → 刷新后仍能读回）
+  if (system.includes("自动化验收工程师")) {
+    // 错定位应用：第一次编译故意给一个不存在的选择器，重绑时按当前页面改回 #save
+    const wrongTarget = allUser.includes("错定位应用") && !allUser.includes("#nope");
+    const saveSelector = wrongTarget ? "#nope" : "#save";
+    const flow = {
+      flows: [{
+        id: "save",
+        title: "保存记录并在刷新后保留",
+        criterion: "保存内容刷新仍在",
+        steps: [
+          { act: "click", target: { css: saveSelector } },
+          { act: "expectText", target: { css: "#out" }, contains: "saved" },
+          { act: "reload" },
+          { act: "expectText", target: { css: "#out" }, contains: "loaded" },
+        ],
+      }],
+      removed: [],
+    };
+    return sse(res, JSON.stringify(flow));
+  }
+
   // 补丁请求：修改补丁（修改流首选）与修复补丁（生成重试）按用户消息结尾区分
   if (system.includes("SEARCH/REPLACE")) {
+    if (allUser.includes("改坏交互")) return sse(res, BAD_PATCH);
     if (allUser.includes("修改补丁")) {
       if (firstUser.includes("改坏补丁")) return sse(res, BAD_PATCH);
       return sse(res, MODIFY_PATCH);
@@ -114,8 +176,14 @@ http.createServer(async (req, res) => {
 
   const isFix = system.includes("运行时错误");
   const isModify = system.includes("修改要求");
-  if (isFix) return sse(res, marked("fixed"));
-  if (isModify) return sse(res, marked("modified"));
+  if (isFix) {
+    const broken = brokenPage(allUser) ?? (allUser.includes("改坏交互") ? deadPage : null);
+    return sse(res, broken ?? marked("fixed"));
+  }
+  if (isModify) {
+    if (allUser.includes("改坏交互")) return sse(res, deadPage);
+    return sse(res, marked("modified"));
+  }
 
   // 生成请求：按需求关键词注入场景
   if (firstUser.includes("慢速标记应用")) return slowSse(req, res, marked("slow", false));
@@ -132,5 +200,7 @@ http.createServer(async (req, res) => {
   if (firstUser.includes("失败回退应用")) return sse(res, isRetry ? marked("fallback") : marked("v1", true));
   if (firstUser.includes("双失败应用")) return sse(res, marked("v1", true)); // 重试也违规 → 最终失败
   if (firstUser.includes("出错应用")) return sse(res, `<!DOCTYPE html><html><body><h1>broken</h1><script>throw new Error("测试报错")</script></body></html>`);
+  const broken = brokenPage(firstUser);
+  if (broken) return sse(res, broken);
   return sse(res, marked("v1"));
 }).listen(PORT, () => console.log(`mock llm on ${PORT}`));

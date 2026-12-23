@@ -13,7 +13,8 @@ import {
   PackageOpen,
   RotateCcw,
 } from "lucide-react";
-import type { Run, Version } from "./types";
+import VerificationPanel from "./VerificationPanel";
+import type { LiveVerification, Run, Version } from "./types";
 import { cn, formatTime, RUNNING_LABEL } from "./utils";
 
 export function VersionCard({
@@ -42,6 +43,9 @@ export function VersionCard({
         </span>
         {isPublished && (
           <span className="shrink-0 rounded-full bg-info-soft px-1.5 py-0.5 text-[10px] font-medium text-info">已发布</span>
+        )}
+        {version.verification?.ok && (
+          <span className="shrink-0 rounded-full bg-brand-soft px-1.5 py-0.5 text-[10px] font-medium text-brand">已验收</span>
         )}
         <span className="min-w-0 flex-1 truncate text-xs text-ink" title={version.summary}>{version.summary}</span>
         <span className="hidden shrink-0 text-[11px] text-faint sm:inline">{formatTime(version.created_at)}</span>
@@ -82,6 +86,14 @@ export function VersionCard({
         {isPublished && (
           <span className="rounded-full bg-info-soft px-2 py-0.5 text-[11px] font-medium text-info">已发布</span>
         )}
+        {version.verification?.ok && (
+          <span
+            className="rounded-full bg-white px-2 py-0.5 text-[11px] font-medium text-brand"
+            title={version.verification.checks.filter((c) => c.status === "passed").map((c) => c.title).join("、")}
+          >
+            已通过 {version.verification.checks.filter((c) => c.status === "passed").length} 项自动验收
+          </span>
+        )}
         <span className="text-[11px] text-faint">{formatTime(version.created_at)}</span>
       </div>
       <p className="mt-2 text-sm font-medium leading-snug text-ink">{version.summary}</p>
@@ -110,6 +122,7 @@ type RunBlockProps = {
   onRequestRollback: (version: Version) => void;
   onRetry?: () => void;
   retrying?: boolean;
+  verification?: LiveVerification | null;
 };
 
 export default function RunBlock({
@@ -122,6 +135,7 @@ export default function RunBlock({
   onRequestRollback,
   onRetry,
   retrying = false,
+  verification,
 }: RunBlockProps) {
   const [open, setOpen] = useState(true);
   const running = run.status === "running";
@@ -214,6 +228,20 @@ export default function RunBlock({
             <p className="px-1 py-2 text-xs text-muted">正在准备…</p>
           )}
         </div>
+      )}
+
+      {(verification ?? (run.verification ? {
+        status: run.verification.ok ? "passed" as const : "failed" as const,
+        progress: run.verification.checks,
+        report: run.verification,
+      } : null)) && (
+        <VerificationPanel
+          verification={verification ?? {
+            status: run.verification!.ok ? "passed" : "failed",
+            progress: run.verification!.checks,
+            report: run.verification!,
+          }}
+        />
       )}
 
       {failed && (

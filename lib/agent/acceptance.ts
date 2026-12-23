@@ -1,0 +1,180 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { streamChat, type ChatMessage } from "../llm";
+import { recordUsage, reserveCall } from "../limit";
+import {
+  MAX_FLOWS,
+  MAX_STEPS,
+  parseCompileOutput,
+  type AcceptanceFlow,
+  type CompileResult,
+  type RemovedFlow,
+} from "../verify/spec";
+import type { PlanStep } from "./plan";
+
+const SYSTEM = `你是自动化验收工程师。你的任务是把已经确定的验收标准翻译成浏览器里的操作与断言，不评价代码好坏，不改变预期结果。
+
+只输出 JSON，不要解释、不要代码块标记，格式：
+{"flows":[{"id":"短英文id","title":"发给用户看的中文标题","criterion":"对应标准原文","steps":[...]}],"removed":[]}
+
+可用步骤（target 是定位器，至少给一个字段）：
+- {"act":"fill","target":{...},"value":"输入内容"}
+- {"act":"click","target":{...}}
+- {"act":"press","key":"Enter","target":{...}}（target 可省略，表示当前焦点）
+- {"act":"select","target":{...},"value":"选项值"}
+- {"act":"expectVisible","target":{...}}
+- {"act":"expectHidden","target":{...}}
+- {"act":"expectText","contains":"页面上应出现的文字","target":{...}}（target 省略表示整页）
+- {"act":"expectCount","target":{...},"equals":1}（equals/min/max 至少给一个）
+- {"act":"reload"}（刷新页面，测试数据是否真的保存）
+
+定位器 target 可用字段：
+{"css":"准确的 CSS 选择器","text":"按钮或元素文字","role":"button|link|textbox|checkbox|combobox|heading|listitem|option|tab","placeholder":"占位文字","label":"标签文字","testId":"data-testid 值","nth":0}
+优先使用 HTML 中真实存在的 id/class 写 css；没有稳定 id/class 时用 role+text 或 placeholder。不要编造不存在的选择器。
+
+规则：
+1. 只验收需求、计划或修改要求里明确写出的行为。计划列出了验收标准时，一条标准对应一条流程，不要额外扩展范围；没有列出标准时，写 3–4 条覆盖核心操作的流程。最多 ${MAX_FLOWS} 条、每条 ${MAX_STEPS} 步以内。
+2. 不要把“游戏胜利/游戏结束、极限边界、特定随机局面”这类难以稳定构造的状态写成流程；优先测用户最常做、能确定复现的操作。不要依赖精确动画时长或随机结果。
+3. 断言必须能从页面看见或点击到；不要只断言控制台、变量或注释。
+4. 涉及保存的流程，在操作后用 reload 再断言数据仍在页面上。
+5. 交互元素优先用 role+text、text、placeholder、label 或稳定的 id；css 只写简单选择器，禁止 :contains、:first-child、:last-child、:nth-child 等伪类，禁止用结构位置定位动态生成的列表项。找不到稳定定位器时，用整页文字断言（expectText 不带 target）。
+6. 断言文字必须来自 HTML 中已有的文案或流程里刚输入的值。判断“筛选/分类切换”时，先准备状态不同的两条数据，再切到对应筛选，只断言当前筛选下应该出现的那条文字（整页 expectText）；不要猜没见过的文案，也不要用 expectHidden 断言“不该出现”。
+7. 不要用 expectCount 统计整个列表容器里的所有后代；定位到明确的条目元素。只有在关闭弹层/删除固定元素时才用 expectHidden，且目标应为页面原本存在的元素。
+8. removed 只在本次修改要求明确取消/替换旧行为时使用：{"id":"旧流程id","reason":"原因","quote":"修改要求里的原话"}。引用必须是修改要求中连续出现的一段文字，不能改写。其余旧流程必须保留原 id、标题、操作顺序、输入和断言，只允许改定位器。
+9. removed 为空数组时也要输出 "removed":[]。`;
+
+const compactHtml = (html: string) => (html.length > 90_000 ? `${html.slice(0, 90_000)}\n<!-- 后文截断 -->` : html);
+
+function previousBlock(previous: AcceptanceFlow[]) {
+  if (!previous.length) return "上一版没有验收流程。请根据需求、当前 HTML 和本次要求新写流程。";
+  return `上一版验收流程（除定位器外必须保持原样；只有明确取消的行为才移除）：
+${JSON.stringify({ flows: previous }, null, 2)}`;
+}
+
+function criteriaBlock(plan?: PlanStep[]) {
+  const lines = (plan ?? [])
+    .map((s, i) => `${i + 1}. ${s.title}${s.criteria ? `｜验收标准：${s.criteria}` : ""}`)
+    .join("\n");
+  return lines ? `已确认的实现计划与验收标准：\n${lines}\n` : "";
+}
+
+function buildMessages(input: {
+  mode: "generate" | "modify" | "fix";
+  requirement: string;
+  instruction: string;
+  plan?: PlanStep[];
+  previous: AcceptanceFlow[];
+  html: string;
+}): ChatMessage[] {
+  let task = "";
+  if (input.mode === "generate") {
+    task = `请为下面的需求编写验收流程。只想清楚“做到什么算完成”，不要把实现细节和难构造的边界写成检查。
+需求：${input.requirement}
+${criteriaBlock(input.plan)}`;
+  } else if (input.mode === "modify") {
+    task = `请根据本次修改要求更新验收流程：保留旧流程的预期结果，只更新定位器，并为新要求新增流程。
+项目原始需求：${input.requirement}
+本次修改要求：${input.instruction}
+${previousBlock(input.previous)}`;
+  } else {
+    task = `应用刚做了修复，功能要求没有变化。请保持所有已有流程的预期结果，只根据新 HTML 更新定位器；不要新增、删除或放宽断言。
+原始需求：${input.requirement}
+修复原因：${input.instruction}
+${previousBlock(input.previous)}`;
+  }
+  return [
+    { role: "system", content: SYSTEM },
+    { role: "user", content: `${task}\n\n当前完整 HTML：\n${compactHtml(input.html)}\n\n只输出 JSON。` },
+  ];
+}
+
+export type CompileInput = {
+  mode: "generate" | "modify" | "fix";
+  requirement: string;
+  instruction: string;
+  plan?: PlanStep[];
+  previousFlows?: AcceptanceFlow[];
+  html: string;
+  ownerId: string;
+  ip: string;
+  runId: string;
+  signal?: AbortSignal;
+  onStep?: (text: string) => void;
+};
+
+async function callModel(messages: ChatMessage[], input: CompileInput): Promise<string> {
+  if (input.signal?.aborted) throw new Error("已停止生成");
+  const usageId = reserveCall(input.ownerId, input.ip, input.runId);
+  const started = Date.now();
+  const out = await streamChat(messages, () => {}, input.signal);
+  recordUsage(usageId, out.promptTokens, out.completionTokens, Date.now() - started);
+  if (input.signal?.aborted) throw new Error("已停止生成");
+  const dir = process.env.BENCH_OUTPUT_DIR;
+  if (dir) {
+    try {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, `acceptance-${input.runId}-${Date.now()}.txt`), out.text);
+    } catch {}
+  }
+  return out.text;
+}
+
+// 让模型只负责“把标准变成操作”；旧流程的预期结果由 parseCompileOutput 强制校验，防止模型悄悄删测试
+export async function compileAcceptance(input: CompileInput): Promise<CompileResult> {
+  const previous = input.previousFlows ?? [];
+  const base = buildMessages({
+    mode: input.mode,
+    requirement: input.requirement,
+    instruction: input.instruction,
+    plan: input.plan,
+    previous,
+    html: input.html,
+  });
+  input.onStep?.("正在编写验收流程");
+  let lastError = "";
+  const messages = [...base];
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let raw = "";
+    try {
+      raw = await callModel(messages, input);
+    } catch (error) {
+      if (input.signal?.aborted || (error instanceof Error && error.message === "已停止生成")) throw error;
+      lastError = error instanceof Error ? error.message : "模型调用失败";
+      if (attempt === 0) continue;
+      break;
+    }
+    const parsed = parseCompileOutput(raw, {
+      mode: input.mode,
+      previous,
+      instruction: input.instruction,
+    });
+    if ("flows" in parsed) {
+      return { flows: parsed.flows, removed: parsed.removed, compiled: true };
+    }
+    lastError = parsed.error;
+    if (attempt === 0) {
+      messages.push(
+        { role: "assistant", content: raw.slice(0, 2000) },
+        { role: "user", content: `输出不合格：${parsed.error}。请修正后只输出完整 JSON，不要改变已确定的预期结果。` },
+      );
+    }
+  }
+
+  // 修改/修复已有流程时，编译失败退回旧流程（定位器可能不准，但检查标准不降级）；
+  // 首次生成没有旧流程可退，必须报错，不能用“没有可执行流程”的候选冒充通过
+  if (previous.length) {
+    return {
+      flows: previous,
+      removed: [],
+      compiled: false,
+      note: `验收流程未能按新页面更新（${lastError.slice(0, 160)}），沿用上一版检查`,
+    };
+  }
+  throw new Error(`验收流程生成失败：${lastError || "模型输出不合格"}`);
+}
+
+export function removedFlowSummary(removed: RemovedFlow[]) {
+  return removed.length
+    ? `已替换 ${removed.length} 项旧检查：${removed.map((r) => `${r.id}（${r.reason}）`).join("、")}`
+    : "";
+}

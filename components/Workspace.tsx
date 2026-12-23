@@ -9,8 +9,21 @@ import Sidebar from "./workspace/Sidebar";
 import Thread from "./workspace/Thread";
 import { buildTurns } from "./workspace/turns";
 import { useAppBridge } from "./workspace/useAppBridge";
-import type { LiveRun, PlanStep, Project, ProjectDetail, Run, RunKind, Seed, Version } from "./workspace/types";
+import type {
+  CandidatePayload,
+  LiveRun,
+  LiveVerification,
+  PlanStep,
+  Project,
+  ProjectDetail,
+  Run,
+  RunKind,
+  Seed,
+  Version,
+} from "./workspace/types";
 import { cn } from "./workspace/utils";
+import { verifyCandidate } from "@/lib/verify/runner";
+import type { VerificationCheck, VerificationReport } from "@/lib/verify/spec";
 
 type OnEvent = (event: string, data: Record<string, unknown>) => void;
 
@@ -44,6 +57,7 @@ export default function Workspace() {
   const [liveUserText, setLiveUserText] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   const [appError, setAppError] = useState("");
+  const [liveVerification, setLiveVerification] = useState<LiveVerification | null>(null);
   const [showCode, setShowCode] = useState(false);
   const [rollbackTarget, setRollbackTarget] = useState<Version | null>(null);
   const [previewNonce, setPreviewNonce] = useState(0);
@@ -54,6 +68,8 @@ export default function Workspace() {
 
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const appData = useRef<Record<string, unknown>>({});
+  const verifyAbort = useRef<AbortController | null>(null);
+  const resumedCandidates = useRef<Set<string>>(new Set());
 
   const refresh = useCallback(async () => {
     const res = await fetch("/api/projects");
@@ -63,11 +79,14 @@ export default function Workspace() {
   const open = useCallback(async (id: string) => {
     setNotice("");
     setAppError("");
+    setLiveVerification(null);
     setSteps([]);
     setRunId("");
     setActiveKind(null);
     setLiveUserText(null);
     setChars(0);
+    verifyAbort.current?.abort();
+    verifyAbort.current = null;
     setPlanDraft(null);
     setViewVersionId(null);
     setShowCode(false);
@@ -96,7 +115,6 @@ export default function Workspace() {
   }, []);
 
   const projectId = detail?.project.id;
-  const autoFixUntil = useRef(0);
   const reportAppError = useCallback((message: string) => {
     setAppError(message);
     if (projectId) fetch(`/api/projects/${projectId}/errors`, { method: "POST", body: JSON.stringify({ message }) }).catch(() => {});
@@ -130,33 +148,29 @@ export default function Workspace() {
     return () => window.removeEventListener("keydown", onKey);
   }, [rollbackTarget]);
 
-  async function run(id: string, body?: object, onEvent?: OnEvent, opts?: { userText?: string | null }) {
-    setBusy(true);
-    setChars(0);
-    setNotice("");
-    setAppError("");
-    setRunId("");
-    setLiveUserText(opts?.userText ?? null);
-    const kind: RunKind = body && typeof (body as { kind?: unknown }).kind === "string"
-      ? ((body as { kind: RunKind }).kind)
-      : "generate";
-    setActiveKind(kind);
-    // generate 带计划时，执行过程按计划步骤展示进度；其余场景沿用过程文本
-    const plan = body && Array.isArray((body as { plan?: unknown }).plan)
-      ? ((body as { plan: PlanStep[] }).plan.filter((s) => s && s.title).map((s) => ({ ...s, status: "pending" as const })))
-      : [];
-    const hasPlanSteps = kind === "generate" && plan.length > 0;
-    setSteps(hasPlanSteps ? plan : []);
-    let failure = "";
-    let streamReported = false;
+  type StreamState = {
+    failure: string;
+    finished: boolean;
+    streamReported: boolean;
+    candidate?: CandidatePayload;
+  };
+
+  // 读取一次 SSE（生成 / 修复共用）；candidate 事件表示“有候选等待浏览器验收”，不是最终版本
+  async function readRunStream(
+    res: Response,
+    opts: { appendSteps: boolean; onEvent?: OnEvent },
+  ): Promise<StreamState> {
+    const state: StreamState = { failure: "", finished: false, streamReported: false };
+    if (!res.ok || !res.body) {
+      const data = await res.json().catch(() => null);
+      state.failure = data?.error ?? "请求失败";
+      // 请求根本没启动（限流/上一个任务未结束等）没有持久化记录，需要在界面上提示
+      state.streamReported = false;
+      state.finished = true;
+      return state;
+    }
+    let buffer = "";
     try {
-      const res = await fetch(`/api/projects/${id}/runs`, {
-        method: "POST",
-        headers: body ? { "content-type": "application/json" } : undefined,
-        body: body ? JSON.stringify(body) : undefined,
-      });
-      if (!res.ok || !res.body) throw new Error((await res.json().catch(() => null))?.error ?? "请求失败");
-      let buffer = "", finished = false;
       for await (const chunk of res.body.pipeThrough(new TextDecoderStream()) as unknown as AsyncIterable<string>) {
         buffer += chunk;
         const blocks = buffer.split("\n\n");
@@ -167,8 +181,7 @@ export default function Workspace() {
           const data = JSON.parse(json);
           if (event === "run") setRunId(data.id);
           if (event === "step") {
-            // 不带状态：让 RunBlock 按位置推断（最后一项 loading + 字符数），保持原有行为
-            if (!hasPlanSteps) setSteps((s) => [...s, { title: String(data.text) }]);
+            if (opts.appendSteps) setSteps((s) => [...s, { title: String(data.text) }]);
             setChars(0);
           }
           if (event === "step_progress" && typeof data.index === "number") {
@@ -186,24 +199,208 @@ export default function Workspace() {
             setSteps((prev) => prev.map((s, i) => (i === index ? { ...s, status: "retrying" as const } : s)));
           }
           if (event === "delta") setChars((n) => n + data.length);
-          if (event === "error") { failure = data.message; finished = true; streamReported = true; }
-          if (event === "done") finished = true;
-          onEvent?.(event, data);
+          if (event === "candidate") {
+            const candidate = data as unknown as CandidatePayload;
+            state.candidate = candidate;
+            setLiveVerification({ status: "running", progress: [], ...(candidate.note ? { note: candidate.note } : {}) });
+          }
+          if (event === "error") { state.failure = data.message; state.finished = true; state.streamReported = true; }
+          if (event === "done") state.finished = true;
+          opts.onEvent?.(event, data);
         }
       }
-      if (!finished) failure = "连接中断，稍后刷新查看结果";
+    } catch (e) {
+      state.failure = e instanceof Error ? e.message : "连接中断";
+    }
+    if (!state.finished && !state.failure && !state.candidate) state.failure = "连接中断，稍后刷新查看结果";
+    return state;
+  }
+
+  function checkFromProgress(p: {
+    id: string; title: string; kind: VerificationCheck["kind"]; status: VerificationCheck["status"]; detail?: string;
+  }): VerificationCheck {
+    return { id: p.id, title: p.title, kind: p.kind, status: p.status, ...(p.detail ? { detail: p.detail } : {}) };
+  }
+
+  // 浏览器里验收候选：通过就保存版本，不通过就带具体失败修复后重验；
+  // 只有连续失败或验收器自身故障才结束，当前版本始终不动
+  async function resolveCandidate(initial: CandidatePayload): Promise<{ failure: string; reported: boolean }> {
+    let candidate = initial;
+    resumedCandidates.current.add(candidate.id);
+    const rejectRun = async (runId: string, message: string, reported: boolean) => {
+      await fetch(`/api/runs/${runId}/reject`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ message }),
+      }).catch(() => {});
+      return { failure: message, reported };
+    };
+
+    while (true) {
+      if (verifyAbort.current?.signal.aborted) return { failure: "已停止生成", reported: true };
+      const controller = new AbortController();
+      verifyAbort.current = controller;
+      setLiveVerification({ status: "running", progress: [], ...(candidate.note ? { note: candidate.note } : {}) });
+      let report: VerificationReport;
+      try {
+        report = await verifyCandidate({
+          html: candidate.html,
+          flows: candidate.flows,
+          projectData: appData.current,
+          signal: controller.signal,
+          onProgress: (p) => {
+            const check = checkFromProgress(p);
+            setLiveVerification((prev) => {
+              if (!prev) return { status: "running", progress: [check], ...(candidate.note ? { note: candidate.note } : {}) };
+              const index = prev.progress.findIndex((x) => x.id === check.id);
+              const progress = index >= 0
+                ? prev.progress.map((x, i) => (i === index ? check : x))
+                : [...prev.progress, check];
+              return { ...prev, progress };
+            });
+          },
+        });
+      } catch (e) {
+        if (controller.signal.aborted) return { failure: "已停止生成", reported: true };
+        const message = e instanceof Error ? e.message : "验收器异常";
+        return rejectRun(candidate.runId, `自动验收运行失败：${message}`, false);
+      } finally {
+        if (verifyAbort.current === controller) verifyAbort.current = null;
+      }
+      if (controller.signal.aborted) return { failure: "已停止生成", reported: true };
+
+      setLiveVerification({
+        status: report.ok ? "passed" : "failed",
+        progress: report.checks,
+        report,
+        ...(report.note ?? candidate.note ? { note: report.note ?? candidate.note } : {}),
+      });
+
+      if (report.ok) {
+        const res = await fetch(`/api/runs/${candidate.runId}/accept`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ candidateId: candidate.id, report }),
+        });
+        if (res.ok || res.status === 409) return { failure: "", reported: false };
+        const data = await res.json().catch(() => null);
+        return rejectRun(candidate.runId, data?.error ?? "保存版本失败", false);
+      }
+
+      // 验收器自身没跑起来（例如缺少流程）不能靠“修应用”解决，直接结束本次任务
+      const infraOnly = report.checks.some((c) => c.kind === "infra" && c.status === "failed")
+        && report.checks.every((c) => c.kind === "infra" || c.status !== "failed");
+      if (infraOnly) {
+        const detail = report.checks.find((c) => c.kind === "infra" && c.status === "failed")?.detail;
+        return rejectRun(candidate.runId, `自动验收未能完成${detail ? `：${detail}` : ""}`, false);
+      }
+
+      setLiveVerification({
+        status: "running",
+        progress: report.checks,
+        note: `正在根据未通过的 ${report.checks.filter((c) => c.status === "failed").length} 项检查修复…`,
+      });
+      const res = await fetch(`/api/runs/${candidate.runId}/repair`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ candidateId: candidate.id, report }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        return { failure: data?.error ?? "自动修复失败", reported: res.status === 422 };
+      }
+      const next = await readRunStream(res, { appendSteps: false });
+      if (next.failure) return { failure: next.failure, reported: true };
+      if (!next.candidate) return rejectRun(candidate.runId, "修复没有产出新的候选版本", false);
+      candidate = next.candidate;
+      resumedCandidates.current.add(candidate.id);
+    }
+  }
+
+  async function run(id: string, body?: object, onEvent?: OnEvent, opts?: { userText?: string | null }) {
+    setBusy(true);
+    setChars(0);
+    setNotice("");
+    setAppError("");
+    setRunId("");
+    setLiveUserText(opts?.userText ?? null);
+    setLiveVerification(null);
+    verifyAbort.current?.abort();
+    verifyAbort.current = null;
+    const kind: RunKind = body && typeof (body as { kind?: unknown }).kind === "string"
+      ? ((body as { kind: RunKind }).kind)
+      : "generate";
+    setActiveKind(kind);
+    // generate 带计划时，执行过程按计划步骤展示进度；其余场景沿用过程文本
+    const plan = body && Array.isArray((body as { plan?: unknown }).plan)
+      ? ((body as { plan: PlanStep[] }).plan.filter((s) => s && s.title).map((s) => ({ ...s, status: "pending" as const })))
+      : [];
+    const hasPlanSteps = kind === "generate" && plan.length > 0;
+    setSteps(hasPlanSteps ? plan : []);
+    let failure = "";
+    let reported = false;
+    try {
+      const res = await fetch(`/api/projects/${id}/runs`, {
+        method: "POST",
+        headers: body ? { "content-type": "application/json" } : undefined,
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      const state = await readRunStream(res, { appendSteps: !hasPlanSteps, onEvent });
+      failure = state.failure;
+      reported = state.streamReported;
+      if (!failure && state.candidate) {
+        const outcome = await resolveCandidate(state.candidate);
+        failure = outcome.failure;
+        reported = outcome.reported;
+      }
     } catch (e) {
       failure = e instanceof Error ? e.message : "请求失败";
     }
-    // 新版本刚渲染就报错时自动修复一次（修复任务本身不再触发，避免循环）
-    autoFixUntil.current = !failure && (kind === "generate" || kind === "modify") ? Date.now() + 8000 : 0;
     await open(id);
     if (failure === "已停止生成") failure = "已停止生成，当前版本保持不变";
-    if (failure && !streamReported) setNotice(failure);
+    if (failure && !reported) setNotice(failure);
     setBusy(false);
     refresh();
     return failure;
   }
+
+  // 刷新页面后如果还有候选等待验收，自动接着验，不丢已经生成的内容
+  const pendingId = detail?.pendingCandidate?.id;
+  useEffect(() => {
+    const pending = detail?.pendingCandidate;
+    if (!pending || busy || !detail || resumedCandidates.current.has(pending.id)) return;
+    const project = detail.project.id;
+    resumedCandidates.current.add(pending.id);
+    const candidate: CandidatePayload = {
+      id: pending.id,
+      runId: pending.run_id,
+      kind: pending.kind,
+      html: pending.html,
+      flows: pending.flows,
+      instruction: pending.instruction,
+      attempt: pending.attempt,
+      maxAttempts: 2,
+    };
+    const runRecord = detail.runs.find((r) => r.id === pending.run_id);
+    setBusy(true);
+    setNotice("");
+    setAppError("");
+    setActiveKind(pending.kind);
+    setSteps(runRecord?.steps ?? []);
+    setRunId(pending.run_id);
+    setChars(0);
+    setLiveUserText(pending.kind === "generate" ? null : pending.instruction || null);
+    void (async () => {
+      const outcome = await resolveCandidate(candidate);
+      await open(project);
+      if (outcome.failure === "已停止生成") setNotice("已停止生成，当前版本保持不变");
+      else if (outcome.failure && !outcome.reported) setNotice(outcome.failure);
+      setBusy(false);
+      refresh();
+    })();
+    // 只跟随待验收候选；resolveCandidate/open 不需要作为依赖
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingId, busy]);
 
   async function planFor(id: string) {
     let stepsFromEvent: PlanStep[] = [];
@@ -276,16 +473,8 @@ export default function Workspace() {
     if (failure) setAppError(error);
   }
 
-  useEffect(() => {
-    if (!appError || busy || Date.now() > autoFixUntil.current) return;
-    autoFixUntil.current = 0;
-    const timer = setTimeout(() => { fixError(); }, 0);
-    return () => clearTimeout(timer);
-    // fixError 每次渲染都会重建，这里只需跟随报错与忙碌状态
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [appError, busy]);
-
   async function stop() {
+    verifyAbort.current?.abort();
     if (!runId) return;
     await fetch(`/api/runs/${runId}/cancel`, { method: "POST" }).catch(() => {});
   }
@@ -390,7 +579,7 @@ export default function Workspace() {
       ? "modify"
       : "waiting";
   const live: LiveRun | null = busy && activeKind
-    ? { kind: activeKind, steps, chars, userText: liveUserText }
+    ? { kind: activeKind, steps, chars, userText: liveUserText, verification: liveVerification }
     : null;
 
   return (
@@ -607,6 +796,7 @@ export default function Workspace() {
               onRequestRollback={setRollbackTarget}
               appError={appError}
               onFixError={fixError}
+              verifying={liveVerification}
               publication={detail?.publication ?? null}
               publishing={publishing}
               onPublish={publishVersion}

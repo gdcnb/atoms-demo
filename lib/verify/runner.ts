@@ -1,0 +1,397 @@
+import { describeStep, type AcceptanceFlow, type VerificationCheck, type VerificationReport, type VerifyStep } from "./spec";
+import { withVerifyRuntime } from "./probe";
+
+type CheckStatus = VerificationCheck["status"];
+type Progress = { id: string; title: string; kind: VerificationCheck["kind"]; status: CheckStatus; detail?: string };
+
+export type VerifyOptions = {
+  html: string;
+  flows: AcceptanceFlow[];
+  // 当前项目已保存的数据，用于验证“带数据打开不崩”；不会写回
+  projectData?: Record<string, unknown> | null;
+  onProgress?: (event: Progress) => void;
+  signal?: AbortSignal;
+};
+
+type StorageBehavior = { delayMs: number; failGet: boolean; failSet: boolean };
+
+type CommandResult = {
+  ok: boolean;
+  stepIndex?: number;
+  message?: string;
+  actual?: string;
+  errors?: string[];
+  code?: string;
+  result?: unknown;
+};
+
+type SnapshotResult = {
+  title: string;
+  visible: boolean;
+  textLength: number;
+  textSample: string;
+  controls: string[];
+  errors: string[];
+  modals: string[];
+};
+
+class TimeoutError extends Error {}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const clone = <T,>(value: T): T => {
+  try {
+    return JSON.parse(JSON.stringify(value)) as T;
+  } catch {
+    return value;
+  }
+};
+
+// 一次 iframe 会话：测试存储 + 探针指令通道；只使用 postMessage，不依赖 allow-same-origin
+class FrameSession {
+  private iframe: HTMLIFrameElement;
+  private store: Record<string, unknown>;
+  private behavior: StorageBehavior;
+  private seq = 0;
+  private pending = new Map<string, { resolve: (v: CommandResult) => void; reject: (e: Error) => void; timer: number }>();
+  private destroyed = false;
+  private readonly onMessage = (event: MessageEvent) => this.handleMessage(event);
+
+  constructor(html: string, store: Record<string, unknown>, behavior: StorageBehavior) {
+    this.store = store;
+    this.behavior = behavior;
+    this.iframe = document.createElement("iframe");
+    this.iframe.setAttribute("sandbox", "allow-scripts allow-forms allow-modals");
+    this.iframe.setAttribute("aria-hidden", "true");
+    this.iframe.tabIndex = -1;
+    this.iframe.title = "自动验收";
+    // 必须真正布局（不能 display:none / visibility:hidden），否则可见性判断会失真
+    Object.assign(this.iframe.style, {
+      position: "fixed",
+      left: "-12000px",
+      top: "0",
+      width: "1280px",
+      height: "800px",
+      border: "0",
+      pointerEvents: "none",
+      background: "#fff",
+    });
+    window.addEventListener("message", this.onMessage);
+    const loaded = new Promise<void>((resolve, reject) => {
+      const timer = window.setTimeout(() => reject(new TimeoutError("页面加载超时")), 5000);
+      this.iframe.addEventListener("load", () => {
+        window.clearTimeout(timer);
+        resolve();
+      }, { once: true });
+    });
+    this.iframe.srcdoc = withVerifyRuntime(html);
+    document.body.appendChild(this.iframe);
+    this.loaded = loaded;
+  }
+
+  private loaded: Promise<void>;
+
+  private reply(id: unknown, payload: object) {
+    this.iframe.contentWindow?.postMessage({ type: "app-storage-result", id, ...payload }, "*");
+  }
+
+  private handleMessage(event: MessageEvent) {
+    if (this.destroyed || event.source !== this.iframe.contentWindow) return;
+    const msg = event.data;
+    if (!msg || typeof msg !== "object") return;
+
+    if (msg.type === "app-storage-get") {
+      const respond = () => {
+        if (this.behavior.failGet) return this.reply(msg.id, { ok: false, error: "存储读取失败" });
+        const value = Object.prototype.hasOwnProperty.call(this.store, msg.key) ? this.store[msg.key] : null;
+        this.reply(msg.id, { ok: true, value });
+      };
+      if (this.behavior.delayMs) window.setTimeout(respond, this.behavior.delayMs);
+      else respond();
+      return;
+    }
+    if (msg.type === "app-storage-set") {
+      const respond = () => {
+        if (this.behavior.failSet) return this.reply(msg.id, { ok: false, error: "存储写入失败" });
+        const value = clone(msg.value);
+        this.store[msg.key] = value;
+        this.reply(msg.id, { ok: true, value: null });
+      };
+      if (this.behavior.delayMs) window.setTimeout(respond, this.behavior.delayMs);
+      else respond();
+      return;
+    }
+    if (msg.type === "verify-response") {
+      const pending = this.pending.get(msg.id);
+      if (!pending) return;
+      this.pending.delete(msg.id);
+      window.clearTimeout(pending.timer);
+      if (msg.ok) pending.resolve({ ok: true, result: msg.result });
+      else pending.resolve({ ok: false, message: String(msg.error || "验收脚本没有返回结果") });
+    }
+  }
+
+  async ready() {
+    await this.loaded;
+    // 探针在 head 中先于应用执行；ping 确认通道可用
+    for (let i = 0; i < 10; i++) {
+      if (this.destroyed) throw new Error("验收会话已关闭");
+      try {
+        const res = await this.command("ping", {}, 400);
+        if (res.ok) return;
+      } catch {}
+      await sleep(60);
+    }
+    throw new TimeoutError("页面没有响应验收指令");
+  }
+
+  command(name: string, payload: object, timeoutMs = 6000): Promise<CommandResult> {
+    return new Promise((resolve, reject) => {
+      if (this.destroyed) return reject(new Error("验收会话已关闭"));
+      const id = `v${++this.seq}`;
+      const timer = window.setTimeout(() => {
+        this.pending.delete(id);
+        reject(new TimeoutError(`页面 ${Math.round(timeoutMs / 1000)} 秒内没有响应`));
+      }, timeoutMs);
+      this.pending.set(id, { resolve, reject, timer });
+      this.iframe.contentWindow?.postMessage({ type: "verify-command", id, command: name, payload }, "*");
+    });
+  }
+
+  async snapshot(): Promise<SnapshotResult> {
+    const res = await this.command("snapshot", {}, 2500);
+    if (!res.ok || !res.result) throw new Error(res.message || "读取页面状态失败");
+    return res.result as SnapshotResult;
+  }
+
+  async runSteps(steps: VerifyStep[]): Promise<CommandResult> {
+    const res = await this.command("run", { steps }, Math.max(4000, steps.length * 4000));
+    return res.result && typeof res.result === "object" ? (res.result as CommandResult) : res;
+  }
+
+  destroy() {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    window.removeEventListener("message", this.onMessage);
+    for (const [, p] of this.pending) {
+      window.clearTimeout(p.timer);
+      p.reject(new Error("验收会话已关闭"));
+    }
+    this.pending.clear();
+    this.iframe.remove();
+  }
+}
+
+type BootResult = { ok: boolean; detail?: string; errors?: string[]; snapshot?: SnapshotResult };
+
+// 等待页面出现实际可见内容；期间如果出现未捕获错误就失败
+async function boot(session: FrameSession, timeoutMs: number, opts: { settleMs?: number; requireVisible?: boolean } = {}): Promise<BootResult> {
+  const settleMs = opts.settleMs ?? 350;
+  const requireVisible = opts.requireVisible ?? true;
+  await session.ready();
+  const start = Date.now();
+  let snap: SnapshotResult | null = null;
+  while (Date.now() - start < timeoutMs) {
+    try {
+      snap = await session.snapshot();
+    } catch (e) {
+      return { ok: false, detail: e instanceof Error ? e.message : "读取页面状态失败" };
+    }
+    if (snap.errors.length) return { ok: false, detail: `打开时脚本报错：${snap.errors[0]}`, errors: snap.errors, snapshot: snap };
+    if (snap.visible) break;
+    await sleep(120);
+  }
+  if (!snap || !snap.visible) {
+    if (requireVisible) return { ok: false, detail: "页面打开后没有任何可见内容（白屏）", snapshot: snap ?? undefined };
+  }
+  if (settleMs > 0) {
+    await sleep(settleMs);
+    try {
+      snap = await session.snapshot();
+    } catch (e) {
+      return { ok: false, detail: e instanceof Error ? e.message : "读取页面状态失败" };
+    }
+    if (snap.errors.length) return { ok: false, detail: `打开后脚本报错：${snap.errors[0]}`, errors: snap.errors, snapshot: snap };
+  }
+  if (requireVisible && (!snap || !snap.visible)) return { ok: false, detail: "页面打开后没有任何可见内容（白屏）", snapshot: snap ?? undefined };
+  return { ok: true, snapshot: snap ?? undefined };
+}
+
+export async function verifyCandidate(options: VerifyOptions): Promise<VerificationReport> {
+  const started = Date.now();
+  const checks: VerificationCheck[] = [];
+  const { html, flows, projectData, onProgress, signal } = options;
+  let active: FrameSession | null = null;
+  const mounted: FrameSession[] = [];
+  const aborted = () => Boolean(signal?.aborted);
+
+  const emit = (check: VerificationCheck) => {
+    checks.push(check);
+    onProgress?.({
+      id: check.id,
+      title: check.title,
+      kind: check.kind,
+      status: check.status,
+      ...(check.detail ? { detail: check.detail } : {}),
+    });
+  };
+  const begin = (id: string, title: string, kind: VerificationCheck["kind"], criterion?: string) => {
+    onProgress?.({ id, title, kind, status: "running", ...(criterion ? { detail: criterion } : {}) });
+  };
+
+  const failureCode = (value: unknown): VerificationCheck["code"] => (
+    value === "target" || value === "assertion" || value === "app-error" || value === "timeout" || value === "unknown"
+      ? value
+      : undefined
+  );
+
+  const runCheck = async (
+    id: string,
+    title: string,
+    kind: VerificationCheck["kind"],
+    fn: () => Promise<{ ok: boolean; detail?: string; errors?: string[]; skipped?: boolean; code?: VerificationCheck["code"] }>,
+    criterion?: string,
+  ) => {
+    if (aborted()) return;
+    begin(id, title, kind, criterion);
+    try {
+      const result = await fn();
+      emit({
+        id,
+        title,
+        kind,
+        ...(criterion ? { criterion } : {}),
+        status: result.skipped ? "skipped" : result.ok ? "passed" : "failed",
+        ...(result.detail ? { detail: result.detail } : {}),
+        ...(result.errors?.length ? { errors: result.errors.slice(0, 3) } : {}),
+        ...(result.code ? { code: result.code } : {}),
+      });
+    } catch (e) {
+      const message = e instanceof Error ? e.message : "检查执行失败";
+      // 页面超时或无响应按页面行为失败处理；只有验收器自身缺步骤才标 infra
+      emit({
+        id,
+        title,
+        kind,
+        ...(criterion ? { criterion } : {}),
+        status: "failed",
+        detail: message,
+      });
+    }
+  };
+
+  const mount = async (store: Record<string, unknown>, behavior: Partial<StorageBehavior> = {}) => {
+    active?.destroy();
+    active = new FrameSession(html, store, { delayMs: 0, failGet: false, failSet: false, ...behavior });
+    mounted.push(active);
+    await active.ready();
+    return active;
+  };
+
+  try {
+    // 通用检查一：空数据立即打开
+    await runCheck("open", "打开后正常显示", "generic", async () => {
+      const session = await mount({});
+      const result = await boot(session, 3000);
+      return { ...result, detail: result.ok ? (result.snapshot?.title ? `标题：${result.snapshot.title}` : undefined) : result.detail };
+    });
+
+    // 通用检查二：存储响应慢时不能一直空白
+    await runCheck("slow-storage", "存储较慢时仍能显示", "generic", async () => {
+      const session = await mount({}, { delayMs: 900 });
+      const result = await boot(session, 4500, { settleMs: 1300 });
+      return { ...result, detail: result.ok ? undefined : result.detail };
+    });
+
+    // 通用检查三：存储读写失败时仍应显示可用界面（应用需自行兜底）
+    await runCheck("storage-error", "存储读写失败时仍能使用", "generic", async () => {
+      const session = await mount({}, { failGet: true, failSet: true });
+      const result = await boot(session, 3000);
+      return { ...result, detail: result.ok ? undefined : result.detail };
+    });
+
+    // 通用检查四：带当前项目已有数据打开（有数据才跑）
+    const seedEntries = projectData ? Object.entries(projectData) : [];
+    await runCheck("existing-data", "已有数据时正常打开", "generic", async () => {
+      if (!seedEntries.length) return { ok: true, skipped: true, detail: "项目还没有已保存的数据" };
+      const session = await mount(clone(projectData ?? {}));
+      const result = await boot(session, 3000);
+      return { ...result, detail: result.ok ? undefined : result.detail };
+    });
+
+    if (!flows.length) {
+      emit({
+        id: "no-flows",
+        title: "缺少可执行的验收流程",
+        kind: "infra",
+        status: "failed",
+        detail: "没有拿到操作与断言步骤，无法确认核心功能是否真的可用",
+      });
+    }
+
+    // 逐条执行验收流程；每条流程从空存储开始，reload 时保留本次写入的测试数据
+    for (const flow of flows) {
+      const id = `flow-${flow.id}`;
+      await runCheck(id, flow.title, "flow", async () => {
+        if (aborted()) throw new Error("已停止验收");
+        const store: Record<string, unknown> = {};
+        let session = await mount(store);
+        let pendingSteps = flow.steps.map((step, index) => ({ step, index }));
+        while (pendingSteps.length) {
+            const reloadAt = pendingSteps.findIndex((x) => x.step.act === "reload");
+            const batch = reloadAt < 0 ? pendingSteps : pendingSteps.slice(0, reloadAt);
+            if (batch.length) {
+              const res = await session.runSteps(batch.map((x) => x.step));
+              if (!res.ok) {
+                const failed = batch[res.stepIndex ?? 0] ?? batch[batch.length - 1];
+                const action = describeStep(failed.step);
+                const detail = `第 ${failed.index + 1} 步「${action}」未通过：${res.message || "页面没有达到预期"}${
+                  res.actual ? `（${res.actual}）` : ""
+                }`;
+                return { ok: false, detail: detail.slice(0, 800), errors: res.errors, code: failureCode(res.code) };
+              }
+              // 流式操作后留一点时间让异步保存落地
+              await sleep(80);
+            }
+            if (reloadAt < 0) break;
+            const reloadStep = pendingSteps[reloadAt];
+            await sleep(120);
+            active?.destroy();
+            session = await mount(store);
+            const booted = await boot(session, 3000);
+            if (!booted.ok) {
+              return {
+                ok: false,
+                detail: `第 ${reloadStep.index + 1} 步「刷新页面」未通过：${booted.detail || "刷新后页面异常"}`,
+                errors: booted.errors,
+              };
+            }
+            pendingSteps = pendingSteps.slice(reloadAt + 1);
+          }
+          // 流程末尾再确认一次没有延迟报错
+          const end = await session.snapshot();
+          if (end.errors.length) return { ok: false, detail: `操作结束后脚本报错：${end.errors[0]}`, errors: end.errors };
+          return { ok: true };
+      }, flow.criterion);
+    }
+  } catch (e) {
+    emit({
+      id: "verify-runner",
+      title: "自动验收运行失败",
+      kind: "infra",
+      status: "failed",
+      detail: e instanceof Error ? e.message : "验收器异常",
+    });
+  } finally {
+    for (const session of mounted) session.destroy();
+  }
+
+  const ok = checks.some((c) => c.status === "passed" && c.kind !== "infra") && checks.every((c) => c.status !== "failed");
+  const note = checks.some((c) => c.id === "no-flows") ? "缺少可执行验收流程，仅完成通用检查" : undefined;
+  return {
+    ok,
+    durationMs: Date.now() - started,
+    flowsCount: flows.length,
+    checks,
+    ...(note ? { note } : {}),
+  };
+}

@@ -45,6 +45,19 @@ CREATE TABLE IF NOT EXISTS app_visitor_data (
   value TEXT NOT NULL,
   updated_at INTEGER NOT NULL,
   PRIMARY KEY(project_id, visitor_id, key));
+CREATE TABLE IF NOT EXISTS candidates (
+  id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id),
+  project_id TEXT NOT NULL REFERENCES projects(id), kind TEXT NOT NULL,
+  html TEXT NOT NULL, instruction TEXT NOT NULL DEFAULT '',
+  flows TEXT NOT NULL DEFAULT '[]', attempt INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'pending', report TEXT,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS candidates_run ON candidates(run_id, created_at);
+CREATE INDEX IF NOT EXISTS candidates_project ON candidates(project_id, created_at);
+CREATE TABLE IF NOT EXISTS version_checks (
+  version_id TEXT PRIMARY KEY REFERENCES versions(id),
+  flows TEXT NOT NULL DEFAULT '[]', report TEXT,
+  created_at INTEGER NOT NULL);
 `;
 
 const globalForDb = globalThis as unknown as { db?: DatabaseSync };

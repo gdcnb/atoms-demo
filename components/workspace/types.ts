@@ -1,3 +1,5 @@
+import type { AcceptanceFlow, VerificationCheck, VerificationReport } from "@/lib/verify/spec";
+
 export type RunKind = "plan" | "generate" | "modify" | "fix";
 
 export type StepStatus = "pending" | "running" | "success" | "failed" | "retrying";
@@ -15,6 +17,7 @@ export type Run = {
   steps: PlanStep[];
   error: string | null;
   created_at: number;
+  verification?: VerificationReport | null;
 };
 
 export type Version = {
@@ -24,6 +27,42 @@ export type Version = {
   summary: string;
   html: string;
   created_at: number;
+  verification?: VerificationReport | null;
+};
+
+export type PendingCandidate = {
+  id: string;
+  run_id: string;
+  project_id: string;
+  kind: RunKind;
+  html: string;
+  instruction: string;
+  flows: AcceptanceFlow[];
+  attempt: number;
+  status: "pending" | "passed" | "failed";
+  report: VerificationReport | null;
+  created_at: number;
+  updated_at: number;
+  runKind: RunKind;
+};
+
+export type LiveVerification = {
+  status: "running" | "passed" | "failed";
+  progress: VerificationCheck[];
+  report?: VerificationReport;
+  note?: string;
+};
+
+export type CandidatePayload = {
+  id: string;
+  runId: string;
+  kind: RunKind;
+  html: string;
+  flows: AcceptanceFlow[];
+  instruction?: string;
+  attempt: number;
+  maxAttempts: number;
+  note?: string;
 };
 
 export type Message = {
@@ -61,6 +100,7 @@ export type ProjectDetail = {
   messages: Message[];
   versions: Version[];
   runs: Run[];
+  pendingCandidate?: PendingCandidate | null;
   publication?: Publication | null;
 };
 
@@ -71,4 +111,5 @@ export type LiveRun = {
   steps: PlanStep[];
   chars: number;
   userText?: string | null;
+  verification?: LiveVerification | null;
 };

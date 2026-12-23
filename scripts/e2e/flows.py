@@ -24,7 +24,7 @@ with sync_playwright() as p:
     page.get_by_role("textbox", name="步骤 4", exact=True).fill("按日期筛选")
     page.get_by_role("button", name="确认并生成").click()
 
-    frame = page.frame_locator("iframe")
+    frame = page.frame_locator("iframe[title='应用预览']")
     frame.locator("h1").wait_for(state="visible", timeout=15000)
     assert frame.locator("h1").inner_text() == "v1", frame.locator("h1").inner_text()
     frame.locator("#out").filter(has_text="loaded:null").wait_for(timeout=5000)
@@ -67,7 +67,7 @@ with sync_playwright() as p:
 
     # 刷新后：数据、版本、计划、执行步骤都可还原
     page.reload()
-    frame = page.frame_locator("iframe")
+    frame = page.frame_locator("iframe[title='应用预览']")
     frame.locator("h1").filter(has_text="v1").wait_for(timeout=10000)
     assert frame.locator("#out").inner_text() == 'loaded:{"text":"hello","count":1}'
     page.get_by_text("按日期筛选").first.wait_for(timeout=5000)

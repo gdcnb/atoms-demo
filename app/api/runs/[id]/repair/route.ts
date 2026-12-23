@@ -1,0 +1,182 @@
+import { headers } from "next/headers";
+import { compileAcceptance } from "@/lib/agent/acceptance";
+import { fix } from "@/lib/agent/generate";
+import { getOwnerId } from "@/lib/auth";
+import { getProject } from "@/lib/projects";
+import {
+  failRun,
+  getCandidate,
+  getOwnedRun,
+  markCandidate,
+  MAX_REPAIR_ATTEMPTS,
+  registerRun,
+  saveCandidate,
+  setCandidateReport,
+  unregisterRun,
+  updateCandidateFlows,
+} from "@/lib/runs";
+import { reportFailureSummary, sanitizeVerificationReport } from "@/lib/verify/spec";
+
+const encoder = new TextEncoder();
+
+function sse(handler: (emit: (event: string, payload: object) => void) => Promise<void> | void) {
+  const stream = new ReadableStream({
+    async start(controller) {
+      const emit = (event: string, payload: object) => {
+        try { controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`)); } catch {}
+      };
+      try {
+        await handler(emit);
+      } catch (error) {
+        emit("error", { message: error instanceof Error ? error.message : "修复失败" });
+      }
+      try { controller.close(); } catch {}
+    },
+  });
+  return new Response(stream, { headers: { "content-type": "text/event-stream", "cache-control": "no-cache" } });
+}
+
+// 验收失败后的处理顺序：
+// 1) 如果只是定位不到元素，先把验收流程按当前 HTML 重新绑定一次，不急着改应用；
+// 2) 仍失败才带着具体失败现象修应用，产出下一个候选；
+// 3) 连续失败 MAX_REPAIR_ATTEMPTS 次就结束任务，当前版本保持不变。
+export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  const ownerId = await getOwnerId();
+  const { id: runId } = await params;
+  const run = getOwnedRun(ownerId, runId);
+  if (!run) return Response.json({ error: "任务不存在" }, { status: 404 });
+  if (run.status !== "running" || run.kind === "plan") {
+    return Response.json({ error: "任务已结束，不能再修复" }, { status: 409 });
+  }
+
+  const body = await request.json().catch(() => null);
+  const candidateId = typeof body?.candidateId === "string" ? body.candidateId : "";
+  const candidate = getCandidate(runId, candidateId);
+  if (!candidate) return Response.json({ error: "候选版本不存在" }, { status: 404 });
+  if (candidate.status !== "pending") return Response.json({ error: "候选版本已处理，请刷新" }, { status: 409 });
+  const report = sanitizeVerificationReport(body?.report);
+  if (!report || report.ok) return Response.json({ error: "需要一份未通过的验收结果" }, { status: 400 });
+
+  const project = getProject(ownerId, run.project_id);
+  if (!project) return Response.json({ error: "项目不存在" }, { status: 404 });
+  const history = project.messages.map((m) => ({ role: String(m.role), content: String(m.content) }));
+  const requirement = String(project.messages.find((m) => m.role === "user")?.content ?? "");
+  const ip = (await headers()).get("x-forwarded-for")?.split(",")[0].trim() || "local";
+  const failureSummary = reportFailureSummary(report);
+  const failed = report.checks.filter((c) => c.status === "failed");
+  const onlyTargetMiss = failed.length > 0 && failed.every((c) => c.code === "target");
+
+  // 候选上还没有失败报告 ⇒ 本次失败尚未尝试过重绑定位器
+  if (onlyTargetMiss && !candidate.report) {
+    const controller = registerRun(runId);
+    let rebound: Awaited<ReturnType<typeof compileAcceptance>> | null = null;
+    try {
+      const compiled = await compileAcceptance({
+        mode: "fix",
+        requirement,
+        instruction: `验收时找不到操作目标，请只根据当前 HTML 重新绑定定位器。${failureSummary}`,
+        previousFlows: candidate.flows,
+        html: candidate.html,
+        ownerId,
+        ip,
+        runId,
+        signal: controller.signal,
+      });
+      if (!controller.signal.aborted && compiled.compiled && JSON.stringify(compiled.flows) !== JSON.stringify(candidate.flows)) {
+        rebound = compiled;
+      }
+    } catch (error) {
+      if (controller.signal.aborted) {
+        failRun(runId, "已停止生成");
+        return Response.json({ error: "已停止生成" }, { status: 409 });
+      }
+      console.warn("rebind failed", runId, error instanceof Error ? error.message : error);
+    } finally {
+      unregisterRun(runId);
+    }
+    if (rebound) {
+      updateCandidateFlows(candidate.id, rebound.flows);
+      setCandidateReport(candidate.id, report);
+      return sse((emit) => {
+        emit("run", { id: runId });
+        emit("step", { text: "正在按当前页面重新绑定验收操作位置" });
+        emit("candidate", {
+          id: candidate.id,
+          runId,
+          kind: candidate.kind,
+          html: candidate.html,
+          flows: rebound.flows,
+          instruction: candidate.instruction,
+          attempt: candidate.attempt,
+          maxAttempts: MAX_REPAIR_ATTEMPTS,
+          note: "验收操作位置已重新绑定，再次验收（未改动应用）",
+        });
+        emit("done", { pending: true });
+      });
+    }
+  }
+
+  markCandidate(candidate.id, "failed", report);
+  if (candidate.attempt >= MAX_REPAIR_ATTEMPTS) {
+    const message = `自动验收连续 ${candidate.attempt + 1} 次未通过，已保留当前版本。${failureSummary}`.slice(0, 600);
+    failRun(runId, message);
+    return Response.json({ error: message, final: true }, { status: 422 });
+  }
+
+  const abortController = registerRun(runId);
+  return sse(async (emit) => {
+    try {
+      emit("run", { id: runId });
+      const html = await fix({
+        error: failureSummary,
+        html: candidate.html,
+        history,
+        ownerId,
+        ip,
+        runId,
+        signal: abortController.signal,
+      }, emit);
+      const compiled = await compileAcceptance({
+        mode: "fix",
+        requirement,
+        instruction: failureSummary,
+        previousFlows: candidate.flows,
+        html,
+        ownerId,
+        ip,
+        runId,
+        signal: abortController.signal,
+        onStep: (text) => emit("step", { text }),
+      });
+      const next = saveCandidate({
+        runId,
+        projectId: run.project_id,
+        kind: candidate.kind,
+        html,
+        instruction: candidate.instruction,
+        flows: compiled.flows,
+        attempt: candidate.attempt + 1,
+      });
+      emit("candidate", {
+        id: next.id,
+        runId,
+        kind: next.kind,
+        html: next.html,
+        flows: next.flows,
+        instruction: next.instruction,
+        attempt: next.attempt,
+        maxAttempts: MAX_REPAIR_ATTEMPTS,
+        ...(compiled.note ? { note: compiled.note } : {}),
+      });
+      emit("done", { pending: true });
+    } catch (error) {
+      const aborted = abortController.signal.aborted;
+      const message = aborted ? "已停止生成" : error instanceof Error ? error.message : "修复失败";
+      if (!aborted) console.error("repair failed", runId, message);
+      failRun(runId, message);
+      emit("error", { message });
+    } finally {
+      unregisterRun(runId);
+    }
+  });
+}

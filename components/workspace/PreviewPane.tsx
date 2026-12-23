@@ -17,7 +17,7 @@ import {
 import { withRuntime } from "@/lib/preview";
 import PublishControl from "./PublishControl";
 import VersionSwitcher from "./VersionSwitcher";
-import type { ProjectDetail, Publication, Version } from "./types";
+import type { LiveVerification, ProjectDetail, Publication, Version } from "./types";
 import { cn, formatTime } from "./utils";
 
 type Props = {
@@ -34,6 +34,7 @@ type Props = {
   onRequestRollback: (version: Version) => void;
   appError: string;
   onFixError: () => void;
+  verifying?: LiveVerification | null;
   publication?: Publication | null;
   publishing: boolean;
   onPublish: () => void | Promise<void>;
@@ -57,6 +58,7 @@ export default function PreviewPane({
   onRequestRollback,
   appError,
   onFixError,
+  verifying,
   publication,
   publishing,
   onPublish,
@@ -77,8 +79,10 @@ export default function PreviewPane({
   }
 
   if (!shown) {
-    const waitingPlan = detail && busy && activeKind === "plan";
+    const verifyingNow = verifying?.status === "running";
+    const waitingPlan = detail && busy && activeKind === "plan" && !verifyingNow;
     const generating = detail && busy && !waitingPlan;
+    const currentCheck = verifying ? [...verifying.progress].reverse().find((c) => c.status === "running") : undefined;
     return (
       <div className="flex h-full min-h-0 flex-col bg-canvas">
         <div className="flex h-11 shrink-0 items-center border-b border-line bg-panel px-4">
@@ -92,7 +96,14 @@ export default function PreviewPane({
               <MonitorSmartphone size={24} aria-hidden="true" />
             )}
           </div>
-          {waitingPlan ? (
+          {verifyingNow ? (
+            <>
+              <p className="text-sm font-medium text-ink" role="status">
+                正在自动验收{currentCheck ? `：${currentCheck.title}` : "生成结果"}
+              </p>
+              <p className="max-w-xs text-xs leading-relaxed text-muted">会检查打开是否正常、核心操作是否生效、刷新后数据是否保留；通过后才会保存为版本。</p>
+            </>
+          ) : waitingPlan ? (
             <>
               <p className="text-sm font-medium text-ink" role="status">计划确认后开始生成</p>
               <p className="max-w-xs text-xs leading-relaxed text-muted">在中间对话里编辑或确认实现步骤，生成完成后应用会显示在这里。</p>
@@ -176,6 +187,20 @@ export default function PreviewPane({
           </div>
         </div>
       </div>
+
+      {verifying?.status === "running" && (
+        <div
+          role="status"
+          className="flex items-center gap-2 border-b border-brand/15 bg-brand-soft px-4 py-2 text-xs text-brand"
+        >
+          <Loader2 size={14} className="shrink-0 animate-spin" aria-hidden="true" />
+          <span className="min-w-0 flex-1">
+            正在自动验收新版本{[...verifying.progress].reverse().find((c) => c.status === "running")?.title
+              ? `：${[...verifying.progress].reverse().find((c) => c.status === "running")?.title}`
+              : "…"}。通过后才会替换当前版本，现在看到的仍是上一个可用版本。
+          </span>
+        </div>
+      )}
 
       {isHistory && (
         <div

@@ -1,9 +1,21 @@
 import { headers } from "next/headers";
+import { compileAcceptance, removedFlowSummary } from "@/lib/agent/acceptance";
 import { fix, generate, modify } from "@/lib/agent/generate";
 import { plan, type PlanStep } from "@/lib/agent/plan";
 import { getOwnerId } from "@/lib/auth";
 import { getProject, MAX_PROMPT } from "@/lib/projects";
-import { failRun, registerRun, saveVersion, startRun, succeedRun, unregisterRun, updateRunSteps, type RunKind } from "@/lib/runs";
+import {
+  failRun,
+  getCurrentVersionFlows,
+  MAX_REPAIR_ATTEMPTS,
+  registerRun,
+  saveCandidate,
+  startRun,
+  succeedRun,
+  unregisterRun,
+  updateRunSteps,
+  type RunKind,
+} from "@/lib/runs";
 
 type RunStep = PlanStep & { status?: "pending" | "running" | "success" | "failed" | "retrying" };
 
@@ -114,8 +126,43 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             runSteps.forEach((s) => { s.status = "success"; });
             persistRunSteps();
           }
-          const version = saveVersion(id, runId, html, kind === "generate" ? {} : { kind, instruction: prompt });
-          emit("version", version);
+          // 静态检查通过只产生候选；客户端在浏览器里验收通过后，才由 accept 接口保存为版本
+          const previousFlows = kind === "generate" ? [] : getCurrentVersionFlows(id);
+          const initialPrompt = data.messages.find((m) => m.role === "user")?.content;
+          const compiled = await compileAcceptance({
+            mode: kind,
+            requirement: String(initialPrompt ?? prompt),
+            instruction: kind === "generate" ? prompt : prompt,
+            plan: planSteps,
+            previousFlows,
+            html,
+            ownerId,
+            ip,
+            runId,
+            signal: abortController.signal,
+            onStep: (text) => emit("step", { text }),
+          });
+          const candidate = saveCandidate({
+            runId,
+            projectId: id,
+            kind,
+            html,
+            instruction: kind === "generate" ? "" : prompt,
+            flows: compiled.flows,
+            attempt: 0,
+          });
+          const note = [compiled.note, removedFlowSummary(compiled.removed)].filter(Boolean).join("；");
+          emit("candidate", {
+            id: candidate.id,
+            runId,
+            kind,
+            html: candidate.html,
+            flows: candidate.flows,
+            instruction: candidate.instruction,
+            attempt: 0,
+            maxAttempts: MAX_REPAIR_ATTEMPTS,
+            ...(note ? { note } : {}),
+          });
         }
         emit("done", {});
       } catch (error) {

@@ -41,7 +41,7 @@ with sync_playwright() as p:
     # 打开预置项目：对话 + 预览画布
     page.goto(BASE)
     page.locator("button", has_text="记录收支并统计总额").click()
-    page.frame_locator("iframe").locator("h1").filter(has_text="记账本").wait_for(timeout=10000)
+    page.frame_locator("iframe[title='应用预览']").locator("h1").filter(has_text="记账本").wait_for(timeout=10000)
     scan(page, "project-workspace")
 
     # 键盘：从输入框 Tab 到发送按钮可聚焦，Enter 可发送

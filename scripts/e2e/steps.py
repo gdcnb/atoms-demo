@@ -61,7 +61,7 @@ with sync_playwright() as p:
     chat.evaluate("el => el.scrollTop -= 80")
     page.wait_for_timeout(900)  # 让若干增量流过
     assert chat.evaluate("el => el.scrollTop") <= bottom - 40, (chat.evaluate("el => el.scrollTop"), bottom)
-    frame = page.frame_locator("iframe")
+    frame = page.frame_locator("iframe[title='应用预览']")
     frame.locator("h1").filter(has_text="slow").wait_for(timeout=20000)
     pid = page.evaluate("location.hash.slice(1)")
     detail = project_detail(page, pid)
@@ -77,7 +77,7 @@ with sync_playwright() as p:
     new_project_with_plan(page, "失败修复应用")
     before = len(mock_requests())
     page.get_by_role("button", name="确认并生成").click()
-    frame = page.frame_locator("iframe")
+    frame = page.frame_locator("iframe[title='应用预览']")
     frame.locator("h1").filter(has_text="v1").wait_for(timeout=15000)
     reqs = mock_requests()[before:]
     patch_req = [r for r in reqs if "SEARCH/REPLACE" in r["messages"][0]["content"]]
@@ -95,7 +95,7 @@ with sync_playwright() as p:
     new_project_with_plan(page, "失败回退应用")
     before = len(mock_requests())
     page.get_by_role("button", name="确认并生成").click()
-    frame = page.frame_locator("iframe")
+    frame = page.frame_locator("iframe[title='应用预览']")
     frame.locator("h1").filter(has_text="fallback").wait_for(timeout=15000)
     reqs = mock_requests()[before:]
     assert any("SEARCH/REPLACE" in r["messages"][0]["content"] for r in reqs)
@@ -136,7 +136,7 @@ with sync_playwright() as p:
     new_project_with_plan(page, "死链应用")
     before = len(mock_requests())
     page.get_by_role("button", name="确认并生成").click()
-    frame = page.frame_locator("iframe")
+    frame = page.frame_locator("iframe[title='应用预览']")
     frame.locator("h1").filter(has_text="v1").wait_for(timeout=15000)
     reqs = mock_requests()[before:]
     patch_req = [r for r in reqs if "SEARCH/REPLACE" in r["messages"][0]["content"]]
@@ -153,7 +153,7 @@ with sync_playwright() as p:
     page = new_page()
     new_project_with_plan(page, "修改补丁测试")
     page.get_by_role("button", name="确认并生成").click()
-    frame = page.frame_locator("iframe")
+    frame = page.frame_locator("iframe[title='应用预览']")
     frame.locator("h1").filter(has_text="v1").wait_for(timeout=15000)
     before = len(mock_requests())
     modify = page.get_by_placeholder("描述要修改的地方")
@@ -174,7 +174,7 @@ with sync_playwright() as p:
     page = new_page()
     new_project_with_plan(page, "回退修改测试")
     page.get_by_role("button", name="确认并生成").click()
-    frame = page.frame_locator("iframe")
+    frame = page.frame_locator("iframe[title='应用预览']")
     frame.locator("h1").filter(has_text="v1").wait_for(timeout=15000)
     before = len(mock_requests())
     modify = page.get_by_placeholder("描述要修改的地方")

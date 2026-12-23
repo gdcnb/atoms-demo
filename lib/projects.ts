@@ -1,5 +1,7 @@
 import { getDb } from "./db";
 import { getProjectPublication } from "./publications";
+import { getPendingCandidate } from "./runs";
+import type { VerificationReport } from "./verify/spec";
 
 export const MAX_PROMPT = 2000;
 
@@ -64,11 +66,41 @@ export function getProject(ownerId: string, id: string) {
     .prepare("SELECT id, role, content, created_at FROM messages WHERE project_id = ? ORDER BY created_at, rowid")
     .all(id);
   const versions = db
-    .prepare("SELECT id, seq, run_id, summary, html, created_at FROM versions WHERE project_id = ? ORDER BY seq")
-    .all(id);
-  const runs = db
-    .prepare("SELECT id, kind, status, steps, error, created_at FROM runs WHERE project_id = ? ORDER BY created_at, rowid")
+    .prepare(`
+      SELECT v.id, v.seq, v.run_id, v.summary, v.html, v.created_at, vc.report AS verification
+      FROM versions v LEFT JOIN version_checks vc ON vc.version_id = v.id
+      WHERE v.project_id = ? ORDER BY v.seq
+    `)
     .all(id)
-    .map((run) => ({ ...run, steps: parseSteps(run.steps) }));
-  return { project, messages, versions, runs, publication: getProjectPublication(id) };
+    .map((version) => {
+      let verification: VerificationReport | null = null;
+      try {
+        verification = version.verification ? (JSON.parse(String(version.verification)) as VerificationReport) : null;
+      } catch {}
+      return { ...version, verification };
+    });
+  const runs = db
+    .prepare(`
+      SELECT r.id, r.kind, r.status, r.steps, r.error, r.created_at,
+        (SELECT c.report FROM candidates c WHERE c.run_id = r.id ORDER BY c.attempt DESC, c.created_at DESC LIMIT 1) AS verification
+      FROM runs r WHERE r.project_id = ? ORDER BY r.created_at, r.rowid
+    `)
+    .all(id)
+    .map((run) => {
+      let verification: VerificationReport | null = null;
+      try {
+        verification = run.verification ? (JSON.parse(String(run.verification)) as VerificationReport) : null;
+      } catch {}
+      const { verification: raw, ...rest } = run;
+      void raw;
+      return { ...rest, steps: parseSteps(run.steps), verification };
+    });
+  return {
+    project,
+    messages,
+    versions,
+    runs,
+    pendingCandidate: getPendingCandidate(id),
+    publication: getProjectPublication(id),
+  };
 }
