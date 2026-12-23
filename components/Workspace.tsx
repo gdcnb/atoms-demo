@@ -170,43 +170,61 @@ export default function Workspace() {
       return state;
     }
     let buffer = "";
+    const processText = (text: string) => {
+      buffer += text;
+      const blocks = buffer.split("\n\n");
+      buffer = blocks.pop() ?? "";
+      for (const block of blocks) {
+        const [, event, json] = block.match(/^event: (\w+)\ndata: (.*)$/) ?? [];
+        if (!event) continue;
+        const data = JSON.parse(json);
+        if (event === "run") setRunId(data.id);
+        if (event === "step") {
+          if (opts.appendSteps) setSteps((s) => [...s, { title: String(data.text) }]);
+          setChars(0);
+        }
+        if (event === "step_progress" && typeof data.index === "number") {
+          const index = data.index as number;
+          setSteps((prev) => prev.map((s, i) => (s.status === "failed" ? s
+            : { ...s, status: i < index ? "success" as const : i === index ? "running" as const : "pending" as const })));
+          setChars(0);
+        }
+        if (event === "step_failed" && typeof data.index === "number") {
+          const index = data.index as number;
+          setSteps((prev) => prev.map((s, i) => (i === index ? { ...s, status: "failed" as const } : s)));
+        }
+        if (event === "step_retrying" && typeof data.index === "number") {
+          const index = data.index as number;
+          setSteps((prev) => prev.map((s, i) => (i === index ? { ...s, status: "retrying" as const } : s)));
+        }
+        if (event === "delta") setChars((n) => n + data.length);
+        if (event === "candidate") {
+          const candidate = data as unknown as CandidatePayload;
+          state.candidate = candidate;
+          setLiveVerification({ status: "running", progress: [], ...(candidate.note ? { note: candidate.note } : {}) });
+        }
+        if (event === "error") { state.failure = data.message; state.finished = true; state.streamReported = true; }
+        if (event === "done") state.finished = true;
+        opts.onEvent?.(event, data);
+      }
+    };
     try {
-      for await (const chunk of res.body.pipeThrough(new TextDecoderStream()) as unknown as AsyncIterable<string>) {
-        buffer += chunk;
-        const blocks = buffer.split("\n\n");
-        buffer = blocks.pop()!;
-        for (const block of blocks) {
-          const [, event, json] = block.match(/^event: (\w+)\ndata: (.*)$/) ?? [];
-          if (!event) continue;
-          const data = JSON.parse(json);
-          if (event === "run") setRunId(data.id);
-          if (event === "step") {
-            if (opts.appendSteps) setSteps((s) => [...s, { title: String(data.text) }]);
-            setChars(0);
+      // Safari 没有 ReadableStream.pipeThrough，用 getReader 手动读并解码（兼容各版本 Safari）
+      if (typeof res.body.getReader !== "function") {
+        processText(await res.text());
+      } else {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            processText(decoder.decode(value, { stream: true }));
           }
-          if (event === "step_progress" && typeof data.index === "number") {
-            const index = data.index as number;
-            setSteps((prev) => prev.map((s, i) => (s.status === "failed" ? s
-              : { ...s, status: i < index ? "success" as const : i === index ? "running" as const : "pending" as const })));
-            setChars(0);
-          }
-          if (event === "step_failed" && typeof data.index === "number") {
-            const index = data.index as number;
-            setSteps((prev) => prev.map((s, i) => (i === index ? { ...s, status: "failed" as const } : s)));
-          }
-          if (event === "step_retrying" && typeof data.index === "number") {
-            const index = data.index as number;
-            setSteps((prev) => prev.map((s, i) => (i === index ? { ...s, status: "retrying" as const } : s)));
-          }
-          if (event === "delta") setChars((n) => n + data.length);
-          if (event === "candidate") {
-            const candidate = data as unknown as CandidatePayload;
-            state.candidate = candidate;
-            setLiveVerification({ status: "running", progress: [], ...(candidate.note ? { note: candidate.note } : {}) });
-          }
-          if (event === "error") { state.failure = data.message; state.finished = true; state.streamReported = true; }
-          if (event === "done") state.finished = true;
-          opts.onEvent?.(event, data);
+          processText(decoder.decode());
+          if (buffer.trim()) processText("\n\n");
+        } finally {
+          try { reader.releaseLock(); } catch {}
         }
       }
     } catch (e) {
