@@ -48,6 +48,8 @@ with sync_playwright() as p:
     new_project_with_plan(page, "慢速标记应用")
     page.get_by_role("button", name="确认并生成").click()
     page.wait_for_function("document.body.innerText.includes('已接收')", timeout=10000)
+    # 计划卡当前步骤有实时转圈（RunBlock 头部 1 个 + 计划卡 1 个）
+    assert page.locator(".animate-spin").count() >= 2, page.locator(".animate-spin").count()
     frame = page.frame_locator("iframe")
     frame.locator("h1").filter(has_text="slow").wait_for(timeout=20000)
     pid = page.evaluate("location.hash.slice(1)")
@@ -111,11 +113,12 @@ with sync_playwright() as p:
     assert gen4["steps"][0]["status"] == "success", gen4["steps"]
     print("4. double failure: no version, error names step 2, per-step status persisted")
 
-    # 刷新还原失败状态与步骤标记
+    # 刷新还原失败状态与步骤标记（计划卡步骤 2 标红）
     page.reload()
     alert.wait_for(timeout=10000)
+    page.get_by_label("步骤 2 失败").wait_for(timeout=10000)
     page.get_by_text("完成标准：数据不丢失").first.wait_for(timeout=5000)
-    print("5. reload restores failed run, step statuses and error message")
+    print("5. reload restores failed run, plan card marks failed step, error message shown")
 
     # 场景 5：内链死链（死链应用：a 标签指向站内路径 → 校验拦截 → 补丁定向修复步骤 2）
     page = new_page()

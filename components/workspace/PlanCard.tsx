@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, ListChecks, Plus, RefreshCw, Sparkles, Trash2 } from "lucide-react";
+import { Check, CircleAlert, Loader2, ListChecks, Plus, RefreshCw, Sparkles, Trash2 } from "lucide-react";
 import type { PlanStep } from "./types";
 
 type Props = {
@@ -106,7 +106,15 @@ export default function PlanCard({ steps, editable = false, confirming = false, 
         <ol className="mt-3 flex flex-col gap-2">
           {cleanSteps.map((step, i) => (
             <li key={i} className="flex items-start gap-2">
-              <Check size={15} className="mt-0.5 shrink-0 text-brand" aria-hidden="true" />
+              {step.status === "running" || step.status === "retrying" ? (
+                <Loader2 size={15} className="mt-0.5 shrink-0 animate-spin text-brand" aria-hidden="true" />
+              ) : step.status === "failed" ? (
+                <CircleAlert size={15} className="mt-0.5 shrink-0 text-danger" aria-label={`步骤 ${i + 1} 失败`} role="img" />
+              ) : step.status === "pending" ? (
+                <span className="mt-0.5 size-[15px] shrink-0 rounded-full border-[1.5px] border-line-strong" aria-hidden="true" />
+              ) : (
+                <Check size={15} className="mt-0.5 shrink-0 text-brand" aria-hidden="true" />
+              )}
               <div className="flex min-w-0 flex-col">
                 <span className="text-sm leading-relaxed text-ink">{step.title}</span>
                 {step.criteria && <span className="text-[11px] leading-snug text-faint">完成标准：{step.criteria}</span>}

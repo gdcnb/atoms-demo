@@ -89,10 +89,16 @@ export default function Thread({
           />
         );
       }
+      // 生成期间/结束后按每步状态渲染：live 流式状态 → 本次生成的持久化状态 → 计划文本兜底
+      const liveSteps = live && activeKind === "generate" && live.steps.length ? live.steps : null;
+      const genBlock = [...turn.blocks]
+        .reverse()
+        .find((b) => b.type === "run" && b.run.kind === "generate" && b.run.steps.length > 0);
+      const steps = liveSteps ?? (genBlock && genBlock.type === "run" ? genBlock.run.steps : null) ?? block.steps;
       return (
         <PlanCard
           key={`plan-${block.run.id}`}
-          steps={block.steps}
+          steps={steps}
           confirming={!block.confirmed && busy && activeKind === "generate"}
         />
       );
