@@ -147,8 +147,8 @@ export default function Thread({
     );
   };
 
-  const noContent = detail && detail.versions.length === 0 && planDraft === null && !busy && !live
-    && !detail.runs.some((r) => r.kind === "plan" || r.kind === "generate");
+  const hasUsableRun = Boolean(detail?.runs.some((r) => (r.kind === "plan" || r.kind === "generate") && r.status === "succeeded"));
+  const noContent = detail && detail.versions.length === 0 && planDraft === null && !busy && !live && !hasUsableRun;
   const liveRun: Run | null = live
     ? { id: "live", kind: live.kind, status: "running", steps: live.steps, error: null, created_at: 0 }
     : null;

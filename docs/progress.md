@@ -15,6 +15,12 @@
 
 落后时依次砍：录屏、一键修复、计划确认。限流和数据桥接不能砍。
 
+## 生成被停止后无法继续输入（dev，2026-12-23，本地验证反馈）
+- 现象：计划已生成、生成中途停止/失败且还没有版本时，计划卡不是可编辑状态，Composer 处于“等待确认”不可输入，且失败的停止任务没有重试按钮——界面卡死
+- 原因：`open()` 只在最后一条 run 是成功计划时恢复 `planDraft`；生成失败/停止后最后一条是 generate，`planDraft` 为空，Composer 进入 waiting；同时 Thread 的兜底操作只判断是否存在任何 plan/generate，失败过的也会被算作有内容
+- 修复：没有版本且没有成功生成时，总是恢复最近一次成功规划作为可编辑计划；兜底操作改为只在没有成功 plan/generate 时隐藏
+- 验证：用受影响项目在 WebKit 重新打开，计划恢复可编辑并出现「确认并生成」；新增 `scripts/e2e/verify.py` 场景 8（需下次完整 e2e 跑）
+
 ## Safari 流式读取兼容（dev，2026-12-23，本地 Safari 验证反馈）
 - 现象：Safari 生成时前端报 `res.body.pipeThrough is not a function`
 - 修复：客户端 SSE 读取从 `pipeThrough(new TextDecoderStream())` 改为 `getReader()` + `TextDecoder` 手动解码，保留流式增量；`getReader` 不可用时回退 `res.text()`

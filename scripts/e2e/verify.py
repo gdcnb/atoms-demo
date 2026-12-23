@@ -158,5 +158,23 @@ with sync_playwright() as p:
     print("7. wrong flow locator rebound once; app untouched and accepted")
     ctx.close()
 
+    # 场景八：计划已生成但生成被停止，刷新后仍能改计划并重新生成，不会卡在不可输入状态
+    ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+    page = ctx.new_page()
+    page.goto(BASE)
+    page.wait_for_timeout(700)
+    page.get_by_placeholder("描述你想做的应用").fill("慢速标记应用")
+    page.get_by_placeholder("描述你想做的应用").press("Enter")
+    page.get_by_role("textbox", name="步骤 1", exact=True).wait_for(timeout=15000)
+    page.get_by_role("button", name="确认并生成").click()
+    page.get_by_role("button", name="停止生成").wait_for(timeout=10000)
+    page.get_by_role("button", name="停止生成").click()
+    page.get_by_text("已停止生成，当前版本保持不变").first.wait_for(timeout=15000)
+    page.reload()
+    page.get_by_role("textbox", name="步骤 1", exact=True).wait_for(timeout=15000)
+    page.get_by_role("button", name="确认并生成").wait_for(timeout=5000)
+    print("8. canceled generation restores editable plan instead of locking the composer")
+    ctx.close()
+
     browser.close()
     print("verify e2e 全部通过")

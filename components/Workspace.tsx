@@ -107,10 +107,10 @@ export default function Workspace() {
     appData.current = dataRes.ok ? ((await dataRes.json()).data ?? {}) : {};
     setDetail(data);
     if (data && data.versions.length === 0) {
-      const lastRun = data.runs.at(-1);
-      if (lastRun && lastRun.kind === "plan" && lastRun.status === "succeeded" && lastRun.steps.length >= 2) {
-        setPlanDraft(lastRun.steps);
-      }
+      // 生成失败/被停止时也恢复上一次成功规划的计划，让用户能改完再确认生成，而不是卡在不可输入状态
+      const generated = data.runs.some((r) => r.kind === "generate" && r.status === "succeeded");
+      const lastPlan = [...data.runs].reverse().find((r) => r.kind === "plan" && r.status === "succeeded" && r.steps.length >= 2);
+      if (!generated && lastPlan) setPlanDraft(lastPlan.steps);
     }
   }, []);
 
