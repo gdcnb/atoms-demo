@@ -6,3 +6,5 @@ node_modules/
 .DS_Store
 *.tsbuildinfo
 scripts/bench/outputs/
+# 笔试文档：含机密原文、服务器地址与个人信息，仓库公开不可提交
+ROOT-笔试-*.md
