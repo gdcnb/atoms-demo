@@ -17,7 +17,7 @@ AI 应用生成器：输入需求 → 智能体规划并生成单文件 HTML 应
 - 应用数据持久化：生成的应用通过 `window.appStorage` 读写数据，数据跟项目走，跨版本、回滚、刷新都保留；公开页里所有者看到自己的预览数据，其他访客按匿名 Cookie 拥有独立数据空间
 - 一键修复：预览捕获运行时报错，提交报错信息生成修复版本
 - 安全预览：`srcdoc` + sandbox（无 `allow-same-origin`）+ CSP 禁止外部请求；`postMessage` 校验来源
-- 限流与用量：每访客每天 20 次模型调用、每 IP 40 次、全站 200 次，同一访客同时 1 个任务；`usage_log` 记录 token 和耗时
+- 限流与用量：每访客每天 20 次模型调用、每 IP 40 次、全站 200 次（可用 `LIMIT_PER_OWNER` / `LIMIT_PER_IP` / `LIMIT_TOTAL` 环境变量覆盖），同一访客同时 1 个任务；`usage_log` 记录 token 和耗时
 
 ## 实现思路
 

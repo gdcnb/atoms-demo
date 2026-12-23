@@ -1,6 +1,13 @@
 import { getDb } from "./db";
 
-const PER_OWNER = 20, PER_IP = 40, TOTAL = 200;
+// 限额可用环境变量覆盖（本地开发/演示可调高，线上保持默认值）
+const limit = (name: string, fallback: number) => {
+  const value = Number(process.env[name]);
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+};
+const PER_OWNER = limit("LIMIT_PER_OWNER", 20);
+const PER_IP = limit("LIMIT_PER_IP", 40);
+const TOTAL = limit("LIMIT_TOTAL", 200);
 const today = () => new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10); // 北京时间
 
 // 调用模型前先占一次额度（重试也计）。同步执行，单进程内不会超发

@@ -26,6 +26,9 @@
 - 完成：生成/修改/修复共用硬约束新增第 5 条（href 禁止站内路径，页面切换用视图切换/页内锚点，外链才用 target="_blank"）；静态校验新增 `dead-link` 问题（`#` 锚点、外链、mailto/tel/javascript: 放行，空 href 与相对路径拦截）；归属规则新增 dead-link 关键词（导航/链接/页面/入口/菜单/栏目）与 external-resource 关键词补充（商品/内容，修复电商站类计划归属不到的盲区）
 - `findProblems` 抽取为纯模块 `lib/agent/validate.ts`（可单测）；新增 `scripts/test-validate.mjs`（单测 9 例，累计 28 例）；e2e steps.py 新增死链场景（校验拦截 → 补丁定向步骤 2 → 干净版本）；验证全绿
 
+## 限流可配置（2026-12-23）
+- 每访客/每 IP/全站限额改为可用 `LIMIT_PER_OWNER` / `LIMIT_PER_IP` / `LIMIT_TOTAL` 环境变量覆盖（默认 20/40/200 不变）；本地 .env.local 调高避免手动验证频繁触发；.env.example 与 README 已同步
+
 ## 示例需求调整（2026-12-23）
 - 首页示例需求新增「做一个AI眼镜的电商独立站」并置于第一位（源自线上验证的真实场景）；bench 的 5 条基线示例保持不变，确保对比口径一致
 
