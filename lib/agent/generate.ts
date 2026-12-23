@@ -15,7 +15,7 @@ const RULES = `1. 只输出一个完整的 HTML 文档，以 <!DOCTYPE html> 开
 const GENERATE_SYSTEM = `你是网页应用工程师。根据需求和实现步骤生成一个可直接运行的单文件应用。
 ${RULES}
 6. 功能要能真正操作，控制在 600 行以内。
-7. 严格按给定步骤的顺序实现；每完成一步，紧接着输出一行注释 <!--STEP:n-->（n 是步骤序号），再继续实现下一步。`;
+7. 严格按给定步骤的顺序实现；每开始实现一步，先单独输出一行注释 <!--STEP:n-->（n 是该步骤的序号），再写这一步的代码；全部步骤完成后输出 <!--STEP:DONE-->。`;
 
 const MODIFY_SYSTEM = `你是网页应用工程师。根据修改要求更新现有的单文件应用，输出修改后的完整 HTML。
 ${RULES}
@@ -35,16 +35,18 @@ export function extractHtml(text: string) {
 
 const problemText = (problems: Problem[]) => problems.map((p) => p.text).join("；");
 
-// 流式增量解析 <!--STEP:n--> 进度标记：只认完整注释、只接受递增序号（容忍缺失/重复/乱序）
+// 流式增量解析 <!--STEP:n--> / <!--STEP:DONE--> 进度标记：只认完整注释、只接受递增序号（容忍缺失/重复/乱序）；
+// STEP:n 表示开始第 n 步，DONE 表示全部完成（回调收到 Infinity）
 export function createMarkerParser(onStep: (n: number) => void) {
   let scanned = "";
   let pending = "";
   let last = 0;
   const scan = () => {
-    const re = /<!--\s*STEP:\s*(\d+)\s*-->/g;
+    const re = /<!--\s*STEP:\s*(DONE|\d+)\s*-->/gi;
     let m: RegExpExecArray | null;
     while ((m = re.exec(scanned))) {
-      const n = Number(m[1]);
+      const value = m[1].toUpperCase();
+      const n = value === "DONE" ? Number.POSITIVE_INFINITY : Number(value);
       if (n > last) { last = n; onStep(n); }
     }
   };
@@ -136,7 +138,9 @@ async function produce(messages: ChatMessage[], input: ProduceInput, emit: Emit)
     }
   } else {
     const parser = input.planSteps?.length && input.emitMarkers
-      ? createMarkerParser((n) => emit("step_progress", { index: n - 1 }))
+      ? createMarkerParser((n) => emit("step_progress", {
+        index: Number.isFinite(n) ? n - 1 : (input.planSteps?.length ?? 0),
+      }))
       : null;
     const first = await callModel(messages, input, emit, (chunk) => parser?.push(chunk));
     parser?.finish();
@@ -194,7 +198,7 @@ export function generate(
   emit: Emit,
 ) {
   const plan = input.plan?.length
-    ? `\n\n请按以下步骤实现：\n${input.plan.map((s, i) => `${i + 1}. ${s.title}${s.criteria ? `（完成标准：${s.criteria}）` : ""}`).join("\n")}`
+    ? `\n\n请按以下步骤实现：\n${input.plan.map((s, i) => `${i + 1}. ${s.title}${s.criteria ? `（完成标准：${s.criteria}）` : ""}`).join("\n")}\n\n每步开始前先输出对应的 <!--STEP:n--> 注释，全部完成后输出 <!--STEP:DONE-->。`
     : "";
   const messages: ChatMessage[] = [{ role: "system", content: GENERATE_SYSTEM }, { role: "user", content: input.prompt + plan }];
   return produce(messages, { ...input, action: "正在按计划生成代码", planSteps: input.plan, emitMarkers: true }, emit);

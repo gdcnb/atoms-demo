@@ -137,8 +137,8 @@ test("补丁空替换（删除）也有效", () => {
   assert.ok(!out.includes("loading"));
 });
 
-test("stripStepMarkers 只移除进度标记，保留其他注释", () => {
-  const withMarkers = `<!--STEP:1-->\n<!-- 普通注释 -->\n<!--step:2-->\n<div><!--STEP: 3 --></div>`;
+test("stripStepMarkers 只移除进度标记（含 DONE），保留其他注释", () => {
+  const withMarkers = `<!--STEP:1-->\n<!-- 普通注释 -->\n<!--step:2-->\n<div><!--STEP: 3 --></div>\n<!--STEP:DONE-->`;
   const out = stripStepMarkers(withMarkers);
   assert.ok(!out.includes("STEP:"));
   assert.ok(out.includes("普通注释"));

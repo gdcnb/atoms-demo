@@ -1,9 +1,9 @@
 // SEARCH/REPLACE 补丁解析与应用（Aider 风格块格式），纯函数、零依赖。
 // 应用失败返回 null，由上层决定回退策略（定向全量重试）。
 
-// 步骤进度标记是生成时的临时协议，存储前移除
+// 步骤进度标记（<!--STEP:n--> / <!--STEP:DONE-->）是生成时的临时协议，存储前移除
 export function stripStepMarkers(html: string) {
-  return html.replace(/<!--\s*STEP:\s*\d+\s*-->/gi, "");
+  return html.replace(/<!--\s*STEP:\s*(DONE|\d+)\s*-->/gi, "");
 }
 
 export function parsePatchBlocks(text: string): { search: string; replace: string }[] {

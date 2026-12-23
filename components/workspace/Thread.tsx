@@ -52,6 +52,7 @@ export default function Thread({
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
   const prevTurnCount = useRef(0);
+  const lastScrollTop = useRef(0);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -67,10 +68,15 @@ export default function Thread({
     }
   }, [turns, live, planDraft]);
 
+  // 意图优先的底部吸附：任何向上滚动立即解除跟随（哪怕只滚了一点），
+  // 向下滚回底部才恢复；否则生成时轻微上滚会被下一个增量拽回底部
   const onScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
-    stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
+    const up = el.scrollTop < lastScrollTop.current;
+    lastScrollTop.current = el.scrollTop;
+    if (up) stickRef.current = false;
+    else if (el.scrollHeight - el.scrollTop - el.clientHeight < 140) stickRef.current = true;
   };
 
   const renderBlock = (block: AssistantBlock, turn: Turn) => {

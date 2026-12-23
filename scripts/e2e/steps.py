@@ -34,22 +34,33 @@ with sync_playwright() as p:
 
     # 每个场景独立浏览器身份（owner Cookie 按 context 隔离），
     # 避免多个场景累计触发每访客每天 20 次模型调用限流
-    def new_page():
+    def new_page(height=900):
         global current_ctx
         if current_ctx:
             current_ctx.close()
-        current_ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+        current_ctx = browser.new_context(viewport={"width": 1440, "height": height})
         page = current_ctx.new_page()
         page.on("console", lambda m: print("console:", m.type, m.text) if m.type == "error" else None)
         return page
 
     # 场景 1：慢速标记应用 → 生成过程中按计划步骤展示进度，完成后状态持久化
-    page = new_page()
+    # 矮视口让对话区可滚动，顺便回归「生成中可向上滚动」
+    page = new_page(height=500)
     new_project_with_plan(page, "慢速标记应用")
     page.get_by_role("button", name="确认并生成").click()
     page.wait_for_function("document.body.innerText.includes('已接收')", timeout=10000)
     # 计划卡当前步骤有实时转圈（RunBlock 头部 1 个 + 计划卡 1 个）
-    assert page.locator(".animate-spin").count() >= 2, page.locator(".animate-spin").count()
+    page.wait_for_function("document.querySelectorAll('.animate-spin').length >= 2", timeout=10000)
+    # 生成过程中轻微向上滚动：不应被增量拽回底部
+    chat = page.locator('div[aria-label="对话记录"]')
+    page.wait_for_function(
+        "() => { const el = document.querySelector('div[aria-label=\"对话记录\"]'); return el && el.scrollHeight > el.clientHeight + 100; }",
+        timeout=10000,
+    )
+    bottom = chat.evaluate("el => { el.scrollTop = el.scrollHeight; return el.scrollHeight - el.clientHeight; }")
+    chat.evaluate("el => el.scrollTop -= 80")
+    page.wait_for_timeout(900)  # 让若干增量流过
+    assert chat.evaluate("el => el.scrollTop") <= bottom - 40, (chat.evaluate("el => el.scrollTop"), bottom)
     frame = page.frame_locator("iframe")
     frame.locator("h1").filter(has_text="slow").wait_for(timeout=20000)
     pid = page.evaluate("location.hash.slice(1)")

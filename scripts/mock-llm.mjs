@@ -5,12 +5,13 @@ import http from "node:http";
 const PORT = Number(process.env.MOCK_PORT || 3199);
 const requests = [];
 
-// 带步骤标记的页面；withViolation 时在步骤 2 段落注入 localStorage 违规
+// 带步骤标记的页面（标记 = 开始实现该步，DONE = 全部完成）；
+// withViolation 时在步骤 2 段落注入 localStorage 违规
 const marked = (label, withViolation = false) => `<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>${label}</title></head>
 <body>
-<h1>${label}</h1>
 <!--STEP:1-->
+<h1>${label}</h1>
 <p id="out">loading</p>
 <button id="save">save</button>
 <!--STEP:2-->
@@ -25,6 +26,7 @@ ${withViolation ? '    localStorage.setItem("notes", "x");\n' : ""}    await win
   };
 })();
 </script>
+<!--STEP:DONE-->
 </body></html>`;
 
 // 修复 localStorage 违规的最小补丁（替换为空）
