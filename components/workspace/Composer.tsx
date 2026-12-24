@@ -16,6 +16,7 @@ type Props = {
   suggestions?: string[];
   activeVersionSeq?: number | null;
   maxLength?: number;
+  loadingLabel?: string;
 };
 
 export default function Composer({
@@ -30,6 +31,7 @@ export default function Composer({
   suggestions = [],
   activeVersionSeq,
   maxLength = 2000,
+  loadingLabel = "停止生成",
 }: Props) {
   const waiting = mode === "waiting";
   return (
@@ -82,7 +84,7 @@ export default function Composer({
           submitType="enter"
           suffix={(_, { components }) =>
             busy ? (
-              <components.LoadingButton aria-label="停止生成" title="停止生成" />
+              <components.LoadingButton aria-label={loadingLabel} title={loadingLabel} />
             ) : (
               <components.SendButton aria-label="发送" title="发送" />
             )

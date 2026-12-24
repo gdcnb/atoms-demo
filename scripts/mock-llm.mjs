@@ -174,6 +174,9 @@ btn.onclick = async () => {
   box.addEventListener("transitionend", onEnd);
   setTimeout(onEnd, 9000);
 };
+document.getElementById("mClose").onclick = () => {
+  document.getElementById("mask").classList.remove("show");
+};
 </script></body></html>`;
 
 // 人类可读文案 + 已人工关闭只读弹层场景：隐藏弹窗 #prizeDialog 永远不会显示
@@ -183,6 +186,50 @@ const humanCopyPage = `<!DOCTYPE html>
 <body><h1>v1</h1><p>页面正常</p>
 <div id="prizeDialog" class="mask"><div class="modal"><h3>恭喜中奖</h3><button>开心收下</button></div></div>
 </body></html>`;
+
+// 转盘扇区重叠裁切场景：8 个 90° 楔形按 45° 旋转，后绘制的扇区盖住前面扇区的文字
+const clippedWheelPage = `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>clipped-wheel</title>
+<style>
+.wheel{position:relative;width:240px;height:240px;border-radius:50%;overflow:hidden;background:#eee}
+.sector{position:absolute;inset:0;clip-path:polygon(50% 50%,0 0,100% 0);transform-origin:50% 50%;background:#fff7cc}
+.sector:nth-child(2n){background:#ffe08a}
+.sector-label{position:absolute;left:50%;top:6%;width:16%;transform:translateX(-50%);text-align:center;font-size:10px;font-weight:700;color:#3a1a00}
+</style></head>
+<body><h1>v1</h1>
+<div class="wheel" id="wheel">
+  <div class="sector" style="transform:rotate(22.5deg)"><div class="sector-label">手机</div></div>
+  <div class="sector" style="transform:rotate(67.5deg)"><div class="sector-label">耳机</div></div>
+  <div class="sector" style="transform:rotate(112.5deg)"><div class="sector-label">水杯</div></div>
+  <div class="sector" style="transform:rotate(157.5deg)"><div class="sector-label">红包</div></div>
+  <div class="sector" style="transform:rotate(202.5deg)"><div class="sector-label">谢谢</div></div>
+  <div class="sector" style="transform:rotate(247.5deg)"><div class="sector-label">再来</div></div>
+  <div class="sector" style="transform:rotate(292.5deg)"><div class="sector-label">优惠</div></div>
+  <div class="sector" style="transform:rotate(337.5deg)"><div class="sector-label">现金</div></div>
+</div></body></html>`;
+
+const CLIPPED_WHEEL_PATCH = [
+  "<<<<<<< SEARCH",
+  "clip-path:polygon(50% 50%,0 0,100% 0)",
+  "=======",
+  "clip-path:polygon(50% 50%,29.3% 0,70.7% 0)",
+  ">>>>>>> REPLACE",
+].join("\n");
+
+// 定向验证场景：A 奖项文字被覆盖，B 可单独被覆盖，C 始终正常
+const stagedPage = ({ aCovered = false, bCovered = false, aText = "手机" } = {}) => `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>staged</title>
+<style>.box{position:relative;width:200px;height:40px}.t{position:absolute;left:8px;top:8px;z-index:1}.cover{position:absolute;inset:0;background:#fff;z-index:2}</style></head>
+<body><h1>v1</h1>
+<div class="box"><span class="t" id="a">${aText}</span>${aCovered ? '<div class="cover"></div>' : ""}</div>
+<div class="box"><span class="t" id="b">B成功</span>${bCovered ? '<div class="cover"></div>' : ""}</div>
+<p id="c">C成功</p>
+</body></html>`;
+
+// 人工终止自动验收场景：生成通过；修改候选的旧流程不会通过，验收会等待 6 秒供人工终止
+const slowVerifyPage = (label) => `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>slow-verify</title></head>
+<body><h1>${label}</h1><p>${label === "v1" ? "首页正常" : "修改完成"}</p></body></html>`;
 
 const PATCH_NONE_TO_ALPHA = [
   "<<<<<<< SEARCH",
@@ -279,6 +326,50 @@ http.createServer(async (req, res) => {
     }],
     removed: [],
   });
+  const slowVerifyFlows = () => ({
+    flows: [{
+      id: "slow-title",
+      title: "首页标题保持 v1",
+      criterion: "首页显示 v1",
+      steps: [{ act: "expectText", desc: "看到首页标题 v1", contains: "v1" }],
+    }],
+    removed: [],
+  });
+  const clippedWheelFlow = () => ({
+    flows: [{
+      id: "prize-labels",
+      title: "转盘奖项文字可见",
+      criterion: "奖项文字不被遮挡或裁切",
+      steps: [
+        { act: "expectVisible", desc: "看到转盘上的奖项文字「手机」", target: { text: "手机" } },
+        { act: "expectVisible", desc: "看到转盘上的奖项文字「耳机」", target: { text: "耳机" } },
+      ],
+    }],
+    removed: [],
+  });
+  const stagedFlows = () => ({
+    flows: [
+      {
+        id: "a",
+        title: "奖项手机可见",
+        criterion: "手机奖项可见",
+        steps: [{ act: "expectVisible", desc: "看到手机奖项", target: { css: "#a" } }],
+      },
+      {
+        id: "b",
+        title: "B 内容可见",
+        criterion: "B 内容可见",
+        steps: [{ act: "expectVisible", desc: "看到 B 成功内容", target: { css: "#b" } }],
+      },
+      {
+        id: "c",
+        title: "C 内容可见",
+        criterion: "C 内容可见",
+        steps: [{ act: "expectVisible", desc: "看到 C 成功内容", target: { css: "#c" } }],
+      },
+    ],
+    removed: [],
+  });
   const wheelMotionFlow = () => ({
     flows: [
       {
@@ -297,6 +388,7 @@ http.createServer(async (req, res) => {
         criterion: "动画结束后记录出现在列表里",
         steps: [
           { act: "click", desc: "点击开始抽奖按钮", target: { css: "#spinBtn2" } },
+          { act: "click", desc: "关闭中奖结果弹窗", target: { css: "#mClose" } },
           { act: "expectVisible", desc: "看到抽奖记录条目", target: { css: "#recList .rec" } },
         ],
       },
@@ -366,6 +458,9 @@ http.createServer(async (req, res) => {
     removed: [],
   });
   if (system.includes("验收流程修正工程师")) {
+    if (allUser.includes("暂停应用")) return sse(res, JSON.stringify(slowVerifyFlows()));
+    if (allUser.includes("裁切转盘应用")) return sse(res, JSON.stringify(clippedWheelFlow()));
+    if (allUser.includes("暂存应用")) return sse(res, JSON.stringify(stagedFlows()));
     if (allUser.includes("转盘动画应用")) return sse(res, JSON.stringify(wheelMotionFlow()));
     if (allUser.includes("人类文案应用")) return sse(res, JSON.stringify(humanCopyFlow()));
     if (allUser.includes("近似文案应用")) return sse(res, JSON.stringify(nearCopyFlow()));
@@ -376,6 +471,9 @@ http.createServer(async (req, res) => {
     return sse(res, JSON.stringify(saveFlow("#save")));
   }
   if (system.includes("自动化验收工程师")) {
+    if (allUser.includes("暂停应用")) return sse(res, JSON.stringify(slowVerifyFlows()));
+    if (allUser.includes("裁切转盘应用")) return sse(res, JSON.stringify(clippedWheelFlow()));
+    if (allUser.includes("暂存应用")) return sse(res, JSON.stringify(stagedFlows()));
     if (allUser.includes("转盘动画应用")) return sse(res, JSON.stringify(wheelMotionFlow()));
     if (allUser.includes("人类文案应用")) return sse(res, JSON.stringify(humanCopyFlow()));
     if (allUser.includes("近似文案应用")) return sse(res, JSON.stringify(nearCopyFlow()));
@@ -413,6 +511,8 @@ http.createServer(async (req, res) => {
 
   // 补丁请求：修改补丁（修改流首选）与修复补丁（生成重试）按用户消息结尾区分
   if (system.includes("SEARCH/REPLACE")) {
+    if (allUser.includes("裁切转盘应用")) return sse(res, CLIPPED_WHEEL_PATCH);
+    if (allUser.includes("暂存应用")) return sse(res, BAD_PATCH);
     if (allUser.includes("多项断言应用")) {
       if (allUser.includes('<p id="out">none</p>')) return sse(res, PATCH_NONE_TO_ALPHA);
       if (allUser.includes('<p id="out">alpha</p>')) return sse(res, PATCH_ALPHA_TO_BOTH);
@@ -433,17 +533,29 @@ http.createServer(async (req, res) => {
   const isFix = system.includes("运行时错误");
   const isModify = system.includes("修改要求");
   if (isFix) {
+    if (allUser.includes("暂存应用")) {
+      if (allUser.includes("手机2")) return sse(res, stagedPage({}));
+      return sse(res, stagedPage({ aCovered: true, bCovered: true, aText: "手机2" }));
+    }
     if (allUser.includes("回归失败场景")) return sse(res, regressionPage);
     const broken = brokenPage(allUser) ?? (allUser.includes("改坏交互") ? deadPage : null);
     return sse(res, broken ?? marked("fixed"));
   }
   if (isModify) {
+    if (allUser.includes("暂停应用")) return sse(res, slowVerifyPage("v2"));
+    if (allUser.includes("暂存应用")) {
+      if (allUser.includes("定向修复阶段")) return sse(res, stagedPage({ aCovered: true }));
+      return sse(res, stagedPage({}));
+    }
     if (allUser.includes("回归失败场景")) return sse(res, regressionPage);
     if (allUser.includes("改坏交互")) return sse(res, deadPage);
     return sse(res, marked("modified"));
   }
 
   // 生成请求：按需求关键词注入场景
+  if (firstUser.includes("暂停应用")) return sse(res, slowVerifyPage("v1"));
+  if (firstUser.includes("裁切转盘应用")) return sse(res, clippedWheelPage);
+  if (firstUser.includes("暂存应用")) return sse(res, stagedPage({}));
   if (firstUser.includes("转盘动画应用")) return sse(res, wheelMotionPage);
   if (firstUser.includes("人类文案应用")) return sse(res, humanCopyPage);
   if (firstUser.includes("近似文案应用")) return sse(res, nearCopyPage);

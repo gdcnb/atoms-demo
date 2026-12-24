@@ -590,5 +590,91 @@ with sync_playwright() as p:
     print("18. failure copy uses natural language; waived problem scene is read-only with only close")
     ctx.close()
 
+    # 场景十九：转盘扇区互相覆盖导致奖项文字被裁切 —— 自动验收识别 layout 并修复，不再误判通过
+    ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+    page = ctx.new_page()
+    pid = create_project(page, "裁切转盘应用")
+    page.goto("about:blank")
+    page.goto(BASE + "/#" + pid)
+    page.get_by_role("button", name="直接生成").click()
+    d = wait_project(page, pid, lambda x: len(x["versions"]) == 1 and all(r["status"] != "running" for r in x["runs"]), timeout=50000)
+    version = d["versions"][0]
+    assert version["verification"]["verdict"] == "passed", version["verification"]
+    checks = {c["id"]: c for c in version["verification"]["checks"]}
+    assert checks["flow-prize-labels"]["status"] == "passed", checks["flow-prize-labels"]
+    fix_reqs = [
+        r for r in mock_requests()
+        if "裁切转盘应用" in json.dumps(r, ensure_ascii=False)
+        and ("运行时错误或验收失败" in r["messages"][0].get("content", "") or "SEARCH/REPLACE" in r["messages"][0].get("content", ""))
+    ]
+    assert fix_reqs, "应触发布局修复调用"
+    fix_block = fix_reqs[0]["messages"][1]["content"].split("验收未通过项：")[-1].split("请只修复")[0]
+    assert "遮挡或裁切" in fix_block and "手机" in fix_block, fix_block
+    assert "#wheel" not in fix_block and ".sector" not in fix_block, fix_block
+    print("19. clipped wheel labels detected as layout failure and repaired instead of passing")
+    ctx.close()
+
+    # 场景二十：定向验证 —— 修复候选中失败流程优先；失败时跳过其余流程，通过后再补跑全量并保存
+    ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+    page = ctx.new_page()
+    pid = create_project(page, "暂存应用")
+    page.goto("about:blank")
+    page.goto(BASE + "/#" + pid)
+    page.get_by_role("button", name="直接生成").click()
+    d = wait_project(page, pid, lambda x: len(x["versions"]) == 1 and all(r["status"] != "running" for r in x["runs"]), timeout=45000)
+    assert d["versions"][0]["verification"]["verdict"] == "passed"
+    page.get_by_placeholder("描述要修改的地方").fill("定向修复阶段")
+    page.get_by_role("button", name="发送").click()
+    d = wait_project(page, pid, lambda x: len(x["versions"]) == 2 and all(r["status"] != "running" for r in x["runs"]), timeout=70000)
+    assert [v["seq"] for v in d["versions"]] == [1, 2], d["versions"]
+    v2 = d["versions"][1]
+    assert v2["verification"]["verdict"] == "passed", v2["verification"]
+    checks = {c["id"]: c for c in v2["verification"]["checks"]}
+    for fid in ("flow-a", "flow-b", "flow-c"):
+        assert checks[fid]["status"] == "passed", checks.get(fid)
+    fix_reqs = [
+        r for r in mock_requests()
+        if "暂存应用" in json.dumps(r, ensure_ascii=False)
+        and "运行时错误或验收失败" in r["messages"][0].get("content", "")
+    ]
+    blocks = [
+        r["messages"][1]["content"].split("验收未通过项：")[-1].split("请只修复")[0]
+        for r in fix_reqs
+    ]
+    assert len(blocks) >= 2, blocks
+    assert "手机" in blocks[0] and "B 内容可见" not in blocks[0], blocks[0]
+    assert "手机2" in blocks[1] and "遮挡或裁切" in blocks[1], blocks[1]
+    assert "B 内容可见" not in blocks[1] and "「B成功」" not in blocks[1], blocks[1]
+    print("20. targeted verification skipped non-focus flows on repeat failure, then ran full suite and saved v2")
+    ctx.close()
+
+    # 场景二十一：自动验收过程中人工终止 —— 立即生效，当前版本保持不变，不保存坏候选
+    ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+    page = ctx.new_page()
+    pid = create_project(page, "暂停应用")
+    page.goto("about:blank")
+    page.goto(BASE + "/#" + pid)
+    page.get_by_role("button", name="直接生成").click()
+    d = wait_project(page, pid, lambda x: len(x["versions"]) == 1 and all(r["status"] != "running" for r in x["runs"]), timeout=45000)
+    current_before = d["project"]["current_version_id"]
+    page.get_by_placeholder("描述要修改的地方").fill("慢验收")
+    page.get_by_role("button", name="发送").click()
+    stop_btn = page.locator('[data-stop-verification]:visible').first
+    stop_btn.wait_for(timeout=15000)
+    started = time.time()
+    stop_btn.click()
+    page.get_by_text("已停止生成").first.wait_for(timeout=5000)
+    elapsed = time.time() - started
+    assert elapsed < 3, f"终止验收应立即生效，实际 {elapsed:.2f}s"
+    d = wait_project(page, pid, lambda x: all(r["status"] != "running" for r in x["runs"]) and x.get("pendingCandidate") is None, timeout=10000)
+    assert [v["seq"] for v in d["versions"]] == [1], d["versions"]
+    assert d["project"]["current_version_id"] == current_before
+    modify_run = [r for r in d["runs"] if r["kind"] == "modify"][-1]
+    assert modify_run["status"] == "failed" and "已停止" in (modify_run["error"] or ""), modify_run
+    page.wait_for_timeout(300)
+    assert page.locator('[data-verify-stage]').count() == 0
+    print(f"21. manual stop terminated verification in {elapsed:.2f}s and kept current version")
+    ctx.close()
+
     browser.close()
     print("verify e2e 全部通过")

@@ -9,6 +9,10 @@ export type VerifyOptions = {
   flows: AcceptanceFlow[];
   // 当前项目已保存的数据，用于验证“带数据打开不崩”；不会写回
   projectData?: Record<string, unknown> | null;
+  // 修复轮定向验证：先只跑这些上轮失败的流程；失败立即返回不完整报告，通过后再补跑剩余检查
+  focusFlowIds?: string[];
+  // 验收小窗里的“终止”按钮：人工看到问题时立即中止本次自动验收
+  onStop?: () => void;
   onProgress?: (event: Progress) => void;
   signal?: AbortSignal;
 };
@@ -68,7 +72,7 @@ class VerifyStage {
   private slot: HTMLDivElement;
   private readonly onResize = () => this.resize();
 
-  constructor() {
+  constructor(onStop?: () => void) {
     ensureStageStyle();
     this.root = document.createElement("div");
     this.root.dataset.verifyStage = "1";
@@ -106,6 +110,25 @@ class VerifyStage {
     badge.textContent = "通过后才保存版本";
     Object.assign(badge.style, { marginLeft: "auto", flexShrink: "0", fontSize: "11px", fontWeight: "500", color: "#64748b" });
     header.append(spinner, this.label, badge);
+    if (onStop) {
+      const stopBtn = document.createElement("button");
+      stopBtn.type = "button";
+      stopBtn.dataset.stopVerification = "1";
+      stopBtn.textContent = "终止验收";
+      stopBtn.setAttribute("aria-label", "终止自动验收");
+      stopBtn.title = "发现页面有问题？立即终止自动验收，当前版本保持不变";
+      Object.assign(stopBtn.style, {
+        flexShrink: "0", marginLeft: "4px", padding: "3px 8px", borderRadius: "6px",
+        border: "1px solid #fecaca", background: "#fff5f5", color: "#b91c1c",
+        fontSize: "11px", fontWeight: "600", cursor: "pointer", pointerEvents: "auto",
+      });
+      stopBtn.addEventListener("click", () => {
+        stopBtn.disabled = true;
+        stopBtn.textContent = "终止中…";
+        onStop();
+      });
+      header.append(stopBtn);
+    }
 
     this.slot = document.createElement("div");
     Object.assign(this.slot.style, { width: "100%", aspectRatio: "16 / 10", overflow: "hidden", background: "#fff", position: "relative" });
@@ -315,11 +338,18 @@ async function boot(session: FrameSession, timeoutMs: number, opts: { settleMs?:
 export async function verifyCandidate(options: VerifyOptions): Promise<VerificationReport> {
   const started = Date.now();
   const checks: VerificationCheck[] = [];
-  const { html, flows, projectData, onProgress, signal } = options;
+  const { html, flows, projectData, onProgress, onStop, signal } = options;
   let active: FrameSession | null = null;
   const mounted: FrameSession[] = [];
   const aborted = () => Boolean(signal?.aborted);
-  const stage = new VerifyStage();
+  const stage = new VerifyStage(onStop);
+  // 人工终止要立即生效：销毁所有验收 iframe，让正在等待探针/轮询的命令马上结束
+  const onAbort = () => {
+    for (const session of mounted) session.destroy();
+    active = null;
+    stage.destroy();
+  };
+  signal?.addEventListener("abort", onAbort, { once: true });
   // Safari 在后台标签页会节流定时器；页面不可见时等用户回来再开始下一项检查
   const waitUntilVisible = async () => {
     if (document.visibilityState !== "hidden" || aborted()) return;
@@ -355,7 +385,7 @@ export async function verifyCandidate(options: VerifyOptions): Promise<Verificat
   };
 
   const failureCode = (value: unknown): VerificationCheck["code"] => (
-    value === "target" || value === "overlay" || value === "assertion" || value === "app-error" || value === "timeout" || value === "verifier" || value === "unknown"
+    value === "target" || value === "overlay" || value === "assertion" || value === "layout" || value === "app-error" || value === "timeout" || value === "verifier" || value === "unknown"
       ? value
       : undefined
   );
@@ -404,6 +434,7 @@ export async function verifyCandidate(options: VerifyOptions): Promise<Verificat
         ...(result.visual ? { visual: result.visual } : {}),
       });
     } catch (e) {
+      if (aborted()) return;
       const message = e instanceof Error ? e.message : "检查执行失败";
       // 页面超时或无响应按页面行为失败处理；只有验收器自身缺步骤才标 infra
       emit({
@@ -425,14 +456,23 @@ export async function verifyCandidate(options: VerifyOptions): Promise<Verificat
     return active;
   };
 
-  try {
-    // 通用检查一：空数据立即打开
+  const focusSet = new Set((options.focusFlowIds ?? []).filter((id): id is string => typeof id === "string" && Boolean(id)));
+  const focusFlows = flows.filter((flow) => focusSet.has(flow.id));
+  const otherFlows = flows.filter((flow) => !focusSet.has(flow.id));
+  const targeted = focusFlows.length > 0;
+  let stoppedIncomplete = false;
+
+  const runOpen = async () => {
+    // 通用检查一：空数据立即打开（定向轮也始终先确认页面能打开）
     await runCheck("open", "打开后正常显示", "generic", async () => {
       const session = await mount({});
       const result = await boot(session, 3000);
       return withFailureVisual({ ...result, detail: result.ok ? (result.snapshot?.title ? `标题：${result.snapshot.title}` : undefined) : result.detail });
     });
+  };
 
+  const seedEntries = projectData ? Object.entries(projectData) : [];
+  const runOtherGeneric = async () => {
     // 通用检查二：存储响应慢时不能一直空白
     await runCheck("slow-storage", "存储较慢时仍能显示", "generic", async () => {
       const session = await mount({}, { delayMs: 900 });
@@ -448,133 +488,174 @@ export async function verifyCandidate(options: VerifyOptions): Promise<Verificat
     });
 
     // 通用检查四：带当前项目已有数据打开（有数据才跑）
-    const seedEntries = projectData ? Object.entries(projectData) : [];
     await runCheck("existing-data", "已有数据时正常打开", "generic", async () => {
       if (!seedEntries.length) return { ok: true, skipped: true, detail: "项目还没有已保存的数据" };
       const session = await mount(clone(projectData ?? {}));
       const result = await boot(session, 3000);
       return withFailureVisual({ ...result, detail: result.ok ? undefined : result.detail });
     });
+  };
 
-    if (!flows.length) {
-      emit({
-        id: "no-flows",
-        title: "缺少可执行的验收流程",
-        kind: "infra",
-        status: "failed",
-        detail: "没有拿到操作与断言步骤，无法确认核心功能是否真的可用",
-      });
-    }
-
-    type FlowFailure = { stepIndex: number; message: string; code?: string; actual?: string; label?: string };
-    type FlowResult = { ok: boolean; detail?: string; errors?: string[]; code?: VerificationCheck["code"]; failures?: FlowFailure[]; visual?: CheckVisual };
-    const flowVisual = (raw: unknown, batch: { step: VerifyStep; index: number }[]): CheckVisual | undefined => {
-      const clean = sanitizeCheckVisual(raw);
-      if (!clean) return undefined;
-      const highlights = clean.highlights.map((h) => {
-        if (!h.step) return h;
-        const original = batch[h.step - 1]?.index;
-        return original === undefined ? h : { ...h, step: original + 1 };
-      });
-      return { ...clean, highlights };
-    };
-    const runFlowOnce = async (flow: AcceptanceFlow): Promise<FlowResult> => {
-      if (aborted()) throw new Error("已停止验收");
-      const store: Record<string, unknown> = {};
-      let session = await mount(store);
-      let pendingSteps = flow.steps.map((step, index) => ({ step, index }));
-      while (pendingSteps.length) {
-        const reloadAt = pendingSteps.findIndex((x) => x.step.act === "reload");
-        const batch = reloadAt < 0 ? pendingSteps : pendingSteps.slice(0, reloadAt);
-        if (batch.length) {
-          const res = await session.runSteps(batch.map((x) => x.step));
-          if (!res.ok) {
-            let detail = "";
-            if (res.failures && res.failures.length > 1) {
-              // 同一流程有多条断言未通过时一次列全，修复模型才能同时处理，不会修一条露一条
-              detail = res.failures.map((failure) => {
-                const failed = batch[failure.stepIndex] ?? batch[batch.length - 1];
-                const action = failure.label || describeStep(failed.step);
-                return `第 ${failed.index + 1} 步「${action}」未通过：${failure.message || "页面没有达到预期"}`;
-              }).join("；");
-              if (res.actual) detail += `（${res.actual}）`;
-            } else {
-              const failed = batch[res.stepIndex ?? 0] ?? batch[batch.length - 1];
-              const action = res.label || describeStep(failed.step);
-              detail = `第 ${failed.index + 1} 步「${action}」未通过：${res.message || "页面没有达到预期"}${
-                res.actual ? `（${res.actual}）` : ""
-              }`;
-            }
-            const visual = flowVisual(res.visual, batch);
-            return { ok: false, detail: detail.slice(0, 1200), errors: res.errors, code: failureCode(res.code), failures: res.failures, ...(visual ? { visual } : {}) };
+  type FlowFailure = { stepIndex: number; message: string; code?: string; actual?: string; label?: string };
+  type FlowResult = { ok: boolean; detail?: string; errors?: string[]; code?: VerificationCheck["code"]; failures?: FlowFailure[]; visual?: CheckVisual };
+  const flowVisual = (raw: unknown, batch: { step: VerifyStep; index: number }[]): CheckVisual | undefined => {
+    const clean = sanitizeCheckVisual(raw);
+    if (!clean) return undefined;
+    const highlights = clean.highlights.map((h) => {
+      if (!h.step) return h;
+      const original = batch[h.step - 1]?.index;
+      return original === undefined ? h : { ...h, step: original + 1 };
+    });
+    return { ...clean, highlights };
+  };
+  const runFlowOnce = async (flow: AcceptanceFlow): Promise<FlowResult> => {
+    if (aborted()) throw new Error("已停止验收");
+    const store: Record<string, unknown> = {};
+    let session = await mount(store);
+    let pendingSteps = flow.steps.map((step, index) => ({ step, index }));
+    while (pendingSteps.length) {
+      const reloadAt = pendingSteps.findIndex((x) => x.step.act === "reload");
+      const batch = reloadAt < 0 ? pendingSteps : pendingSteps.slice(0, reloadAt);
+      if (batch.length) {
+        const res = await session.runSteps(batch.map((x) => x.step));
+        if (!res.ok) {
+          let detail = "";
+          if (res.failures && res.failures.length > 1) {
+            // 同一流程有多条断言未通过时一次列全，修复模型才能同时处理，不会修一条露一条
+            detail = res.failures.map((failure) => {
+              const failed = batch[failure.stepIndex] ?? batch[batch.length - 1];
+              const action = failure.label || describeStep(failed.step);
+              return `第 ${failed.index + 1} 步「${action}」未通过：${failure.message || "页面没有达到预期"}`;
+            }).join("；");
+            if (res.actual) detail += `（${res.actual}）`;
+          } else {
+            const failed = batch[res.stepIndex ?? 0] ?? batch[batch.length - 1];
+            const action = res.label || describeStep(failed.step);
+            detail = `第 ${failed.index + 1} 步「${action}」未通过：${res.message || "页面没有达到预期"}${
+              res.actual ? `（${res.actual}）` : ""
+            }`;
           }
-          // 流式操作后留一点时间让异步保存落地
-          await sleep(80);
+          const visual = flowVisual(res.visual, batch);
+          return { ok: false, detail: detail.slice(0, 1200), errors: res.errors, code: failureCode(res.code), failures: res.failures, ...(visual ? { visual } : {}) };
         }
-        if (reloadAt < 0) break;
-        const reloadStep = pendingSteps[reloadAt];
-        await sleep(120);
-        active?.destroy();
-        session = await mount(store);
-        const booted = await boot(session, 3000);
-        if (!booted.ok) {
-          const visual = await session.capture(`第 ${reloadStep.index + 1} 步「刷新页面」未通过`);
-          return {
-            ok: false,
-            detail: `第 ${reloadStep.index + 1} 步「刷新页面」未通过：${booted.detail || "刷新后页面异常"}`,
-            errors: booted.errors,
-            code: booted.errors?.length ? "app-error" : "assertion",
-            ...(visual ? { visual } : {}),
-          };
-        }
-        pendingSteps = pendingSteps.slice(reloadAt + 1);
+        // 流式操作后留一点时间让异步保存落地
+        await sleep(80);
       }
-      // 流程末尾再确认一次没有延迟报错
-      const end = await session.snapshot();
-      if (end.errors.length) {
-        const visual = await session.capture("操作结束后脚本报错");
-        return { ok: false, detail: `操作结束后脚本报错：${end.errors[0]}`, errors: end.errors, code: "app-error", ...(visual ? { visual } : {}) };
+      if (reloadAt < 0) break;
+      const reloadStep = pendingSteps[reloadAt];
+      await sleep(120);
+      active?.destroy();
+      session = await mount(store);
+      const booted = await boot(session, 3000);
+      if (!booted.ok) {
+        const visual = await session.capture(`第 ${reloadStep.index + 1} 步「刷新页面」未通过`);
+        return {
+          ok: false,
+          detail: `第 ${reloadStep.index + 1} 步「刷新页面」未通过：${booted.detail || "刷新后页面异常"}`,
+          errors: booted.errors,
+          code: booted.errors?.length ? "app-error" : "assertion",
+          ...(visual ? { visual } : {}),
+        };
       }
-      return { ok: true };
-    };
+      pendingSteps = pendingSteps.slice(reloadAt + 1);
+    }
+    // 流程末尾再确认一次没有延迟报错
+    const end = await session.snapshot();
+    if (end.errors.length) {
+      const visual = await session.capture("操作结束后脚本报错");
+      return { ok: false, detail: `操作结束后脚本报错：${end.errors[0]}`, errors: end.errors, code: "app-error", ...(visual ? { visual } : {}) };
+    }
+    return { ok: true };
+  };
 
-    // 逐条执行验收流程；每条流程从空存储开始，reload 时保留本次写入的测试数据。
-    // 超时/元素没来得及出现这类瞬时失败，在全新 iframe 里重跑一次再判定，避免单次抖动误伤。
-    for (const flow of flows) {
-      const id = `flow-${flow.id}`;
-      await runCheck(id, flow.title, "flow", async () => {
-        const first = await runFlowOnce(flow);
-        if (first.ok || aborted()) return first;
-        if (first.code === "timeout" || first.code === "target") {
-          const second = await runFlowOnce(flow);
-          if (second.ok) return { ok: true, detail: "首次运行未通过，重跑一次后通过" };
-          return second;
+  // 逐条执行验收流程；每条流程从空存储开始，reload 时保留本次写入的测试数据。
+  // 超时/元素没来得及出现这类瞬时失败，在全新 iframe 里重跑一次再判定，避免单次抖动误伤。
+  const runFlow = async (flow: AcceptanceFlow) => {
+    const id = `flow-${flow.id}`;
+    await runCheck(id, flow.title, "flow", async () => {
+      const first = await runFlowOnce(flow);
+      if (first.ok || aborted()) return first;
+      if (first.code === "timeout" || first.code === "target") {
+        const second = await runFlowOnce(flow);
+        if (second.ok) return { ok: true, detail: "首次运行未通过，重跑一次后通过" };
+        return second;
+      }
+      return first;
+    }, flow.criterion, flow.id);
+  };
+
+  try {
+    await runOpen();
+    if (aborted()) {
+      if (targeted) stoppedIncomplete = true;
+    } else if (targeted) {
+      const openFailed = checks.some((c) => c.id === "open" && c.status === "failed");
+      if (openFailed) {
+        stoppedIncomplete = true;
+      } else {
+        for (const flow of focusFlows) {
+          if (aborted()) break;
+          await runFlow(flow);
         }
-        return first;
-      }, flow.criterion, flow.id);
+        const focusFailed = focusFlows.some((flow) => {
+          const check = checks.find((c) => c.id === `flow-${flow.id}`);
+          return !check || check.status === "failed";
+        });
+        if (focusFailed || aborted()) {
+          stoppedIncomplete = true;
+        } else {
+          await runOtherGeneric();
+          for (const flow of otherFlows) {
+            if (aborted()) break;
+            await runFlow(flow);
+          }
+        }
+      }
+    } else {
+      await runOtherGeneric();
+      if (!flows.length) {
+        emit({
+          id: "no-flows",
+          title: "缺少可执行的验收流程",
+          kind: "infra",
+          status: "failed",
+          detail: "没有拿到操作与断言步骤，无法确认核心功能是否真的可用",
+        });
+      }
+      for (const flow of flows) {
+        if (aborted()) break;
+        await runFlow(flow);
+      }
     }
   } catch (e) {
-    emit({
-      id: "verify-runner",
-      title: "自动验收运行失败",
-      kind: "infra",
-      status: "failed",
-      detail: e instanceof Error ? e.message : "验收器异常",
-    });
+    if (!aborted()) {
+      emit({
+        id: "verify-runner",
+        title: "自动验收运行失败",
+        kind: "infra",
+        status: "failed",
+        detail: e instanceof Error ? e.message : "验收器异常",
+      });
+    }
   } finally {
+    signal?.removeEventListener("abort", onAbort);
     for (const session of mounted) session.destroy();
     stage.destroy();
   }
 
-  const verdict = computeVerdict(checks);
+  const incomplete = targeted && stoppedIncomplete;
+  const verdict = incomplete ? "blocked" : computeVerdict(checks);
   const ok = verdict === "passed";
-  const note = checks.some((c) => c.id === "no-flows") ? "缺少可执行验收流程，仅完成通用检查" : undefined;
+  const note = incomplete
+    ? "仅验证了重点流程，其他检查尚未运行"
+    : checks.some((c) => c.id === "no-flows") ? "缺少可执行验收流程，仅完成通用检查" : undefined;
   return {
     ok,
     verdict,
     durationMs: Date.now() - started,
     flowsCount: flows.length,
     checks,
+    ...(incomplete ? { incomplete: true } : {}),
     ...(note ? { note } : {}),
   };
 }

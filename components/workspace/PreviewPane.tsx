@@ -39,6 +39,7 @@ type Props = {
   onFixIssues?: (report?: VerificationReport | null) => void;
   onWaiveCheck?: (check: VerificationCheck) => void;
   waivingCheckId?: string | null;
+  onStopVerification?: () => void;
   publication?: Publication | null;
   publishing: boolean;
   onPublish: () => void | Promise<void>;
@@ -66,6 +67,7 @@ export default function PreviewPane({
   onFixIssues,
   onWaiveCheck,
   waivingCheckId,
+  onStopVerification,
   publication,
   publishing,
   onPublish,
@@ -245,6 +247,17 @@ export default function PreviewPane({
               ? `：${[...verifying.progress].reverse().find((c) => c.status === "running")?.title}`
               : "…"}。通过后才会替换当前版本，现在看到的仍是上一个可用版本。
           </span>
+          {onStopVerification && (
+            <button
+              type="button"
+              onClick={onStopVerification}
+              data-stop-verification="1"
+              aria-label="终止自动验收"
+              className="shrink-0 rounded-lg border border-brand/20 bg-white px-2 py-1 font-medium text-danger transition hover:bg-danger-soft"
+            >
+              终止验收
+            </button>
+          )}
         </div>
       )}
 

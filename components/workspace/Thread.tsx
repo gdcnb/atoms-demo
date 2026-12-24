@@ -29,6 +29,7 @@ type Props = {
   onWaiveCheck?: (context: { runId?: string; versionId?: string }, check: VerificationCheck) => void;
   onManualVerify?: (context: { runId?: string; versionId?: string }) => void;
   waivingCheckId?: string | null;
+  onStop?: () => void;
 };
 
 const AI_AVATAR = (
@@ -57,6 +58,7 @@ export default function Thread({
   onWaiveCheck,
   onManualVerify,
   waivingCheckId,
+  onStop,
 }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
@@ -182,6 +184,7 @@ export default function Thread({
           onWaiveCheck={onWaiveCheck ? (check) => onWaiveCheck({ runId: block.run.id, versionId: block.version?.id }, check) : undefined}
           onManualVerify={onManualVerify ? () => onManualVerify({ runId: block.run.id, versionId: block.version?.id }) : undefined}
           waivingCheckId={waivingCheckId}
+          onStop={onStop}
         />
       );
     }

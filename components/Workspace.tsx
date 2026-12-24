@@ -249,6 +249,7 @@ export default function Workspace() {
   // 只有连续失败或验收器自身故障才结束，当前版本始终不动
   async function resolveCandidate(initial: CandidatePayload): Promise<{ failure: string; reported: boolean }> {
     let candidate = initial;
+    let focusFlowIds: string[] = [];
     resumedCandidates.current.add(candidate.id);
     const rejectRun = async (runId: string, message: string, reported: boolean) => {
       await fetch(`/api/runs/${runId}/reject`, {
@@ -258,9 +259,54 @@ export default function Workspace() {
       }).catch(() => {});
       return { failure: message, reported };
     };
+    // 修复链结束时定向验证可能只跑过重点流程；补一次完整验收并写回失败候选，
+    // 让人工复核/人工关闭基于全部流程结果（若恰好完整通过则直接保存版本）
+    const completeFailedReport = async (target: CandidatePayload, incomplete: VerificationReport): Promise<boolean> => {
+      if (!incomplete.incomplete || verifyAbort.current?.signal.aborted) return false;
+      const controller = new AbortController();
+      verifyAbort.current = controller;
+      setLiveVerification({ status: "running", progress: incomplete.checks, note: "正在补全完整验收报告…" });
+      try {
+        const full = await verifyCandidate({
+          html: target.html,
+          flows: target.flows,
+          projectData: appData.current,
+          signal: controller.signal,
+          onStop: () => {
+            verifyAbort.current?.abort();
+            fetch(`/api/runs/${target.runId}/cancel`, { method: "POST" }).catch(() => {});
+          },
+        });
+        if (controller.signal.aborted) return false;
+        setLiveVerification({
+          status: full.verdict === "passed" ? "passed" : full.verdict === "partial" ? "partial" : "failed",
+          progress: full.checks,
+          report: full,
+          ...(full.note ? { note: full.note } : {}),
+        });
+        if (full.ok) {
+          const res = await fetch(`/api/runs/${target.runId}/accept`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ candidateId: target.id, report: full }),
+          });
+          return res.ok || res.status === 409;
+        }
+        await fetch(`/api/runs/${target.runId}/report`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ candidateId: target.id, report: full }),
+        }).catch(() => {});
+      } catch {}
+      finally {
+        if (verifyAbort.current === controller) verifyAbort.current = null;
+      }
+      return false;
+    };
 
     while (true) {
       if (verifyAbort.current?.signal.aborted) return { failure: "已停止生成", reported: true };
+      setRunId(candidate.runId);
       const controller = new AbortController();
       verifyAbort.current = controller;
       setLiveVerification({ status: "running", progress: [], ...(candidate.note ? { note: candidate.note } : {}) });
@@ -270,7 +316,12 @@ export default function Workspace() {
           html: candidate.html,
           flows: candidate.flows,
           projectData: appData.current,
+          focusFlowIds,
           signal: controller.signal,
+          onStop: () => {
+            verifyAbort.current?.abort();
+            fetch(`/api/runs/${candidate.runId}/cancel`, { method: "POST" }).catch(() => {});
+          },
           onProgress: (p) => {
             const check = checkFromProgress(p);
             setLiveVerification((prev) => {
@@ -334,10 +385,24 @@ export default function Workspace() {
       });
       if (!res.ok) {
         const data = await res.json().catch(() => null);
+        if (res.status === 422 && report.incomplete) {
+          const recovered = await completeFailedReport(candidate, report);
+          if (recovered) return { failure: "", reported: false };
+        }
         return { failure: data?.error ?? "自动修复失败", reported: res.status === 422 };
       }
+      const failedChecks = report.checks.filter((c) => c.status === "failed" && !c.waived);
+      focusFlowIds = failedChecks.length > 0 && failedChecks.every((c) => c.kind === "flow" && c.flowId)
+        ? Array.from(new Set(failedChecks.map((c) => c.flowId as string)))
+        : [];
       const next = await readRunStream(res, { appendSteps: false });
-      if (next.failure) return { failure: next.failure, reported: true };
+      if (next.failure) {
+        if (report.incomplete) {
+          const recovered = await completeFailedReport(candidate, report);
+          if (recovered) return { failure: "", reported: false };
+        }
+        return { failure: next.failure, reported: true };
+      }
       if (!next.candidate) return rejectRun(candidate.runId, "修复没有产出新的候选版本", false);
       candidate = next.candidate;
       resumedCandidates.current.add(candidate.id);
@@ -818,6 +883,7 @@ export default function Workspace() {
                   onWaiveCheck={waiveCheck}
                   onManualVerify={manualVerify}
                   waivingCheckId={waivingCheckId}
+                  onStop={busy ? stop : undefined}
                 />
               ) : (
                 <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
@@ -859,6 +925,7 @@ export default function Workspace() {
                 onSubmit={submitComposer}
                 busy={busy}
                 onStop={stop}
+                loadingLabel={liveVerification ? "终止验收" : "停止生成"}
                 mode={composerMode}
                 placeholder={
                   busy
@@ -914,6 +981,7 @@ export default function Workspace() {
               onFixIssues={versions.length > 0 ? fixIssues : undefined}
               onWaiveCheck={current ? (check) => waiveCheck({ versionId: current.id }, check) : undefined}
               waivingCheckId={waivingCheckId}
+              onStopVerification={busy ? stop : undefined}
               publication={detail?.publication ?? null}
               publishing={publishing}
               onPublish={publishVersion}

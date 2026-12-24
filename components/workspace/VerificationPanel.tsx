@@ -29,12 +29,14 @@ export default function VerificationPanel({
   onWaiveCheck,
   onManualVerify,
   waivingId,
+  onStop,
 }: {
   verification: LiveVerification;
   onFixIssues?: () => void;
   onWaiveCheck?: (check: VerificationCheck) => void;
   onManualVerify?: () => void;
   waivingId?: string | null;
+  onStop?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [snapshotCheckId, setSnapshotCheckId] = useState<string | null>(null);
@@ -88,6 +90,17 @@ export default function VerificationPanel({
         <span className={cn("min-w-0 flex-1 font-medium", partial ? "text-warn" : hasFailure ? "text-danger" : "text-ink")}>
           {title}
         </span>
+        {running && onStop && (
+          <button
+            type="button"
+            onClick={onStop}
+            data-stop-verification="1"
+            aria-label="终止自动验收"
+            className="shrink-0 rounded-md border border-danger/20 bg-white px-1.5 py-0.5 text-[11px] font-medium text-danger transition hover:bg-danger-soft"
+          >
+            终止验收
+          </button>
+        )}
         {!running && checks.length > 0 && (
           <button
             type="button"

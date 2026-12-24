@@ -11,6 +11,8 @@ const RULES = `1. 只输出一个完整的 HTML 文档，以 <!DOCTYPE html> 开
 3. 需要保存数据时，只用 await window.appStorage.get(key) 和 await window.appStorage.set(key, value)；禁止使用 localStorage、sessionStorage、IndexedDB。
 4. 不用 alert 代替界面反馈；适配手机屏幕；处理空状态。
 5. 单文件应用没有多页面：<a> 的 href 禁止指向站内路径（如 /about.html、./x），页面切换用视图切换或页内锚点（#id），占位交互用按钮；确实需要外链时用 href="https://…" target="_blank" rel="noopener noreferrer"。
+布局与图形要求：
+- 轮盘、扇区、圆形/多边形裁剪、动画图形必须保证内容真正可见：clip-path 的扇区角度要与旋转步进匹配（例如 8 等分用 45° 楔形），文字不能被父容器或相邻元素遮挡、裁切；不要只靠堆叠多个全尺寸元素再裁剪。
 稳定性要求：
 - 先同步渲染出完整界面，再异步读取数据。读取放在 async 函数里并用 try/catch，禁止在脚本顶层直接 await。
 - 异步加载数据时给出可观察的加载态（如容器 aria-busy="true" 或页面上的「加载中…」文案），加载完成或失败后及时切换为内容并清除加载态，不要永久停留在加载中。
@@ -278,7 +280,7 @@ export function repair(
   const conversation = history.length
     ? `\n\n最近的对话：\n${history.map((m) => `${m.role === "user" ? "用户" : "助手"}：${m.content}`).join("\n")}`
     : "";
-  const content = `当前应用的完整 HTML：\n${input.html}${conversation}${input.plan ? `\n\n当前计划：\n${input.plan}` : ""}\n\n验收未通过项：\n${input.error}\n请只修复这些未通过项，保持其他功能、界面、数据键不变；如果只是页面结构与提示不匹配，不要改坏已经通过的功能。请输出完整 HTML。`;
+  const content = `当前应用的完整 HTML：\n${input.html}${conversation}${input.plan ? `\n\n当前计划：\n${input.plan}` : ""}\n\n验收未通过项：\n${input.error}\n请只修复这些未通过项，保持其他功能、界面、数据键不变；如果失败描述是“已经渲染，但被其他内容遮挡或裁切，页面上看不到”，请优先检查 clip-path、overflow、z-index、定位、宽高和旋转几何（例如轮盘扇区角度与旋转步进不匹配导致相邻扇区互相覆盖），不要只改字体或文案。请输出完整 HTML。`;
   const messages: ChatMessage[] = [{ role: "system", content: FIX_SYSTEM }, { role: "user", content }];
   const patchMessages: ChatMessage[] = [
     { role: "system", content: PATCH_SYSTEM },

@@ -409,6 +409,93 @@ const SCRIPT = `(() => {
     for (var i = 0; i < els.length; i++) if (isVisible(els[i])) return true;
     return false;
   };
+  // 实际绘制可见性：元素有布局尺寸还不够，还要检查文字/元素采样点没有被 clip-path/overflow 裁掉、
+  // 也没有被兄弟元素盖住；elementFromPoint 命中自身/后代/祖先都算可见（兼容 pointer-events:none 标签）
+  var pointSeesElement = function (el, x, y) {
+    var top = document.elementFromPoint(x, y);
+    if (!top) return false;
+    return top === el || el.contains(top) || top.contains(el);
+  };
+  var samplePointsFor = function (el) {
+    var points = [];
+    try {
+      var walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, null);
+      var node;
+      while ((node = walker.nextNode())) {
+        var raw = node.nodeValue || "";
+        if (!raw.trim()) continue;
+        var range = document.createRange();
+        range.selectNodeContents(node);
+        var rects = range.getClientRects();
+        for (var ri = 0; ri < rects.length; ri++) {
+          var rr = rects[ri];
+          if (rr.width > 0 && rr.height > 0) points.push([rr.left + rr.width / 2, rr.top + rr.height / 2]);
+        }
+      }
+    } catch (e) {}
+    if (!points.length) {
+      var r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        points.push([r.left + r.width / 2, r.top + r.height / 2]);
+        points.push([r.left + r.width * 0.25, r.top + r.height * 0.5]);
+        points.push([r.left + r.width * 0.75, r.top + r.height * 0.5]);
+      }
+    }
+    return points;
+  };
+  var paintCheck = function (el) {
+    if (!el || !isVisible(el)) return { ok: false, occluder: null };
+    var points = samplePointsFor(el);
+    var vw = window.innerWidth || 1280;
+    var vh = window.innerHeight || 800;
+    var checked = 0;
+    for (var i = 0; i < points.length; i++) {
+      var x = points[i][0], y = points[i][1];
+      // 视口外的点没法用 elementFromPoint 判断，先不据此判失败（保留可滚动元素语义）
+      if (x < 0 || y < 0 || x >= vw || y >= vh) continue;
+      checked++;
+      if (!pointSeesElement(el, x, y)) {
+        var top = document.elementFromPoint(x, y);
+        return { ok: false, occluder: top && top !== el ? top : null };
+      }
+    }
+    return { ok: true, occluder: null, checked: checked };
+  };
+  var findTextHolders = function (scope, want) {
+    if (!scope) return [];
+    var candidates = [];
+    if (scope.nodeType === 1) candidates.push(scope);
+    if (scope.querySelectorAll) {
+      var list = scope.querySelectorAll("p,span,div,li,td,th,button,a,label,h1,h2,h3,h4,h5,h6,strong,em,small");
+      for (var i = 0; i < list.length; i++) candidates.push(list[i]);
+    }
+    var found = [];
+    var wantLen = want.length;
+    for (var j = 0; j < candidates.length; j++) {
+      var el = candidates[j];
+      if (!isVisible(el)) continue;
+      var text = norm(el.innerText || el.textContent || "");
+      if (text.indexOf(want) < 0) continue;
+      if (text.length > Math.max(40, wantLen + 60)) continue;
+      found.push({ el: el, len: text.length });
+    }
+    found.sort(function (a, b) { return a.len - b.len; });
+    return found;
+  };
+  // 同一段文字可能同时出现在弹窗和背后的列表里：只要任意一个承载元素真正绘制可见就算通过；
+  // 全部被遮挡/裁切时给出最接近的承载元素和遮挡者，判定为 layout 失败
+  var inspectPaintedText = function (scope, want) {
+    var holders = findTextHolders(scope, want);
+    if (!holders.length) return { ok: true };
+    var firstFail = null;
+    for (var i = 0; i < holders.length; i++) {
+      var paint = paintCheck(holders[i].el);
+      if (paint.ok) return { ok: true };
+      if (!firstFail) firstFail = { el: holders[i].el, occluder: paint.occluder };
+    }
+    return { ok: false, el: firstFail.el, occluder: firstFail.occluder };
+  };
+
   // 文案高亮尽量框住文字本身（不是整行容器）；跨节点/匹配不到时回退到元素矩形
   var tightTextRect = function (el, text) {
     try {
@@ -767,13 +854,40 @@ const SCRIPT = `(() => {
           sel.dispatchEvent(new Event("change", { bubbles: true }));
           await refreshReady();
         } else if (act === "expectVisible") {
-          var vis = await poll(function () { return { ok: !!findVisible(target) }; }, 6000);
+          var vis = await poll(function () {
+            var e = findVisible(target);
+            if (!e) return { ok: false, present: false };
+            var paint = paintCheck(e);
+            return { ok: paint.ok, present: true, el: e, occluder: paint.occluder };
+          }, 6000);
           if (!vis.ok) {
-            var missVis = suspectTarget(target, rawName);
-            pushFailure(i, "没有看到" + (humanName || "预期的页面内容"), missVis ? "verifier" : "target", matchStats(target) + "；页面文字：" + visibleText().slice(0, 360), similarSpec(target, rawName, false, humanName, readyNote), stepLabel);
+            if (vis.present) {
+              var coverName = vis.occluder && !vis.el.contains(vis.occluder) && !vis.occluder.contains(vis.el)
+                ? (humanElementName(vis.occluder) || "")
+                : "";
+              var layoutSpecs = [{ el: vis.el, kind: "target", label: "未真正显示的位置" }];
+              if (vis.occluder && vis.occluder !== vis.el && !vis.el.contains(vis.occluder)) {
+                layoutSpecs.push({ el: vis.occluder, kind: "overlay", label: "覆盖或裁切它的内容" });
+              }
+              pushFailure(
+                i,
+                (humanName || "目标内容") + "已经渲染，但被其他内容遮挡或裁切，页面上看不到",
+                "layout",
+                matchStats(target) + "；元素位置已渲染，但被其他内容遮挡或裁切" + (coverName ? "（上方被" + coverName + "覆盖）" : ""),
+                layoutSpecs,
+                stepLabel
+              );
+            } else {
+              var missVis = suspectTarget(target, rawName);
+              pushFailure(i, "没有看到" + (humanName || "预期的页面内容"), missVis ? "verifier" : "target", matchStats(target) + "；页面文字：" + visibleText().slice(0, 360), similarSpec(target, rawName, false, humanName, readyNote), stepLabel);
+            }
           }
         } else if (act === "expectHidden") {
-          var hid = await poll(function () { return { ok: !findVisible(target) }; }, 6000);
+          var hid = await poll(function () {
+            var e = findVisible(target);
+            if (!e) return { ok: true };
+            return { ok: !paintCheck(e).ok };
+          }, 6000);
           if (!hid.ok) {
             var still = findVisible(target);
             pushFailure(i, (humanName || "预期内容") + "仍然显示", "assertion", "", still ? [{ el: still, kind: "target", label: (humanName || "预期内容") + "仍然显示" }] : [{ kind: "page", label: (humanName || "预期内容") + "仍然显示" }], stepLabel);
@@ -781,34 +895,56 @@ const SCRIPT = `(() => {
         } else if (act === "expectText") {
           var want = norm(step.contains);
           var tx = await poll(function () {
-            var scope = target && Object.keys(target).length ? findVisible(target) : document.body;
+            var hasTarget = target && Object.keys(target).length;
+            var scope = hasTarget ? findVisible(target) : document.body;
             if (!scope) return { ok: false, text: "", missing: true };
             var text = norm(scope.innerText || scope.textContent || "");
-            return { ok: text.indexOf(want) >= 0, text: text, missing: false };
+            if (text.indexOf(want) < 0) return { ok: false, text: text, missing: false, present: false };
+            var painted = inspectPaintedText(scope, want);
+            if (!painted.ok) return { ok: false, text: text, missing: false, present: true, el: painted.el, occluder: painted.occluder };
+            return { ok: true, text: text, missing: false };
           }, 6000);
           if (!tx.ok) {
-            var missTarget = tx.missing && target && Object.keys(target).length;
-            var txActual = missTarget
-              ? matchStats(target) + "；页面文字：" + visibleText().slice(0, 360)
-              : tx.text ? "实际看到：" + tx.text.slice(0, 360) : "页面文字：" + visibleText().slice(0, 360);
-            var near = findSimilarText(want);
-            var scopeEl = target && Object.keys(target).length ? findVisible(target) : null;
-            var textSpecs;
-            if (near) {
-              textSpecs = [{ el: near.el, kind: "similar", text: near.text, label: "页面相近文案「" + near.text.slice(0, 24) + "」" }];
-            } else if (scopeEl) {
-              textSpecs = [{ el: scopeEl, kind: "scope", label: "该区域未出现文字「" + want.slice(0, 24) + "」" }];
+            if (tx.present && tx.el) {
+              var tCover = tx.occluder && !tx.el.contains(tx.occluder) && !tx.occluder.contains(tx.el)
+                ? (humanElementName(tx.occluder) || "")
+                : "";
+              var tSpecs = [{ el: tx.el, kind: "target", label: "未真正显示的文字位置" }];
+              if (tx.occluder && tx.occluder !== tx.el && !tx.el.contains(tx.occluder)) {
+                tSpecs.push({ el: tx.occluder, kind: "overlay", label: "覆盖或裁切它的内容" });
+              }
+              pushFailure(
+                i,
+                "文字「" + want + "」已经渲染，但被其他内容遮挡或裁切，页面上看不到",
+                "layout",
+                (tx.text ? "实际看到：" + tx.text.slice(0, 360) : "") + (tCover ? "；上方被" + tCover + "覆盖" : "；文字位置被遮挡或裁切"),
+                tSpecs,
+                stepLabel
+              );
             } else {
-              textSpecs = [{ kind: "page", label: (readyNote ? readyNote + "；" : "") + "页面未出现文字「" + want.slice(0, 24) + "」" }];
+              var missTarget = tx.missing && target && Object.keys(target).length;
+              var txActual = missTarget
+                ? matchStats(target) + "；页面文字：" + visibleText().slice(0, 360)
+                : tx.text ? "实际看到：" + tx.text.slice(0, 360) : "页面文字：" + visibleText().slice(0, 360);
+              var near = findSimilarText(want);
+              var scopeEl = target && Object.keys(target).length ? findVisible(target) : null;
+              var textSpecs;
+              if (near) {
+                textSpecs = [{ el: near.el, kind: "similar", text: near.text, label: "页面相近文案「" + near.text.slice(0, 24) + "」" }];
+              } else if (scopeEl) {
+                textSpecs = [{ el: scopeEl, kind: "scope", label: "该区域未出现文字「" + want.slice(0, 24) + "」" }];
+              } else {
+                textSpecs = [{ kind: "page", label: (readyNote ? readyNote + "；" : "") + "页面未出现文字「" + want.slice(0, 24) + "」" }];
+              }
+              pushFailure(
+                i,
+                tx.missing ? ("找不到要检查的内容" + (humanName || "")) : ("没有看到文字「" + want + "」"),
+                tx.missing ? (visibleText().indexOf(want) >= 0 ? "verifier" : "target") : "assertion",
+                txActual,
+                textSpecs,
+                stepLabel
+              );
             }
-            pushFailure(
-              i,
-              tx.missing ? ("找不到要检查的内容" + (humanName || "")) : ("没有看到文字「" + want + "」"),
-              tx.missing ? (visibleText().indexOf(want) >= 0 ? "verifier" : "target") : "assertion",
-              txActual,
-              textSpecs,
-              stepLabel
-            );
           }
         } else if (act === "expectCount") {
           var cnt = await poll(function () {

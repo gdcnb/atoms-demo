@@ -404,3 +404,32 @@ test("CSS 定位器校验：拒绝编造的 #rec，接受真实存在的 #recLis
   assert.equal(issues.length, 1);
   assert.match(issues[0], /#rec/);
 });
+
+
+test("不完整报告（定向验证提前结束）保持 blocked，人工关闭也不能放行", () => {
+  const report = sanitizeVerificationReport({
+    ok: true,
+    incomplete: true,
+    checks: [
+      { id: "open", title: "打开", kind: "generic", status: "passed" },
+      { id: "flow-a", title: "A", kind: "flow", flowId: "a", status: "failed", code: "layout", detail: "「手机」已经渲染，但被其他内容遮挡或裁切" },
+    ],
+  });
+  assert.equal(report.incomplete, true);
+  assert.equal(report.verdict, "blocked");
+  assert.equal(report.ok, false);
+  assert.equal(report.checks[1].code, "layout");
+  const waived = applyWaivers(report, ["flow-a"], 1);
+  assert.equal(waived.verdict, "blocked");
+  assert.equal(waived.ok, false);
+  const passedButIncomplete = sanitizeVerificationReport({
+    ok: true,
+    incomplete: true,
+    checks: [
+      { id: "open", title: "打开", kind: "generic", status: "passed" },
+      { id: "flow-a", title: "A", kind: "flow", flowId: "a", status: "passed" },
+    ],
+  });
+  assert.equal(passedButIncomplete.verdict, "blocked");
+  assert.equal(passedButIncomplete.incomplete, true);
+});

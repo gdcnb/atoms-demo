@@ -50,7 +50,7 @@ export type CompileResult = {
   note?: string;
 };
 
-export type FailureCode = "target" | "overlay" | "assertion" | "app-error" | "timeout" | "verifier" | "unknown";
+export type FailureCode = "target" | "overlay" | "assertion" | "layout" | "app-error" | "timeout" | "verifier" | "unknown";
 
 export type CheckVisualHighlight = {
   x: number;
@@ -98,6 +98,8 @@ export type VerificationReport = {
   flowsCount: number;
   checks: VerificationCheck[];
   note?: string;
+  // 定向验证只跑了重点流程，剩余检查尚未运行；不完整报告不能保存版本
+  incomplete?: boolean;
 };
 
 const ID_RE = /^[a-zA-Z0-9_-]{1,40}$/;
@@ -592,7 +594,7 @@ export function sanitizeVerificationReport(value: unknown): VerificationReport |
     const errors = Array.isArray(item.errors)
       ? item.errors.filter((e): e is string => typeof e === "string").slice(0, 5).map((e) => e.slice(0, 300))
       : undefined;
-    const code = item.code === "target" || item.code === "overlay" || item.code === "assertion" || item.code === "app-error" || item.code === "timeout" || item.code === "verifier"
+    const code = item.code === "target" || item.code === "overlay" || item.code === "assertion" || item.code === "layout" || item.code === "app-error" || item.code === "timeout" || item.code === "verifier"
       ? item.code
       : undefined;
     const rawWaived = item.waived && typeof item.waived === "object" ? (item.waived as Record<string, unknown>) : null;
@@ -611,13 +613,15 @@ export function sanitizeVerificationReport(value: unknown): VerificationReport |
       ...(waived ? { waived } : {}),
     });
   }
-  const verdict = computeVerdict(checks);
+  const incomplete = source.incomplete === true;
+  const verdict = incomplete ? "blocked" : computeVerdict(checks);
   return {
     ok: verdict === "passed",
     verdict,
     durationMs: typeof source.durationMs === "number" && Number.isFinite(source.durationMs) ? Math.max(0, Math.round(source.durationMs)) : 0,
     flowsCount: typeof source.flowsCount === "number" && Number.isInteger(source.flowsCount) ? Math.min(MAX_FLOWS, Math.max(0, source.flowsCount)) : 0,
     checks,
+    ...(incomplete ? { incomplete: true } : {}),
     ...(typeof source.note === "string" && source.note.trim() ? { note: source.note.slice(0, 300) } : {}),
   };
 }
@@ -631,7 +635,7 @@ export function applyWaivers(report: VerificationReport, checkIds: string[], at 
       ? { ...check, waived: { at } }
       : check
   ));
-  const verdict = computeVerdict(checks);
+  const verdict = report.incomplete ? "blocked" : computeVerdict(checks);
   return { ...report, checks, verdict, ok: verdict === "passed" };
 }
 

@@ -51,6 +51,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     : null;
   const base = incoming || (candidate.report && sanitizeVerificationReport(candidate.report));
   if (!base) return Response.json({ error: "验收结果格式不正确" }, { status: 400 });
+  if (base.incomplete) {
+    return Response.json({ error: "自动验收尚未完成全部流程，不能保存版本或人工关闭" }, { status: 422 });
+  }
   const report = applyWaivers(base, waiveIds);
 
   const regression = (candidate.kind === "modify" || candidate.kind === "fix") && hasRegressionFailure(report, candidate.flows);
