@@ -226,6 +226,7 @@ def scenario_stuck_loading(browser):
     ctx, page = new_page(browser)
     try:
         pid = create_project(page, "持续加载应用")
+        page.on("dialog", lambda d: d.accept())
         page.goto("about:blank")
         page.goto(BASE + "/#" + pid)
         page.get_by_role("button", name="直接生成").click()
@@ -242,11 +243,24 @@ def scenario_stuck_loading(browser):
             page.wait_for_timeout(120)
         assert d is not None and any(r["kind"] == "generate" and r["status"] == "failed" for r in d["runs"]), d
         assert d["versions"] == [], d["versions"]
-        assert not saw_manual, "不可用页面不应展示人工验证按钮"
+        assert saw_manual, "人工验证兜底入口应在自动验收期间可用"
         failed = [r for r in d["runs"] if r["kind"] == "generate"][-1]
         assert "页面一直停留在加载中" in failed["error"], failed["error"]
-        assert page.locator('[data-manual-verify="1"]:visible').count() == 0
-        print("8. stuck loading page judged unavailable; manual verification button never shown")
+        # 自动验收判不可用但不自动保存；失败卡片仍可人工接管（硬检查失败需确认）
+        save_btn = page.locator(f'[data-manual-save="{failed["id"]}"]')
+        save_btn.wait_for(timeout=5000)
+        save_btn.click()
+        d = wait_project(
+            page, pid,
+            lambda x: len(x["versions"]) == 1 and all(r["status"] != "running" for r in x["runs"]),
+            timeout=15000,
+        )
+        v1 = d["versions"][0]
+        assert v1["verification"].get("manual", {}).get("state") == "pending", v1["verification"]
+        assert v1["verification"]["verdict"] == "partial", v1["verification"]
+        open_check = [c for c in v1["verification"]["checks"] if c["id"] == "open"][0]
+        assert open_check["status"] == "failed" and not open_check.get("waived"), open_check
+        print("8. stuck loading judged auto-unavailable; manual verification fallback saved pending version after confirm")
     finally:
         ctx.close()
 
@@ -323,6 +337,151 @@ def scenario_manual_verification(browser):
     finally:
         ctx.close()
 
+
+def scenario_focused_manual_verify(browser):
+    ctx, page = new_page(browser)
+    try:
+        # 二次修改只涉及目标条件：首候选失败后进入定向验证（只跑 open + 失败流程），
+        # 人工验证仍应可用并保存“人工验证中”版本（缺失的已有流程补未执行占位）
+        pid = create_project(page, "无改善应用")
+        generate_first(page, pid)
+        page.get_by_placeholder("描述要修改的地方").fill("把目标文字改对")
+        page.get_by_role("button", name="发送").click()
+        d = wait_project(
+            page, pid,
+            lambda x: any(
+                r["kind"] == "modify"
+                and (r.get("latestCandidate") or {}).get("attempt") == 1
+                for r in x["runs"]
+            ) and any(r["status"] == "running" for r in x["runs"]),
+            timeout=60000,
+        )
+        run = [r for r in d["runs"] if r["kind"] == "modify"][-1]
+        assert run["latestCandidate"]["attempt"] == 1, run
+        # 给客户端接收修复候选并启动定向验证留出时间（目标流程失败前会等待数秒）
+        page.wait_for_timeout(700)
+        manual_btn = page.locator('[data-manual-verify="1"]:visible').first
+        manual_btn.wait_for(timeout=10000)
+        manual_btn.click()
+        d = wait_project(
+            page, pid,
+            lambda x: len(x["versions"]) == 2 and all(r["status"] != "running" for r in x["runs"]),
+            timeout=20000,
+        )
+        v2 = d["versions"][1]
+        assert v2["verification"].get("manual", {}).get("state") == "pending", v2["verification"]
+        assert v2["verification"]["verdict"] == "partial", v2["verification"]
+        assert "人工验证中" in v2["summary"], v2["summary"]
+        title_check = [c for c in v2["verification"]["checks"] if c.get("flowId") == "title"][0]
+        assert title_check["status"] == "skipped" and not title_check.get("waived"), title_check
+        assert "无关改动" in v2["html"], v2["html"]
+        run = [r for r in d["runs"] if r["kind"] == "modify"][-1]
+        assert run["status"] == "succeeded", run
+        page.locator('[data-confirm-manual="1"]').click()
+        d = wait_project(
+            page, pid,
+            lambda x: x["versions"][1]["verification"].get("manual", {}).get("state") == "confirmed",
+            timeout=15000,
+        )
+        assert d["versions"][1]["verification"]["verdict"] == "passed", d["versions"][1]["verification"]
+        print("11. focused modify verification allowed manual fallback; missing regression flows saved as skipped placeholders")
+    finally:
+        ctx.close()
+
+
+def scenario_repair_wait_manual_verify(browser):
+    ctx, page = new_page(browser)
+    try:
+        # 修复模型生成期间点击人工验证：立即保存上一候选、中止在途修复，迟到结果不能覆盖版本/任务状态
+        pid = create_project(page, "无改善应用")
+        generate_first(page, pid)
+        page.get_by_placeholder("描述要修改的地方").fill("把目标文字改对（慢速修复）")
+        page.get_by_role("button", name="发送").click()
+        page.get_by_text("正在根据未通过的 1 项检查修复").first.wait_for(timeout=40000)
+        manual_btn = page.locator('[data-manual-verify="1"]:visible').first
+        manual_btn.wait_for(timeout=5000)
+        manual_btn.click()
+        d = wait_project(
+            page, pid,
+            lambda x: len(x["versions"]) == 2 and all(r["status"] != "running" for r in x["runs"]),
+            timeout=20000,
+        )
+        v2 = d["versions"][1]
+        assert v2["verification"].get("manual", {}).get("state") == "pending", v2["verification"]
+        assert "人工验证中" in v2["summary"], v2["summary"]
+        assert "无关改动" in v2["html"], v2["html"]
+        run = [r for r in d["runs"] if r["kind"] == "modify"][-1]
+        assert run["status"] == "succeeded", run
+        title_check = [c for c in v2["verification"]["checks"] if c.get("flowId") == "title"][0]
+        assert title_check["status"] == "passed", title_check
+        # 慢速修复请求稍后结束也不能再产出候选、覆盖版本或把 run 改回 failed
+        page.wait_for_timeout(1800)
+        d2 = detail_of(page, pid)
+        assert len(d2["versions"]) == 2, d2["versions"]
+        assert [r for r in d2["runs"] if r["kind"] == "modify"][-1]["status"] == "succeeded", d2["runs"]
+        assert d2["versions"][1]["html"] == v2["html"], "迟到修复不应覆盖已保存的人工验证版本"
+        print("12. manual verification during repair wait saved previous candidate and cancelled in-flight repair")
+    finally:
+        ctx.close()
+
+
+def scenario_failed_run_manual_fallback(browser):
+    ctx, page = new_page(browser)
+    try:
+        # 自动修复最终失败后（刷新页面仍在）可人工验证保存；已有更新版本时保存前提示
+        pid = create_project(page, "无改善应用")
+        d = generate_first(page, pid)
+        v1_id = d["versions"][0]["id"]
+        page.get_by_placeholder("描述要修改的地方").fill("把目标文字改对")
+        page.get_by_role("button", name="发送").click()
+        d = wait_project(
+            page, pid,
+            lambda x: any(r["kind"] == "modify" and r["status"] == "failed" for r in x["runs"])
+            and all(r["status"] != "running" for r in x["runs"]) and x.get("pendingCandidate") is None,
+            timeout=100000,
+        )
+        failed_run = [r for r in d["runs"] if r["kind"] == "modify"][-1]
+        assert failed_run["status"] == "failed" and len(d["versions"]) == 1, failed_run
+        assert (failed_run.get("latestCandidate") or {}).get("status") == "failed", failed_run
+        # 回滚产生一个更新版本（当前版本不再是失败候选的基础版本），刷新后入口仍应存在
+        status = page.evaluate(
+            """async ([pid, vid]) => {
+                const r = await fetch(`/api/projects/${pid}/rollback`, {
+                    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ versionId: vid })
+                });
+                return r.status;
+            }""",
+            [pid, v1_id],
+        )
+        assert status in (200, 201), status
+        page.reload()
+        save_btn = page.locator(f'[data-manual-save="{failed_run["id"]}"]')
+        save_btn.wait_for(timeout=10000)
+        dialogs = []
+        page.on("dialog", lambda dlg: (dialogs.append(dlg.message), dlg.accept()))
+        save_btn.click()
+        d = wait_project(
+            page, pid,
+            lambda x: len(x["versions"]) == 3 and all(r["status"] != "running" for r in x["runs"]),
+            timeout=20000,
+        )
+        assert any("更新的版本" in message for message in dialogs), dialogs
+        v3 = d["versions"][2]
+        assert v3["verification"].get("manual", {}).get("state") == "pending", v3["verification"]
+        assert "人工验证中" in v3["summary"], v3["summary"]
+        assert "无关改动" in v3["html"], v3["html"]
+        assert d["project"]["current_version_id"] == v3["id"], d["project"]
+        page.locator('[data-confirm-manual="1"]').click()
+        d = wait_project(
+            page, pid,
+            lambda x: x["versions"][2]["verification"].get("manual", {}).get("state") == "confirmed",
+            timeout=15000,
+        )
+        assert d["versions"][2]["verification"]["verdict"] == "passed", d["versions"][2]["verification"]
+        print("13. failed modify run kept manual fallback after refresh and newer version; confirmed as manual version")
+    finally:
+        ctx.close()
+
 SCENARIOS = [
     scenario("progressive-condition", "目标条件部分改善 + 历史遗留失败不阻塞保存", scenario_progressive_condition),
     scenario("candidate-escalation", "三次候选升级：诊断 + 增强模型换实现", scenario_candidate_escalation),
@@ -331,9 +490,12 @@ SCENARIOS = [
     scenario("token-budget", "每轮 token 预算上限触发停止", scenario_token_budget),
     scenario("no-improvement-restart", "无改善候选丢弃并从当前版本重新开始", scenario_no_improvement_restart),
     scenario("placeholder-script", "占位脚本被静态校验拦截并重试", scenario_placeholder_script),
-    scenario("stuck-loading", "持续加载判不可用且不展示人工验证", scenario_stuck_loading),
+    scenario("stuck-loading", "持续加载判自动不可用但仍可人工验证兜底", scenario_stuck_loading),
     scenario("setup-blocked", "前置失败阻塞依赖流程", scenario_setup_blocked),
     scenario("manual-verification", "人工验证保存并确认等价全部人工关闭", scenario_manual_verification),
+    scenario("focused-manual-verify", "修改定向验证期间人工验证兜底", scenario_focused_manual_verify),
+    scenario("repair-wait-manual-verify", "修复等待期间人工验证并中止在途修复", scenario_repair_wait_manual_verify),
+    scenario("failed-run-manual-fallback", "自动修复失败后刷新仍可人工验证（已有版本提示）", scenario_failed_run_manual_fallback),
 ]
 
 if __name__ == "__main__":

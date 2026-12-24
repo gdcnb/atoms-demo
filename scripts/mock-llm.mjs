@@ -773,7 +773,12 @@ http.createServer(async (req, res) => {
       if (allUser.includes("手机2")) return sse(res, stagedPage({ done: true }));
       return sse(res, stagedPage({ aCovered: true, bCovered: true, aText: "手机2" }));
     }
-    if (allUser.includes("无改善应用")) return sse(res, noImprovePage("不对", "<p>无关改动</p>"));
+    if (allUser.includes("无改善应用")) {
+      if (allUser.includes("慢速修复")) {
+        return slowSse(req, res, noImprovePage("不对", `<p>无关改动</p><!--${"缓慢生成".repeat(220)}-->`), 120);
+      }
+      return sse(res, noImprovePage("不对", "<p>无关改动</p>"));
+    }
     if (allUser.includes("前置阻塞应用")) return sse(res, setupBlockedPage());
     if (allUser.includes("持续加载应用")) return sse(res, stuckLoadingPage());
     if (allUser.includes("占位脚本应用")) return sse(res, placeholderFixedPage);

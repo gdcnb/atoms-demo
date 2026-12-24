@@ -185,7 +185,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     const tried = ledger
       ? ledger.split("\n").filter((line) => line.startsWith("尝试")).map((line) => line.split("｜").slice(0, 4).join("｜")).slice(-3).join("；")
       : "";
-    const message = `自动验收连续 ${candidate.attempt + 1} 次未通过，已保留当前版本。${sameFailure ? "修复后仍是相同的失败，可能不是应用问题，请手动验证并关闭误报项或继续反馈。" : ""}${conditionLine}${tried ? `已尝试：${tried}。` : ""}${failureSummary}${condition ? "如仍无法确认，请手动验证并关闭误报项，或补充具体现象。" : ""}`.slice(0, 1200);
+    const message = `自动验收连续 ${candidate.attempt + 1} 次未通过，已保留当前版本。可点击「人工验证并保存」保留当前候选并手动走查。${sameFailure ? "修复后仍是相同的失败，可能不是应用问题，请手动验证并关闭误报项或继续反馈。" : ""}${conditionLine}${tried ? `已尝试：${tried}。` : ""}${failureSummary}${condition ? "如仍无法确认，请手动验证并关闭误报项，或补充具体现象。" : ""}`.slice(0, 1200);
     failRun(runId, message);
     return Response.json({ error: message, final: true }, { status: 422 });
   }
@@ -257,6 +257,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       for (const flow of conditionFlows) {
         if (!flows.some((item) => item.id === flow.id)) flows.push({ ...flow, source: "requested" as const });
       }
+      // 用户在修复生成期间选择人工验证时，任务已中止并保存了上一个候选，不能再写入新候选
+      if (abortController.signal.aborted) throw new Error("已停止生成");
       const next = saveCandidate({
         runId,
         projectId: run.project_id,

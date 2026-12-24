@@ -18,9 +18,8 @@ export type VerifyOptions = {
   conditionOnly?: boolean;
   // 验收小窗里的“终止”按钮：人工看到问题时立即中止本次自动验收
   onStop?: () => void;
-  // 验收小窗里的“人工验证”按钮：候选可用但自检异常时，停止自检并交由人工走查保存
-  onManualVerify?: () => void;
-  manualVerifyAllowed?: (checks: VerificationCheck[]) => boolean;
+  // 验收小窗里的“人工验证”按钮：随时可接管当前候选并交由人工走查保存；携带点击时的检查快照
+  onManualVerify?: (checks: VerificationCheck[]) => void;
   onProgress?: (event: Progress) => void;
   signal?: AbortSignal;
 };
@@ -425,11 +424,12 @@ async function boot(
 export async function verifyCandidate(options: VerifyOptions): Promise<VerificationReport> {
   const started = Date.now();
   const checks: VerificationCheck[] = [];
-  const { html, flows, projectData, onProgress, onStop, onManualVerify, manualVerifyAllowed, signal, conditionOnly } = options;
+  const { html, flows, projectData, onProgress, onStop, onManualVerify, signal, conditionOnly } = options;
   let active: FrameSession | null = null;
   const mounted: FrameSession[] = [];
   const aborted = () => Boolean(signal?.aborted);
-  const stage = new VerifyStage(onStop, onManualVerify);
+  let manualSnapshot: VerificationCheck[] = [];
+  const stage = new VerifyStage(onStop, onManualVerify ? () => onManualVerify([...manualSnapshot]) : undefined);
   // 人工终止要立即生效：销毁所有验收 iframe，让正在等待探针/轮询的命令马上结束
   const onAbort = () => {
     for (const session of mounted) session.destroy();
@@ -455,9 +455,10 @@ export async function verifyCandidate(options: VerifyOptions): Promise<Verificat
   };
 
   const updateStageManual = (runningCheck?: VerificationCheck) => {
-    const visible = Boolean(onManualVerify && manualVerifyAllowed) && Boolean(manualVerifyAllowed?.([...checks, ...(runningCheck ? [runningCheck] : [])]));
-    stage.setManualVerifyVisible(visible);
+    manualSnapshot = [...checks, ...(runningCheck ? [runningCheck] : [])];
+    stage.setManualVerifyVisible(Boolean(onManualVerify));
   };
+  updateStageManual();
   const emit = (check: VerificationCheck) => {
     checks.push(check);
     updateStageManual();

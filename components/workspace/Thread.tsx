@@ -29,6 +29,8 @@ type Props = {
   onWaiveCheck?: (context: { runId?: string; versionId?: string }, check: VerificationCheck) => void;
   onManualVerify?: (context: { runId?: string; versionId?: string }) => void;
   onStartManualVerify?: () => void;
+  onManualSaveRun?: (run: Run) => void;
+  manualSavingRunId?: string | null;
   waivingCheckId?: string | null;
   onStop?: () => void;
 };
@@ -59,6 +61,8 @@ export default function Thread({
   onWaiveCheck,
   onManualVerify,
   onStartManualVerify,
+  onManualSaveRun,
+  manualSavingRunId,
   waivingCheckId,
   onStop,
 }: Props) {
@@ -186,6 +190,10 @@ export default function Thread({
           onWaiveCheck={onWaiveCheck ? (check) => onWaiveCheck({ runId: block.run.id, versionId: block.version?.id }, check) : undefined}
           onManualVerify={onManualVerify ? () => onManualVerify({ runId: block.run.id, versionId: block.version?.id }) : undefined}
           onStartManualVerify={block.run.status === "running" ? onStartManualVerify : undefined}
+          onManualSave={onManualSaveRun && block.run.status === "failed" && block.run.latestCandidate && block.run.latestCandidate.status !== "passed"
+            ? () => onManualSaveRun(block.run)
+            : undefined}
+          manualSavingRun={manualSavingRunId === block.run.id}
           waivingCheckId={waivingCheckId}
           onStop={onStop}
         />

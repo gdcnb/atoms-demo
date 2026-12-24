@@ -531,7 +531,8 @@ export function cssSelectorIssues(flows: AcceptanceFlow[], html: string): string
 export function computeVerdict(checks: VerificationCheck[], manual?: ManualVerification): Verdict {
   const openFailed = (c: VerificationCheck) => c.status === "failed" && !c.waived;
   const hardFailed = checks.some((c) => (c.kind === "generic" || c.kind === "infra") && openFailed(c));
-  if (manual?.state === "pending") return hardFailed ? "blocked" : "partial";
+  // 人工验证中：明确由用户接管，即使自动硬检查失败也不标自动不可用，等待人工走查确认
+  if (manual?.state === "pending") return "partial";
   if (hardFailed) return "blocked";
   const flows = checks.filter((c) => c.kind === "flow");
   const confirmedFlow = (c: VerificationCheck) => Boolean(c.waived) && (c.status === "failed" || c.status === "skipped");
@@ -594,8 +595,8 @@ function failedIdsAndFlows(report: VerificationReport | null | undefined) {
   return { ids, flows };
 }
 
-// 人工验证按钮可用性：页面必须确认能打开、基础硬检查未失败、已有功能回归检查已通过且没有新增破坏。
-// 返回 null 表示可用；否则返回不可用原因（界面隐藏按钮，服务端拒绝人工保存）。
+// 自动验收对人工验证的提示：汇总当前不可用/失败/证据缺失的原因。
+// 仅用于界面提示与二次确认；人工验证是兜底通道，不再以此隐藏按钮或拒绝保存。
 export function manualVerifyBlockReason(input: {
   kind: string;
   flows: AcceptanceFlow[];
@@ -907,7 +908,11 @@ export function applyWaivers(report: VerificationReport, checkIds: string[], at 
 
 // 人工验证保存时的报告：保留已跑出的部分检查，其余流程标为未执行，整体状态为“人工验证中”
 export function buildManualPendingReport(checks: VerificationCheck[], flows: AcceptanceFlow[], requestedAt = Date.now()): VerificationReport {
-  const next = checks.map((check) => ({ ...check }));
+  const next = checks.map((check) => (
+    check.status === "running"
+      ? { ...check, status: "skipped" as const, detail: check.detail || "人工验证：已停止自动验收" }
+      : { ...check }
+  ));
   const ids = new Set(next.map((check) => check.id));
   const flowIds = new Set(next.map((check) => check.flowId).filter((id): id is string => Boolean(id)));
   for (const flow of flows) {

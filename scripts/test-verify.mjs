@@ -621,7 +621,7 @@ test("前置步骤签名：忽略输入值/期望文案，只保留共用的前�
   assert.notEqual(setupStageKey(flowA, 1), setupStageKey(flowA, 2));
 });
 
-test("人工验证边界：可用判定、待确认报告与确认等价全部人工关闭", () => {
+test("人工验证提示：自动验收问题可汇总，但待确认报告与确认等价全部人工关闭", () => {
   const flows = [
     { id: "existing", title: "已有功能", source: "existing", steps: [{ act: "expectText", contains: "ok" }] },
     { id: "added", title: "新增功能", source: "added", steps: [{ act: "expectText", contains: "new" }] },
@@ -631,7 +631,7 @@ test("人工验证边界：可用判定、待确认报告与确认等价全部�
     steps: [{ act: "expectText", contains: "ok" }],
   };
   const openPassed = { id: "open", title: "打开", kind: "generic", status: "passed" };
-  // 页面没确认打开 / 通用硬检查失败 / 已有功能回归失败：都不可人工验证
+  // 页面没确认打开 / 通用硬检查失败 / 已有功能回归失败：自动验收给出提示（不再作为保存门禁）
   assert.match(manualVerifyBlockReason({ kind: "modify", flows, checks: [{ ...openPassed, status: "failed" }] }) ?? "", /无法正常打开/);
   assert.match(manualVerifyBlockReason({ kind: "modify", flows, checks: [openPassed, { id: "slow", title: "慢", kind: "generic", status: "failed" }] }) ?? "", /不可用/);
   const existingFailed = { id: "flow-existing", title: "已有功能", kind: "flow", flowId: "existing", status: "failed" };
@@ -653,6 +653,38 @@ test("人工验证边界：可用判定、待确认报告与确认等价全部�
   assert.equal(confirmed.manual?.state, "confirmed");
   assert.equal(confirmed.verdict, "passed");
   assert.ok(confirmed.checks.filter((c) => c.kind === "flow").every((c) => c.waived?.note === "人工验证确认正常"));
+});
+
+test("人工验证兜底：空检查/未完成检查也能生成待确认报告并人工确认通过", () => {
+  const flows = [
+    { id: "existing", title: "已有功能", source: "existing", steps: [{ act: "expectText", contains: "ok" }] },
+    { id: "requested", title: "目标条件", source: "requested", steps: [{ act: "expectText", contains: "fixed" }] },
+  ];
+  // 自动验收还没跑出任何检查：所有流程补未执行占位，仍可进入人工验证
+  const emptyPending = buildManualPendingReport([], flows, 1000);
+  assert.equal(emptyPending.manual?.state, "pending");
+  assert.equal(emptyPending.verdict, "partial");
+  assert.equal(emptyPending.ok, false);
+  assert.equal(emptyPending.checks.length, 2);
+  assert.ok(emptyPending.checks.every((c) => c.kind === "flow" && c.status === "skipped"));
+  const emptyConfirmed = applyManualConfirmation(emptyPending, 2000);
+  assert.equal(emptyConfirmed.verdict, "passed");
+  assert.ok(emptyConfirmed.checks.every((c) => c.waived?.note === "人工验证确认正常"));
+
+  // 自动硬检查失败 + 流程失败 + 运行中检查：人工验证中统一按 partial，确认正常等价全部人工关闭
+  const checks = [
+    { id: "open", title: "打开", kind: "generic", status: "failed", detail: "页面打不开" },
+    { id: "flow-existing", title: "已有功能", kind: "flow", flowId: "existing", status: "failed", detail: "自动验收失败" },
+    { id: "flow-requested", title: "目标条件", kind: "flow", flowId: "requested", status: "running" },
+  ];
+  const pending = buildManualPendingReport(checks, flows, 1000);
+  assert.equal(pending.verdict, "partial");
+  assert.equal(pending.checks.find((c) => c.id === "flow-requested")?.status, "skipped");
+  assert.ok(pending.checks.some((c) => c.id === "open" && c.status === "failed"));
+  const confirmed = applyManualConfirmation(pending, 2000);
+  assert.equal(confirmed.verdict, "passed");
+  assert.equal(confirmed.checks.find((c) => c.id === "open")?.waived?.note, "人工验证确认正常");
+  assert.equal(confirmed.checks.find((c) => c.id === "flow-existing")?.waived?.note, "人工验证确认正常");
 });
 
 test("前置失败阻塞流程：未执行流程计为 partial/blocked 而不是静默通过", () => {

@@ -9,5 +9,14 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
   if (!run) return Response.json({ error: "任务不存在" }, { status: 404 });
   const candidate = getCandidate(runId);
   if (!candidate) return Response.json({ error: "没有候选版本" }, { status: 404 });
-  return Response.json({ id: candidate.id, html: candidate.html, kind: candidate.kind, title: "" });
+  return Response.json({
+    id: candidate.id,
+    html: candidate.html,
+    kind: candidate.kind,
+    title: "",
+    flows: candidate.flows,
+    attempt: candidate.attempt,
+    status: candidate.status,
+    baseVersionId: candidate.base_version_id ?? null,
+  });
 }

@@ -18,6 +18,11 @@ export type Run = {
   error: string | null;
   created_at: number;
   verification?: VerificationReport | null;
+  latestCandidate?: {
+    id: string;
+    attempt: number;
+    status: "pending" | "passed" | "failed";
+  } | null;
 };
 
 export type Version = {

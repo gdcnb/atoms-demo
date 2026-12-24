@@ -18,8 +18,8 @@ Next.js 16（App Router，已开启 `cacheComponents`）+ TypeScript + Tailwind 
     pnpm test:e2e:changed      # 按 git 改动选 e2e（受影响脚本 + smoke）
     pnpm test:e2e:smoke        # 9 个核心链路场景
     pnpm test:e2e:l1           # L1：按改动选测（提交/push 默认档，见 docs/testing-gates.md）
-    pnpm test:e2e:l2           # L2：全量 50 个场景（合并 dev→main / 部署前必须）
-    pnpm test:e2e              # 全量 50 个场景；支持 --list/--only/--grep/--failed/--level 等，见 --help
+    pnpm test:e2e:l2           # L2：全量 53 个场景（合并 dev→main / 部署前必须）
+    pnpm test:e2e              # 全量 53 个场景；支持 --list/--only/--grep/--failed/--level 等，见 --help
     bash scripts/install-hooks.sh   # 安装测试门禁钩子（pre-commit=L0，pre-push=L1；每人一次）
 服务器更新（2 核 2G）：
     npm run deploy

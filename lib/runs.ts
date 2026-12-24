@@ -74,6 +74,14 @@ export function unregisterRun(runId: string) {
   activeRuns().delete(runId);
 }
 
+// 只中止在途的模型/修复流，不改写数据库状态；供人工验证接管时先停掉自动修复
+export function abortActiveRun(runId: string) {
+  const controller = activeRuns().get(runId);
+  if (!controller) return false;
+  controller.abort();
+  return true;
+}
+
 export function cancelRun(ownerId: string, runId: string) {
   const db = getDb();
   const row = db.prepare(
@@ -168,6 +176,10 @@ export function saveCandidate(input: {
   return {
     id, ...input, status: "pending" as const, report: null, created_at: now, updated_at: now,
   };
+}
+
+export function getVersionByRunId(runId: string) {
+  return getDb().prepare("SELECT id, seq FROM versions WHERE run_id = ? ORDER BY seq DESC LIMIT 1").get(runId) as { id: string; seq: number } | undefined;
 }
 
 export function getCandidate(runId: string, candidateId?: string): CandidateRecord | undefined {
@@ -426,7 +438,8 @@ export function rollbackVersion(ownerId: string, projectId: string, versionId: s
 
 export function failRun(runId: string, message: string) {
   const db = getDb();
-  db.prepare("UPDATE runs SET status = 'failed', error = ? WHERE id = ?").run(message, runId);
+  // 已被人工验证/正常保存为 succeeded 的任务不再被迟到的生成/修复异常覆盖
+  db.prepare("UPDATE runs SET status = 'failed', error = ? WHERE id = ? AND status = 'running'").run(message, runId);
   db.prepare("UPDATE candidates SET status = 'failed', updated_at = ? WHERE run_id = ? AND status = 'pending'").run(Date.now(), runId);
 }
 

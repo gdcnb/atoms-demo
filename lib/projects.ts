@@ -92,13 +92,29 @@ export function getProject(ownerId: string, id: string) {
         COALESCE(
           (SELECT vc.report FROM versions v JOIN version_checks vc ON vc.version_id = v.id WHERE v.run_id = r.id LIMIT 1),
           (SELECT c.report FROM candidates c WHERE c.run_id = r.id ORDER BY c.attempt DESC, c.created_at DESC LIMIT 1)
-        ) AS verification
+        ) AS verification,
+        (SELECT c.id FROM candidates c WHERE c.run_id = r.id ORDER BY c.attempt DESC, c.created_at DESC LIMIT 1) AS latest_candidate_id,
+        (SELECT c.attempt FROM candidates c WHERE c.run_id = r.id ORDER BY c.attempt DESC, c.created_at DESC LIMIT 1) AS latest_candidate_attempt,
+        (SELECT c.status FROM candidates c WHERE c.run_id = r.id ORDER BY c.attempt DESC, c.created_at DESC LIMIT 1) AS latest_candidate_status
       FROM runs r WHERE r.project_id = ? ORDER BY r.created_at, r.rowid
     `)
     .all(id)
     .map((run) => {
-      const { verification: raw, ...rest } = run;
-      return { ...rest, steps: parseSteps(run.steps), verification: parseReport(raw) };
+      const {
+        verification: raw,
+        latest_candidate_id: candidateId,
+        latest_candidate_attempt: candidateAttempt,
+        latest_candidate_status: candidateStatus,
+        ...rest
+      } = run as Record<string, unknown>;
+      return {
+        ...rest,
+        steps: parseSteps(run.steps),
+        verification: parseReport(raw),
+        latestCandidate: candidateId
+          ? { id: String(candidateId), attempt: Number(candidateAttempt ?? 0), status: String(candidateStatus ?? "pending") }
+          : null,
+      };
     });
   const currentVersionId = (project as { current_version_id?: string | null }).current_version_id ?? null;
   const draft = getWorkingDraft(id, currentVersionId);

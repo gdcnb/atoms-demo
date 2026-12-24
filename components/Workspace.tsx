@@ -24,7 +24,7 @@ import type {
 } from "./workspace/types";
 import { cn } from "./workspace/utils";
 import { verifyCandidate } from "@/lib/verify/runner";
-import { conditionProgress, hasNewBreakage, hasRegressionFailure, manualVerifyBlockReason, type VerificationCheck, type VerificationReport } from "@/lib/verify/spec";
+import { conditionProgress, hasNewBreakage, hasRegressionFailure, type VerificationCheck, type VerificationReport } from "@/lib/verify/spec";
 
 type OnEvent = (event: string, data: Record<string, unknown>) => void;
 
@@ -62,6 +62,8 @@ export default function Workspace() {
   const [waivingCheckId, setWaivingCheckId] = useState<string | null>(null);
   const [confirmingManual, setConfirmingManual] = useState(false);
   const [manualCandidate, setManualCandidate] = useState<{ runId: string; html: string } | null>(null);
+  const [manualSavingId, setManualSavingId] = useState<string | null>(null);
+  const [manualSavingRunId, setManualSavingRunId] = useState<string | null>(null);
   const [showCode, setShowCode] = useState(false);
   const [rollbackTarget, setRollbackTarget] = useState<Version | null>(null);
   const [previewNonce, setPreviewNonce] = useState(0);
@@ -79,6 +81,8 @@ export default function Workspace() {
   const activeCandidateRef = useRef<CandidatePayload | null>(null);
   const verificationProgressRef = useRef<VerificationCheck[]>([]);
   const manualRequestRef = useRef<{ candidateId: string; checks: VerificationCheck[] } | null>(null);
+  const repairWaitRef = useRef<{ runId: string; candidate: CandidatePayload; checks: VerificationCheck[] } | null>(null);
+  const manualSavedRef = useRef<{ runId: string; candidateId: string; promise: Promise<{ ok: boolean; message?: string }> } | null>(null);
   const postOpenNoticeRef = useRef("");
 
   const refresh = useCallback(async () => {
@@ -102,6 +106,10 @@ export default function Workspace() {
     activeCandidateRef.current = null;
     verificationProgressRef.current = [];
     manualRequestRef.current = null;
+    repairWaitRef.current = null;
+    manualSavedRef.current = null;
+    setManualSavingId(null);
+    setManualSavingRunId(null);
     setPlanDraft(null);
     setViewVersionId(null);
     setShowCode(false);
@@ -278,22 +286,90 @@ export default function Workspace() {
     };
   }
 
-  function manualAllowedFor(candidate: CandidatePayload | null, checks: VerificationCheck[]): boolean {
-    if (!candidate) return false;
-    return manualVerifyBlockReason({
-      kind: candidate.kind,
-      flows: candidate.flows,
-      baseReport: candidate.baseReport ?? null,
-      checks,
-    }) === null;
+  function manualHardWarning(checks: VerificationCheck[]): string | null {
+    const openFailed = checks.find((c) => c.id === "open" && c.status === "failed" && !c.waived);
+    if (openFailed) return "页面无法正常打开";
+    const hardFailed = checks.find((c) => (c.kind === "generic" || c.kind === "infra") && c.status === "failed" && !c.waived);
+    return hardFailed ? hardFailed.title : null;
   }
 
-  function requestManualVerify() {
+  function confirmManualHardWarning(checks: VerificationCheck[]) {
+    const warning = manualHardWarning(checks);
+    if (!warning) return true;
+    return window.confirm(`自动验收显示「${warning}」，仍要人工验证并保存当前候选吗？人工走查确认正常后才会通过。`);
+  }
+
+  async function postManualAccept(runId: string, candidateId: string, checks: VerificationCheck[]) {
+    const payloadChecks = checks.map((check) => check.status === "running"
+      ? { ...check, status: "skipped" as const, detail: check.detail || "人工验证：已停止自动验收" }
+      : check);
+    try {
+      const res = await fetch(`/api/runs/${runId}/manual-accept`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ candidateId, checks: payloadChecks }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) return { ok: false as const, message: data?.error ?? "人工验证保存失败" };
+      return { ok: true as const, data };
+    } catch {
+      return { ok: false as const, message: "人工验证保存失败，请稍后重试" };
+    }
+  }
+
+  async function completeManualAccept(candidate: CandidatePayload, checks: VerificationCheck[]) {
+    const result = await postManualAccept(candidate.runId, candidate.id, checks);
+    setManualSavingId(null);
+    if (!result.ok) {
+      setNotice(result.message);
+      return result;
+    }
+    activeCandidateRef.current = null;
+    verificationProgressRef.current = [];
+    manualRequestRef.current = null;
+    repairWaitRef.current = null;
+    setLiveVerification(null);
+    postOpenNoticeRef.current = "已保存为人工验证版本，请在右侧预览中手动走查后确认正常";
+    return result;
+  }
+
+  async function requestManualVerify(checksSnapshot?: VerificationCheck[]) {
+    if (manualSavingId || manualRequestRef.current) return;
     const candidate = activeCandidateRef.current;
-    const checks = verificationProgressRef.current;
-    if (!candidate || !checks.length || manualRequestRef.current || !manualAllowedFor(candidate, checks)) return;
-    manualRequestRef.current = { candidateId: candidate.id, checks };
-    verifyAbort.current?.abort();
+    if (!candidate) {
+      setNotice("当前没有可人工验证的候选");
+      return;
+    }
+    const repair = repairWaitRef.current;
+    const checks = Array.isArray(checksSnapshot)
+      ? checksSnapshot
+      : repair && repair.candidate.id === candidate.id
+        ? repair.checks
+        : verificationProgressRef.current;
+    if (!confirmManualHardWarning(checks)) return;
+    setManualSavingId(candidate.id);
+    if (repair && repair.candidate.id === candidate.id) {
+      const entry = { runId: candidate.runId, candidateId: candidate.id, promise: completeManualAccept(candidate, checks) };
+      manualSavedRef.current = entry;
+      const result = await entry.promise;
+      if (!result.ok && manualSavedRef.current === entry) manualSavedRef.current = null;
+      return;
+    }
+    if (verifyAbort.current) {
+      manualRequestRef.current = { candidateId: candidate.id, checks };
+      verifyAbort.current.abort();
+      return;
+    }
+    await completeManualAccept(candidate, checks);
+  }
+
+  // 修复等待期间发起的人工保存：等同一个结果，成功则终止整个自动修复链，失败则继续处理修复流
+  async function settleManualTakeover(candidateId: string): Promise<boolean> {
+    const entry = manualSavedRef.current;
+    if (!entry || entry.candidateId !== candidateId) return false;
+    const result = await entry.promise;
+    if (manualSavedRef.current === entry) manualSavedRef.current = null;
+    return result.ok;
   }
 
   function takeManualRequest(candidateId: string): { candidateId: string; checks: VerificationCheck[] } | null {
@@ -337,26 +413,6 @@ export default function Workspace() {
         body: JSON.stringify({ message }),
       }).catch(() => {});
       return { failure: message, reported };
-    };
-    const acceptManualCandidate = async (target: CandidatePayload, checks: VerificationCheck[]) => {
-      const payloadChecks = checks.map((check) => check.status === "running"
-        ? { ...check, status: "skipped" as const, detail: check.detail || "人工验证：已停止自动验收" }
-        : check);
-      const res = await fetch(`/api/runs/${target.runId}/manual-accept`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ candidateId: target.id, checks: payloadChecks }),
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => null);
-        return rejectRun(target.runId, data?.error ?? "人工验证保存失败", false);
-      }
-      activeCandidateRef.current = null;
-      verificationProgressRef.current = [];
-      manualRequestRef.current = null;
-      setLiveVerification(null);
-      postOpenNoticeRef.current = "已保存为人工验证版本，请在右侧预览中手动走查后确认正常";
-      return { failure: "", reported: false };
     };
     // 修复链结束时定向验证可能只跑过重点流程；补一次完整验收并写回失败候选，
     // 让人工复核/人工关闭基于全部流程结果（若恰好完整通过则直接保存版本）
@@ -422,10 +478,13 @@ export default function Workspace() {
       activeCandidateRef.current = candidate;
       verificationProgressRef.current = [];
       manualRequestRef.current = null;
+      repairWaitRef.current = null;
+      manualSavedRef.current = null;
       setRunId(candidate.runId);
       const controller = new AbortController();
       verifyAbort.current = controller;
       setLiveVerification({ status: "running", progress: [], ...(candidate.note ? { note: candidate.note } : {}) });
+      let progressChecks: VerificationCheck[] = [];
       let report: VerificationReport;
       let abortReject: ((error: Error) => void) | null = null;
       const aborted = new Promise<never>((_, reject) => { abortReject = reject; });
@@ -441,20 +500,16 @@ export default function Workspace() {
             signal: controller.signal,
             onStop: () => { void stop(); },
             onManualVerify: requestManualVerify,
-            manualVerifyAllowed: (checks) => manualAllowedFor(candidate, checks),
             onProgress: (p) => {
               const check = checkFromProgress(p);
+              const index = progressChecks.findIndex((x) => x.id === check.id);
+              const progress = index >= 0
+                ? progressChecks.map((x, i) => (i === index ? check : x))
+                : [...progressChecks, check];
+              progressChecks = progress;
+              verificationProgressRef.current = progress;
               setLiveVerification((prev) => {
-                if (!prev) {
-                  const progress = [check];
-                  verificationProgressRef.current = progress;
-                  return { status: "running", progress, ...(candidate.note ? { note: candidate.note } : {}) };
-                }
-                const index = prev.progress.findIndex((x) => x.id === check.id);
-                const progress = index >= 0
-                  ? prev.progress.map((x, i) => (i === index ? check : x))
-                  : [...prev.progress, check];
-                verificationProgressRef.current = progress;
+                if (!prev) return { status: "running", progress, ...(candidate.note ? { note: candidate.note } : {}) };
                 return { ...prev, progress };
               });
             },
@@ -464,7 +519,10 @@ export default function Workspace() {
       } catch (e) {
         if (controller.signal.aborted) {
           const manual = takeManualRequest(candidate.id);
-          if (manual) return acceptManualCandidate(candidate, manual.checks);
+          if (manual) {
+            const result = await completeManualAccept(candidate, manual.checks);
+            return result.ok ? { failure: "", reported: false } : { failure: result.message, reported: false };
+          }
           return { failure: "已停止生成", reported: true };
         }
         const message = e instanceof Error ? e.message : "验收器异常";
@@ -475,7 +533,10 @@ export default function Workspace() {
       }
       if (controller.signal.aborted) {
         const manual = takeManualRequest(candidate.id);
-        if (manual) return acceptManualCandidate(candidate, manual.checks);
+        if (manual) {
+          const result = await completeManualAccept(candidate, manual.checks);
+          return result.ok ? { failure: "", reported: false } : { failure: result.message, reported: false };
+        }
         return { failure: "已停止生成", reported: true };
       }
 
@@ -530,12 +591,18 @@ export default function Workspace() {
         progress: report.checks,
         note: `正在根据未通过的 ${report.checks.filter((c) => c.status === "failed").length} 项检查修复…`,
       });
+      repairWaitRef.current = { runId: candidate.runId, candidate, checks: report.checks };
       const res = await fetch(`/api/runs/${candidate.runId}/repair`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ candidateId: candidate.id, report }),
       });
+      if (await settleManualTakeover(candidate.id)) {
+        repairWaitRef.current = null;
+        return { failure: "", reported: false };
+      }
       if (!res.ok) {
+        repairWaitRef.current = null;
         const data = await res.json().catch(() => null);
         if (res.status === 422 && report.incomplete) {
           const recovered = await completeFailedReport(candidate, report);
@@ -548,6 +615,11 @@ export default function Workspace() {
         ? Array.from(new Set(failedChecks.map((c) => c.flowId as string)))
         : [];
       const next = await readRunStream(res, { appendSteps: false });
+      if (await settleManualTakeover(candidate.id)) {
+        repairWaitRef.current = null;
+        return { failure: "", reported: false };
+      }
+      repairWaitRef.current = null;
       if (next.failure) {
         if (report.incomplete) {
           const recovered = await completeFailedReport(candidate, report);
@@ -577,6 +649,9 @@ export default function Workspace() {
     activeCandidateRef.current = null;
     verificationProgressRef.current = [];
     manualRequestRef.current = null;
+    repairWaitRef.current = null;
+    manualSavedRef.current = null;
+    setManualSavingId(null);
     const kind: RunKind = body && typeof (body as { kind?: unknown }).kind === "string"
       ? ((body as { kind: RunKind }).kind)
       : "generate";
@@ -652,6 +727,10 @@ export default function Workspace() {
     setBusy(true);
     setNotice("");
     setAppError("");
+    repairWaitRef.current = null;
+    manualSavedRef.current = null;
+    manualRequestRef.current = null;
+    setManualSavingId(null);
     setActiveKind(pending.kind);
     setSteps(runRecord?.steps ?? []);
     setRunId(pending.run_id);
@@ -701,6 +780,10 @@ export default function Workspace() {
     activeCandidateRef.current = null;
     verificationProgressRef.current = [];
     manualRequestRef.current = null;
+    repairWaitRef.current = null;
+    manualSavedRef.current = null;
+    setManualSavingId(null);
+    setManualSavingRunId(null);
     setActiveKind("modify");
     setSteps([{ title: "正在确认当前版本的问题", status: "running" }]);
     const controller = new AbortController();
@@ -902,6 +985,53 @@ export default function Workspace() {
     }
   }
 
+  // 自动修复失败/被停止或刷新后的人工验证兜底：直接保存该轮最新候选为“人工验证中”版本
+  async function manualSaveFailedRun(targetRun: Run) {
+    if (!detail) return;
+    if (busy) {
+      setNotice("当前任务进行中，请结束后再人工验证保存");
+      return;
+    }
+    if (manualSavingRunId) return;
+    const info = targetRun.latestCandidate;
+    if (!info || info.status === "passed") {
+      setNotice("这次任务没有可人工验证的候选");
+      return;
+    }
+    setManualSavingRunId(targetRun.id);
+    try {
+      const res = await fetch(`/api/runs/${targetRun.id}/candidate`);
+      const candidate = await res.json().catch(() => null);
+      if (!res.ok || !candidate || typeof candidate.html !== "string" || typeof candidate.id !== "string") {
+        setNotice(candidate?.error ?? "没有可人工验证的候选内容");
+        return;
+      }
+      const current = detail.versions.find((v) => v.id === detail.project.current_version_id) ?? detail.versions.at(-1) ?? null;
+      const checks = targetRun.verification?.checks ?? [];
+      const prompts: string[] = [];
+      if (candidate.baseVersionId && current && current.id !== candidate.baseVersionId) {
+        prompts.push("当前项目已有更新的版本，保存该候选会基于它创建新版本并设为当前版本。");
+      }
+      const hard = manualHardWarning(checks);
+      if (hard) prompts.push(`自动验收显示「${hard}」。`);
+      if (prompts.length && !window.confirm(`${prompts.join("")}仍要人工验证并保存该候选吗？人工走查确认正常后才会通过。`)) {
+        return;
+      }
+      const result = await postManualAccept(targetRun.id, candidate.id, checks);
+      if (!result.ok) {
+        setNotice(result.message);
+        return;
+      }
+      await open(detail.project.id);
+      setNotice("已保存为人工验证版本，请在右侧预览中手动走查后确认正常");
+      refresh();
+    } catch {
+      setNotice("人工验证保存失败，请稍后重试");
+    } finally {
+      setManualSavingRunId(null);
+    }
+  }
+
   // 人工关闭误报项：已保存版本只更新验收报告；尚未保存的候选尝试保存，仍有阻断项则记录关闭进度
   async function waiveCheck(context: { runId?: string; versionId?: string }, check: VerificationCheck) {
     if (!detail) return;
@@ -991,6 +1121,9 @@ export default function Workspace() {
     activeCandidateRef.current = null;
     verificationProgressRef.current = [];
     manualRequestRef.current = null;
+    repairWaitRef.current = null;
+    manualSavedRef.current = null;
+    setManualSavingId(null);
   }
 
   async function confirmManualVersion() {
@@ -1116,11 +1249,14 @@ export default function Workspace() {
     ? { kind: activeKind, steps, chars, userText: liveUserText, verification: liveVerification }
     : null;
   const canStartManualVerify = Boolean(
-    liveVerification?.status === "running"
+    busy
+    && liveVerification?.status === "running"
     && activeCandidateRef.current
-    && !manualRequestRef.current
-    && manualAllowedFor(activeCandidateRef.current, liveVerification.progress),
+    && !manualSavingId,
   );
+  const startManualVerify = canStartManualVerify
+    ? () => { void requestManualVerify(liveVerification?.progress ?? []); }
+    : undefined;
 
   return (
     <main className="flex h-dvh w-full overflow-hidden bg-canvas text-ink">
@@ -1247,7 +1383,9 @@ export default function Workspace() {
                   onFixIssues={versions.length > 0 ? fixIssues : undefined}
                   onWaiveCheck={waiveCheck}
                   onManualVerify={manualVerify}
-                  onStartManualVerify={canStartManualVerify ? requestManualVerify : undefined}
+                  onStartManualVerify={startManualVerify}
+                  onManualSaveRun={manualSaveFailedRun}
+                  manualSavingRunId={manualSavingRunId}
                   waivingCheckId={waivingCheckId}
                   onStop={busy ? stop : undefined}
                 />
@@ -1366,7 +1504,7 @@ export default function Workspace() {
               onWaiveCheck={current ? (check) => waiveCheck({ versionId: current.id }, check) : undefined}
               waivingCheckId={waivingCheckId}
               onStopVerification={busy ? stop : undefined}
-              onStartManualVerify={canStartManualVerify ? requestManualVerify : undefined}
+              onStartManualVerify={startManualVerify}
               onConfirmManual={confirmManualVersion}
               confirmingManual={confirmingManual}
               publication={detail?.publication ?? null}

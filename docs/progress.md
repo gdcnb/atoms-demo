@@ -15,6 +15,19 @@
 
 落后时依次砍：录屏、一键修复、计划确认。限流和数据桥接不能砍。
 
+## n 轮对话修复的人工验证兜底流程（dev，2026-12-24，生产案例 0f00a6a7）
+- 背景/现象：眼镜商城生产案例二次修改反馈条件「下单后购物车合计归零」时，3 个修复候选都被自动验收判失败，候选实际已修复（快照出现 `.bar.none{display:none !important}`）仍无法保存；同时「人工验证」按钮出现后点击无反应，二次修改（通常只涉及一项反馈条件）基本无法进入人工验证。
+- 根因：
+  1. 定向验证（`focusFlowIds`）只跑 open + 上轮失败流程；`manualVerifyBlockReason` 对 modify/fix 要求所有非历史已有流程都有通过检查，导致修复链中人工验证一直不可用
+  2. 修复生成等待期间 `liveVerification.status=running` 且 `activeCandidateRef` 仍指向上一个失败候选，按钮可见，但 `verifyAbort.current` 已置空，点击只写入的 `manualRequestRef` 被下一轮候选清空；服务端 `repair` 已把候选标为 failed，原 `manual-accept` 只接受 pending + running；小窗浮动按钮与 React ref 还存在检查快照竞态
+- 修复（人工验证成为独立兜底通道，自动验收不再单独决定能否保存）：
+  - `lib/verify/spec.ts`：`buildManualPendingReport` 支持任意/空检查（running 转 skipped，未跑流程补未执行占位），`manual.state=pending` 的 verdict 统一为 partial/ok:false，保留自动失败证据；`applyManualConfirmation` 仍等价全部人工关闭（含失败硬检查）；`manualVerifyBlockReason` 改为仅作提示
+  - `app/api/runs/[id]/manual-accept`：接受指定/最新候选（pending 或 failed，要求是该 run 最新候选），run 为 running 时先中止在途模型/修复调用再保存，failed 可直接保存，succeeded 幂等返回；`lib/runs.ts` 新增 `abortActiveRun`/`getVersionByRunId`，`failRun` 只更新 running 任务，防止迟到修复异常覆盖人工保存结果；`repair` 保存新候选前检查 abort
+  - `lib/verify/runner.ts`：`onManualVerify(checks)` 携带点击时检查快照，浮动按钮始终可接管；`components/Workspace.tsx`：移除人工验证的自动检查门禁，存在未保存候选即可点击；全量/定向验收中点击立即 abort 并保存快照检查；修复等待中点击保存上一候选（等待保存结果与修复流竞速，成功则终止整条修复链）；失败运行卡片依据 `getProject` 返回的 `latestCandidate` 元数据提供「人工验证并保存」，刷新与多轮对话后仍可用，已有更新版本/硬检查失败时保存前确认；`candidate` 接口补充 flows/attempt/status/baseVersionId
+  - `components/workspace/{RunBlock,Thread}.tsx`：失败运行卡片新增「人工验证并保存」按钮与保存中状态；修复最终失败文案提示可人工保存
+  - 测试：`scripts/test-verify.mjs` 新增空检查/硬检查失败/未执行流程的人工 pending 与确认用例；`scripts/mock-llm.mjs` 增加慢速修复流；`scripts/e2e/phase2.py` 新增 `focused-manual-verify`（定向验收期间人工验证，缺失回归流程补未执行占位）、`repair-wait-manual-verify`（修复等待期间保存并中止在途修复，迟到结果不覆盖）、`failed-run-manual-fallback`（失败后刷新仍可保存、已有版本提示），更新 `stuck-loading`（自动判不可用但仍可确认后人工验证兜底）
+- 验证：`pnpm test:unit`（77 单测 + 5 probe fixture）、`pnpm lint`、`npx tsc --noEmit`、`pnpm run build` 全过；e2e 实测 phase2 13/13（293.3s）、verify 22/22（369.2s）、flows 2/2、steps 7/7、a11y 1/1，共 45 个场景全过；未跑 features/publish/versions 套件
+
 ## 测试门禁成本评估与分级回归（dev，2026-12-24）
 - 背景：e2e 长到 8 套 50 场景（全量实测约 12 分钟），选择只有 unit/全量/手拼参数；回放最近 21 个提交，80% 在 `--changed` 映射下触发全量（`Workspace.tsx`、`mock-llm.mjs`、`runs` 等都在"公共核心→全量"桶），"按改动选测"对典型提交形同虚设；且此前没有任何持久化的测试耗时日志
 - 完成：

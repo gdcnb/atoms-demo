@@ -163,6 +163,8 @@ type RunBlockProps = {
   onWaiveCheck?: (check: VerificationCheck) => void;
   onManualVerify?: () => void;
   onStartManualVerify?: () => void;
+  onManualSave?: () => void;
+  manualSavingRun?: boolean;
   waivingCheckId?: string | null;
   onStop?: () => void;
 };
@@ -182,6 +184,8 @@ export default function RunBlock({
   onWaiveCheck,
   onManualVerify,
   onStartManualVerify,
+  onManualSave,
+  manualSavingRun,
   waivingCheckId,
   onStop,
 }: RunBlockProps) {
@@ -309,17 +313,30 @@ export default function RunBlock({
               {canceled ? "已完成的步骤已保留，可以再次发送需求。" : "本次未生成新版本，当前版本不受影响。"}
             </div>
           </div>
-          {onRetry && !canceled && (
-            <button
-              type="button"
-              onClick={onRetry}
-              disabled={retrying}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-danger/20 bg-white px-2.5 py-1.5 text-xs font-medium text-danger transition hover:bg-danger-soft disabled:opacity-40"
-            >
-              <RotateCcw size={12} aria-hidden="true" />
-              {retrying ? "重试中…" : "重试"}
-            </button>
-          )}
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            {onManualSave && (
+              <button
+                type="button"
+                onClick={onManualSave}
+                disabled={manualSavingRun}
+                data-manual-save={run.id}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-brand/25 bg-white px-2.5 py-1.5 text-xs font-medium text-brand transition hover:bg-brand-soft disabled:opacity-40"
+              >
+                {manualSavingRun ? "保存中…" : "人工验证并保存"}
+              </button>
+            )}
+            {onRetry && !canceled && (
+              <button
+                type="button"
+                onClick={onRetry}
+                disabled={retrying}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-danger/20 bg-white px-2.5 py-1.5 text-xs font-medium text-danger transition hover:bg-danger-soft disabled:opacity-40"
+              >
+                <RotateCcw size={12} aria-hidden="true" />
+                {retrying ? "重试中…" : "重试"}
+              </button>
+            )}
+          </div>
         </div>
       )}
 
