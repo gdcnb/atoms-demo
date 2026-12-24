@@ -58,7 +58,20 @@ CREATE TABLE IF NOT EXISTS version_checks (
   version_id TEXT PRIMARY KEY REFERENCES versions(id),
   flows TEXT NOT NULL DEFAULT '[]', report TEXT,
   created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS feedback_conditions (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), run_id TEXT NOT NULL REFERENCES runs(id),
+  base_version_id TEXT, base_candidate_id TEXT, instruction TEXT NOT NULL,
+  flows TEXT NOT NULL DEFAULT '[]', baseline_report TEXT,
+  baseline_passed INTEGER NOT NULL DEFAULT 0, baseline_total INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS feedback_conditions_run ON feedback_conditions(run_id, created_at);
 `;
+
+// 旧库惰性加列：保持已有数据不动，新字段缺失时补上
+function ensureColumn(db: DatabaseSync, table: string, column: string, ddl: string) {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all().map((row) => String((row as { name: unknown }).name));
+  if (!columns.includes(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
+}
 
 const globalForDb = globalThis as unknown as { db?: DatabaseSync };
 
@@ -69,6 +82,19 @@ export function getDb() {
     mkdirSync(dirname(path), { recursive: true });
     const db = new DatabaseSync(path);
     db.exec(SCHEMA);
+    ensureColumn(db, "projects", "draft_ignored_at", "INTEGER");
+    for (const [column, ddl] of [
+      ["base_version_id", "TEXT"],
+      ["parent_candidate_id", "TEXT"],
+      ["condition_id", "TEXT"],
+      ["model", "TEXT"],
+      ["tier", "TEXT"],
+      ["strategy", "TEXT"],
+      ["diagnosis", "TEXT"],
+      ["outcome", "TEXT"],
+    ] as const) ensureColumn(db, "candidates", column, ddl);
+    ensureColumn(db, "usage_log", "model", "TEXT");
+    ensureColumn(db, "usage_log", "tier", "TEXT");
     globalForDb.db = db;
   }
   return globalForDb.db;

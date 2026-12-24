@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -92,6 +93,19 @@ def git_info() -> dict:
             return None
 
     return {"commit": run(["git", "rev-parse", "--short", "HEAD"]), "branch": run(["git", "rev-parse", "--abbrev-ref", "HEAD"])}
+
+
+def resolved_escalation_model(default_model: str) -> str | None:
+    """与 lib/llm.ts 的模型档位解析保持一致，仅用于报告展示。"""
+    raw = (os.environ.get("LLM_ESCALATION_MODEL") or "").strip()
+    if re.match(r"^(off|none|false|0)$", raw, re.I):
+        return None
+    if raw:
+        return None if raw == default_model else raw
+    base_url = os.environ.get("LLM_BASE_URL") or ""
+    if "deepseek" in base_url and default_model != "deepseek-v4-pro":
+        return "deepseek-v4-pro"
+    return None
 
 
 def detail_of(page, pid: str) -> dict:
@@ -562,6 +576,7 @@ def main() -> int:
         if not Path(db_path).exists():
             raise SystemExit(f"数据库不存在: {db_path}")
         default_model = os.environ.get("EVAL_MODEL_NAME") or os.environ.get("LLM_MODEL") or "unknown"
+        escalation_model = resolved_escalation_model(default_model)
         results: list[dict] = []
         started = time.time()
         for case in cases:
@@ -581,7 +596,7 @@ def main() -> int:
                     "generatedAt": datetime.now(timezone.utc).isoformat(),
                     "mode": "real_model",
                     "model": default_model,
-                    "escalationModel": os.environ.get("LLM_ESCALATION_MODEL") or None,
+                    "escalationModel": escalation_model,
                     "runsPerCase": args.runs,
                     "maxRounds": 2,
                     "git": git_info(),
@@ -606,7 +621,7 @@ def main() -> int:
             "generatedAt": datetime.now(timezone.utc).isoformat(),
             "mode": "real_model",
             "model": default_model,
-            "escalationModel": os.environ.get("LLM_ESCALATION_MODEL") or None,
+            "escalationModel": escalation_model,
             "runsPerCase": args.runs,
             "maxRounds": 2,
             "git": git_info(),

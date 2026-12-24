@@ -44,6 +44,11 @@ export type PendingCandidate = {
   created_at: number;
   updated_at: number;
   runKind: RunKind;
+  condition_id?: string | null;
+  conditionId?: string;
+  baselinePassed?: number;
+  baselineTotal?: number;
+  baseReport?: VerificationReport | null;
 };
 
 export type LiveVerification = {
@@ -63,6 +68,10 @@ export type CandidatePayload = {
   attempt: number;
   maxAttempts: number;
   note?: string;
+  conditionId?: string;
+  baselinePassed?: number;
+  baselineTotal?: number;
+  baseReport?: VerificationReport | null;
 };
 
 export type Message = {
@@ -101,6 +110,13 @@ export type ProjectDetail = {
   versions: Version[];
   runs: Run[];
   pendingCandidate?: PendingCandidate | null;
+  workingDraft?: {
+    id: string;
+    runId: string;
+    instruction: string;
+    attempt: number;
+    createdAt: number;
+  } | null;
   publication?: Publication | null;
 };
 

@@ -28,6 +28,7 @@ export default function VerificationPanel({
   onFixIssues,
   onWaiveCheck,
   onManualVerify,
+  onStartManualVerify,
   waivingId,
   onStop,
 }: {
@@ -35,6 +36,7 @@ export default function VerificationPanel({
   onFixIssues?: () => void;
   onWaiveCheck?: (check: VerificationCheck) => void;
   onManualVerify?: () => void;
+  onStartManualVerify?: () => void;
   waivingId?: string | null;
   onStop?: () => void;
 }) {
@@ -44,26 +46,32 @@ export default function VerificationPanel({
   const checks = verification.progress.length ? verification.progress : verification.report?.checks ?? [];
   const snapshotCheck = snapshotCheckId ? checks.find((c) => c.id === snapshotCheckId) ?? null : null;
   const allFailed = checks.filter((c) => c.status === "failed");
-  const waived = allFailed.filter((c) => c.waived);
+  const waived = checks.filter((c) => (c.status === "failed" || c.status === "skipped") && c.waived);
   const failed = allFailed.filter((c) => !c.waived);
+  const blocked = checks.filter((c) => c.status === "skipped" && c.blockedBy && !c.waived);
   const passed = checks.filter((c) => c.status === "passed");
   const running = verification.status === "running";
   const current = [...checks].reverse().find((c) => c.status === "running");
   const repairing = running && failed.length > 0 && (verification.note ?? "").startsWith("正在根据未通过");
-  const partial = verification.status === "partial" && failed.length > 0;
+  const partial = verification.status === "partial" && (failed.length > 0 || blocked.length > 0);
   const clearedByWaiver = !running && failed.length === 0 && waived.length > 0;
+  const manualState = verification.report?.manual?.state;
 
-  const title = repairing
-    ? `自动验收未通过 ${failed.length} 项，正在修复…`
-    : running
-      ? `正在自动验收${current ? `：${current.title}` : ""}${failed.length ? `（已有 ${failed.length} 项未通过）` : ""}`
-      : clearedByWaiver
-        ? `已通过（人工确认关闭 ${waived.length} 项）`
-        : partial
-          ? `可用：已通过 ${passed.length} 项，${failed.length} 项待处理${waived.length ? `（已人工关闭 ${waived.length} 项）` : ""}`
-          : verification.status === "passed"
-            ? `自动验收通过 ${passed.length} 项${waived.length ? `，人工关闭 ${waived.length} 项` : ""}`
-            : `自动验收未通过 ${failed.length} 项${waived.length ? `（已人工关闭 ${waived.length} 项）` : ""}`;
+  const title = manualState === "pending"
+    ? `人工验证中：自动验收未完成${failed.length + blocked.length ? `（${failed.length + blocked.length} 项未通过/未执行）` : ""}`
+    : manualState === "confirmed"
+      ? `人工验证通过（人工关闭 ${waived.length} 项）`
+      : repairing
+        ? `自动验收未通过 ${failed.length} 项，正在修复…`
+        : running
+          ? `正在自动验收${current ? `：${current.title}` : ""}${failed.length ? `（已有 ${failed.length} 项未通过${blocked.length ? `，${blocked.length} 项未执行` : ""}）` : blocked.length ? `（${blocked.length} 项未执行）` : ""}`
+          : clearedByWaiver
+            ? `已通过（人工确认关闭 ${waived.length} 项）`
+            : partial
+              ? `可用：已通过 ${passed.length} 项，${failed.length} 项待处理${blocked.length ? `，${blocked.length} 项未执行（前置阻塞）` : ""}${waived.length ? `（已人工关闭 ${waived.length} 项）` : ""}`
+              : verification.status === "passed"
+                ? `自动验收通过 ${passed.length} 项${waived.length ? `，人工关闭 ${waived.length} 项` : ""}`
+                : `自动验收未通过 ${failed.length + blocked.length} 项${blocked.length ? `（${blocked.length} 项未执行）` : ""}${waived.length ? `（已人工关闭 ${waived.length} 项）` : ""}`;
 
   const hasFailure = failed.length > 0 && !partial;
   // 进行中、部分通过和失败时直接展开进度/原因；全部通过时折叠，避免占满对话
@@ -90,6 +98,17 @@ export default function VerificationPanel({
         <span className={cn("min-w-0 flex-1 font-medium", partial ? "text-warn" : hasFailure ? "text-danger" : "text-ink")}>
           {title}
         </span>
+        {running && onStartManualVerify && (
+          <button
+            type="button"
+            onClick={onStartManualVerify}
+            data-manual-verify="1"
+            aria-label="切换到人工验证"
+            className="shrink-0 rounded-md border border-brand/20 bg-white px-1.5 py-0.5 text-[11px] font-medium text-brand transition hover:bg-brand-soft"
+          >
+            人工验证
+          </button>
+        )}
         {running && onStop && (
           <button
             type="button"
@@ -150,7 +169,7 @@ export default function VerificationPanel({
             <li className="text-[11px] leading-relaxed text-muted">正在打开页面并执行核心操作…</li>
           )}
           {checks.map((check) => {
-            const isWaived = check.status === "failed" && Boolean(check.waived);
+            const isWaived = (check.status === "failed" || check.status === "skipped") && Boolean(check.waived);
             const visual = check.status === "failed" ? check.visual : undefined;
             const summary = visual ? summarizeFailure(check, visual) : null;
             const legacyDetail = visual && check.detail ? humanizeLegacyText(check.detail, visual) : check.detail;
@@ -159,6 +178,7 @@ export default function VerificationPanel({
                 key={check.id}
                 data-check-status={check.status}
                 data-waived={isWaived ? "true" : undefined}
+                data-blocked-by={check.blockedBy ?? undefined}
                 aria-current={check.status === "running" ? "step" : undefined}
                 className={cn(
                   "-mx-2 flex items-start gap-2 rounded-lg px-2 py-1.5 transition-colors",
@@ -178,6 +198,14 @@ export default function VerificationPanel({
                       {check.title}
                       {check.status === "skipped" && check.detail ? `（${check.detail}）` : ""}
                     </span>
+                    {check.historical && (
+                      <span
+                        title="修改前的版本就已经未通过，不是这次修改引入的"
+                        className="shrink-0 rounded-full bg-subtle px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted"
+                      >
+                        历史遗留
+                      </span>
+                    )}
                     <span
                       className={cn(
                         "shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium leading-none",
@@ -188,7 +216,7 @@ export default function VerificationPanel({
                         check.status === "skipped" && "bg-subtle text-faint",
                       )}
                     >
-                      {isWaived ? "人工关闭" : STATUS_LABEL[check.status]}
+                      {isWaived ? "人工关闭" : check.status === "skipped" && check.blockedBy ? "未执行" : STATUS_LABEL[check.status]}
                     </span>
                   </div>
                   {check.status === "failed" && !isWaived && visual && summary ? (

@@ -86,9 +86,11 @@ pnpm dev                     # http://localhost:3000
 
 - `LLM_BASE_URL`：OpenAI 兼容接口地址（如 `https://.../v1`）
 - `LLM_API_KEY`：接口密钥
-- `LLM_MODEL`：模型名
+- `LLM_MODEL`：默认模型名（当前部署为 `deepseek-flash`）
 - `DB_PATH`：SQLite 文件路径，默认 `data/dev.db`
 - `LLM_REASONING_EFFORT`：可选，默认对 DeepSeek 接口关闭思考（`none`）以加快生成
+- `LLM_ESCALATION_MODEL`：困难重试使用的增强模型（如 `deepseek-v4-pro`）；未配置且接口为 DeepSeek 时默认使用 `deepseek-v4-pro`，`off`/`none` 可关闭；也可用 `LLM_ESCALATION_REASONING_EFFORT` 单独设置其思考档位
+- `MAX_RUN_TOKENS`：每轮用户反馈累计 token 预算上限，默认 `200000`（含条件编译、诊断、补丁/修复与验收流程编译；超限停止并说明）
 
 生产构建：
 
@@ -107,25 +109,43 @@ npm run deploy    # 或 pnpm run deploy
 
 ## 自动化测试（不需要模型密钥）
 
-仓库自带模拟模型和七套浏览器端到端测试，使用独立临时数据库且随机端口，不会影响本地开发数据：
+仓库自带模拟模型和八套浏览器端到端测试（共 46 个独立场景），使用独立临时数据库且随机端口，不会影响本地开发数据：
 
 ```bash
-# 依赖：Python 3 + Playwright（首次需要 python3 -m playwright install chromium）
-pnpm test:e2e          # 自动构建、启动模拟模型和应用、跑七套脚本并清理
-SKIP_BUILD=1 pnpm test:e2e   # 已构建过可跳过构建
+# 依赖：Node 24、Python 3 + Playwright（首次需要 python3 -m playwright install chromium）
+pnpm test:unit               # 单元测试 + 探针 fixture 快速测试（约 12 秒）
+pnpm test:e2e                # 自动构建、启动模拟模型和应用、跑全部场景并清理
+pnpm test:e2e:smoke          # 只跑标记为 smoke 的 9 个核心链路场景
+pnpm test:e2e:changed        # 按 git 改动选测：受影响脚本全部场景 + 其他脚本的 smoke 场景
 ```
 
+按需筛选（`scripts/e2e/run.mjs`，参数也可直接传给 `pnpm test:e2e -- ...`）：
+
+```bash
+pnpm test:e2e -- verify                    # 只跑 verify.py
+pnpm test:e2e -- --only verify --grep 转盘  # 脚本 + 场景 id/标题关键字
+pnpm test:e2e -- --tag smoke               # 按标签筛选
+pnpm test:e2e -- --list --tag smoke        # 只列出会跑的场景，不构建、不启动服务
+pnpm test:e2e -- --changed --base main     # 比较分支改动（默认只比较相对 HEAD 的改动与未跟踪文件）
+pnpm test:e2e -- --failed                  # 只重跑上次失败的场景
+pnpm test:e2e -- --fail-fast               # 第一个失败后停止
+SKIP_BUILD=1 pnpm test:e2e                 # 复用现有 .next 构建产物
+```
+
+- 场景在各自脚本内用 `scenario(...)` 注册，失败不会中断其余场景或脚本，最后统一汇总；`--changed` 按 `scripts/e2e/impact.mjs` 的路径→脚本映射选测，公共核心/未映射路径默认全量，只改文档或测试脚本时跳过 e2e（`--force` 可强制）；上次失败记录在 `.next/e2e-last-failed.json`
 - `scripts/mock-llm.mjs`：模拟 OpenAI 兼容流式接口（支持规划、生成、修改、修复、慢速停止、步骤标记流、localStorage 违规注入、补丁响应）
 - `scripts/e2e/flows.py`：计划检查清单确认、生成、数据桥接、统一 Composer 修改、版本时间线、回滚确认、刷新还原步骤、停止
 - `scripts/e2e/steps.py`：步骤级进度（慢速标记流）、补丁重试定向到失败步骤、补丁不可用回退全量、双失败不存版本且报错含步骤名、停止与刷新还原
 - `scripts/e2e/features.py`：预置项目副本与隔离、运行时报错在入库前被修复、其余预置应用冒烟、桌面侧栏折叠、移动端对话/预览切换
-- `scripts/e2e/verify.py`：自动验收与门禁——扇区裁切 layout 识别与修复、定向验证跳过非重点流程、人工终止验收；转盘动画 transitionend 与异步加载就绪、自然语言失败文案、人工关闭只读问题现场；失败现场快照/红框/问题现场弹层与移动端适配；多条断言同时失败时一次报全并在失败项减少后继续修复；死按钮/白屏/刷新丢数据/带数据崩溃被拦下且不产生版本；改坏交互时保留上一个可用版本；刷新后继续验收；错误定位器先重绑而不改应用；部分流程通过时先保存可用版本并预填修复要求；补丁修复保留原 HTML；隐藏视图同名按钮；验收器疑似误判不调应用修复且可在候选沙箱手动验证并关闭保存；已保存部分版本原地关闭不改 HTML；回归失败修改人工关闭旧流程后保存；硬检查关闭二次确认
+- `scripts/e2e/verify.py`：自动验收与门禁——扇区裁切 layout 识别与修复、定向验证跳过非重点流程、人工终止验收；转盘动画 transitionend 与异步加载就绪、自然语言失败文案、人工关闭只读问题现场；失败现场快照/红框/问题现场弹层与移动端适配；多条断言同时失败时一次报全并在失败项减少后继续修复；死按钮/白屏/刷新丢数据/带数据崩溃被拦下且不产生版本；改坏交互时保留上一个可用版本；刷新后继续验收；错误定位器先重绑而不改应用；部分流程通过时先保存可用版本并预填修复要求；补丁修复保留原 HTML；隐藏视图同名按钮；验收器疑似误判不调应用修复且可在候选沙箱手动验证并关闭保存；已保存部分版本原地关闭不改 HTML；回归失败修改人工关闭旧流程后保存；硬检查关闭二次确认；表单 `label` 关联控件定位（输入/下拉/刷新保留）
 - `scripts/e2e/publish.py`：发布/重新发布/取消发布复用 slug、公开页访客数据隔离、所有者数据一致、显式快照与回滚不自动上线、sandbox/CSP/noindex
 - `scripts/e2e/versions.py`：27 个版本场景下的最近版本条、更多历史面板搜索/空结果/已发布标记、旧版本卡片紧凑化、移动端适配
 - `scripts/e2e/a11y.py`：axe WCAG AA 扫描（首页/计划确认/项目工作台）与键盘焦点检查
-- `scripts/test-attribution.mjs`、`scripts/test-patch.mjs`、`scripts/test-validate.mjs`、`scripts/test-verify.mjs`：归属规则、补丁应用器、静态校验、验收流程规则与三级结论的单元测试（共 48 例，`node --test`）
+- `scripts/e2e/phase2.py`：反馈条件部分改善与历史遗留标记、候选升级与增强模型、不可核对时提问、验收中停止留草稿、token 预算上限、无改善重来
+- `scripts/test-attribution.mjs`、`scripts/test-patch.mjs`、`scripts/test-validate.mjs`、`scripts/test-verify.mjs`、`scripts/test-repair.mjs`：归属规则、补丁应用器、静态校验、验收流程规则、修复收敛规则等单元测试（`pnpm test:unit`，dot reporter 精简输出）
+- `scripts/e2e/probe_fixture.py`：验收探针快速回归（直接 Playwright 加载 fixture HTML，不构建、不启动应用服务；覆盖 label 关联 input/select、aria 标签、隐藏下拉框不被容器掩盖、select/fill 类型不匹配归 `verifier`，由 `pnpm test:unit` 一并执行）
 - `scripts/bench-gen.mjs`：生成质量基准——mock 确定性场景（补丁/回退/双失败）或 `--real` 真实模型跑 5 条示例，记录每次调用的 token/耗时/成功/标记合规；生成候选后通过 `scripts/verify_pending.py` 让真实浏览器完成验收，修复调用也计入用量（留存每次尝试和验收流程输出）
-- `scripts/e2e/run.mjs`：一键运行器，测试结束自动关闭子进程并删除临时数据库
+- `scripts/e2e/run.mjs` / `common.py` / `impact.mjs`：一键运行器（筛选、改动映射、失败汇总）、场景公共工具与路径映射，测试结束自动关闭子进程并删除临时数据库
 
 ## 修复收敛评测（真实模型）
 
@@ -201,9 +221,9 @@ pnpm eval:repair -- --validate-only   # 只验证起始案例确实不满足通�
 已全部可用（本地 e2e + 真实模型 + 线上部署三层验证，最新功能待部署到线上）：
 
 - 核心流程：需求 → 规划确认（3–5 条「标题+验收标准」清单）→ 流式生成（按计划步骤逐条推进 + 一键停止）→ 自动验收通过后存版本 → 沙箱预览 → 对话修改（补丁优先，旧流程回归）→ 版本回滚
-- 延展能力：应用数据持久化（跨版本/回滚/刷新保留）、候选验收与失败修复（先修流程、可用但有未通过项也先存版本、不可用时补丁优先修复一轮）、一键修复（运行时报错后手动触发，同样走验收门禁）、预置项目副本、发布为公开链接 `/a/{slug}`（访客数据隔离）、移动端适配、限流与用量记录
+- 延展能力：应用数据持久化（跨版本/回滚/刷新保留）、候选验收与失败修复（先修流程、可用但有未通过项也先存版本、不可用时补丁优先修复）、反馈条件驱动的闭合修复回路（修改前编译并验证当前版本不满足目标条件；无改善/新破坏不保存，历史遗留项不阻塞并标记；最多 3 个候选按“最小补丁→单独诊断重写→换实现+增强模型”升级，带尝试账本、每轮 token 预算与未验证草稿接续）、一键修复（运行时报错后手动触发，同样走验收门禁）、预置项目副本、发布为公开链接 `/a/{slug}`（访客数据隔离）、移动端适配、限流与用量记录
 - 智能体质量：验收流程与实现分离且防止放宽；通用运行时检查（白屏、报错、存储慢/失败、已有数据）+ 按标准编译的操作流程（含刷新后保留）；验收失败按步骤归属 → 最小补丁重试 → 全量回退的静态校验阶梯；内链死链校验（单文件应用无多页面）；进度标记漏标优雅降级
-- 工程质量：59 个单元测试 + 7 套 Playwright 浏览器 e2e（flows/steps/features/verify/publish/versions/a11y，含故障注入、部分可用版本、补丁修复、人工复核与失败归因、axe WCAG AA 扫描与键盘焦点检查）、生成质量基准 bench（mock 确定性场景 + 真实模型 + 浏览器验收）、一键部署脚本
+- 工程质量：68 个单元测试 + 8 套 Playwright 浏览器 e2e（flows/steps/features/verify/publish/versions/a11y/phase2，含故障注入、部分可用版本、补丁修复、人工复核与失败归因、反馈条件闭环、草稿与预算、axe WCAG AA 扫描与键盘焦点检查）、生成质量基准 bench（mock 确定性场景 + 真实模型 + 浏览器验收）、一键部署脚本
 
 未做（有意取舍或待扩展）：
 

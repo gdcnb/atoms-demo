@@ -2,18 +2,28 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  applyManualConfirmation,
   applyWaivers,
+  buildManualPendingReport,
   buildSnapshotDocument,
   computeVerdict,
+  conditionProgress,
   cssSelectorIssues,
   describeStep,
   failureSignature,
+  hasNewBreakage,
   hasRegressionFailure,
+  isAssertionStep,
+  manualVerifyBlockReason,
+  markHistoricalFailures,
   normalizeFlows,
   parseCompileOutput,
   parseReviewOutput,
   sanitizeCheckVisual,
   sanitizeVerificationReport,
+  setupStageKey,
+  setupStepCount,
+  slimReportForClient,
   stripSnapshotHtml,
 } from "../lib/verify/spec.ts";
 
@@ -432,4 +442,237 @@ test("不完整报告（定向验证提前结束）保持 blocked，人工关闭
   });
   assert.equal(passedButIncomplete.verdict, "blocked");
   assert.equal(passedButIncomplete.incomplete, true);
+});
+
+
+test("expectValue 断言：支持输入框值校验、描述与修正保护", () => {
+  const parsed = normalizeFlows([{
+    id: "phone",
+    title: "手机号留在输入框",
+    steps: [
+      { act: "fill", target: { css: "#fPhone" }, value: "13800138000" },
+      { act: "expectValue", target: { css: "#fPhone" }, contains: "13800138000" },
+    ],
+  }]);
+  assert.ok("flows" in parsed);
+  const step = parsed.flows[0].steps[1];
+  assert.equal(step.act, "expectValue");
+  assert.match(describeStep(step), /输入框/);
+  // 修正流程必须保留 expectValue 断言，不能删除或改写
+  const changed = {
+    flows: [{
+      id: "phone",
+      title: "手机号留在输入框",
+      steps: [{ act: "fill", target: { css: "#fPhone" }, value: "13800138000" }],
+    }],
+  };
+  assert.ok("error" in parseReviewOutput(JSON.stringify(changed), parsed.flows));
+});
+
+test("expectNonEmpty 断言：支持空白内容检查、描述与修正保护", () => {
+  const parsed = normalizeFlows([{
+    id: "notes",
+    title: "旧笔记能看到内容",
+    steps: [{ act: "expectNonEmpty", target: { css: "#notes" } }],
+  }]);
+  assert.ok("flows" in parsed);
+  const step = parsed.flows[0].steps[0];
+  assert.equal(step.act, "expectNonEmpty");
+  assert.match(describeStep(step), /实际文字内容/);
+  assert.equal(isAssertionStep(step), true);
+  const changed = { flows: [{ id: "notes", title: "旧笔记能看到内容", steps: [] }] };
+  assert.ok("error" in parseReviewOutput(JSON.stringify(changed), parsed.flows));
+});
+
+test("条件流程手机视口：保留 viewport=mobile，修正/更新流程时不丢失", () => {
+  const parsed = normalizeFlows([{
+    id: "mobile-submit",
+    title: "手机端提交",
+    viewport: "mobile",
+    steps: [
+      { act: "fill", target: { css: "#msg" }, value: "hi" },
+      { act: "click", target: { css: "#submit" } },
+      { act: "expectText", contains: "已提交" },
+    ],
+  }]);
+  assert.ok("flows" in parsed);
+  assert.equal(parsed.flows[0].viewport, "mobile");
+  const next = parseCompileOutput(JSON.stringify({
+    flows: [{
+      id: "mobile-submit",
+      title: "手机端提交",
+      steps: [
+        { act: "fill", target: { css: "#msg" }, value: "hi" },
+        { act: "click", target: { css: "#submit" } },
+        { act: "expectText", contains: "已提交" },
+      ],
+    }],
+    removed: [],
+  }), { mode: "fix", previous: parsed.flows, instruction: "fix" });
+  assert.ok("flows" in next);
+  assert.equal(next.flows[0].viewport, "mobile");
+  assert.equal(normalizeFlows([{ id: "x", title: "x", viewport: "tablet", steps: [{ act: "reload" }] }]).flows[0].viewport, undefined);
+});
+
+test("反馈条件进度：按子项统计，人工关闭视为已确认", () => {
+  const flows = [{
+    id: "labels",
+    title: "奖项文字可见",
+    source: "requested",
+    steps: [
+      { act: "expectVisible", target: { css: "#a" } },
+      { act: "expectVisible", target: { css: "#b" } },
+      { act: "expectVisible", target: { css: "#c" } },
+    ],
+  }];
+  const report = sanitizeVerificationReport({
+    ok: false,
+    checks: [
+      { id: "flow-labels", title: "奖项文字可见", kind: "flow", flowId: "labels", status: "failed", progress: { passed: 2, total: 3 } },
+    ],
+  });
+  assert.deepEqual(conditionProgress(flows, report), { passed: 2, total: 3, complete: false });
+  const waived = applyWaivers(report, ["flow-labels"], 1);
+  assert.equal(conditionProgress(flows, waived).complete, true);
+});
+
+test("新增破坏判断：历史已失败流程不阻塞，原通过流程新失败才算破坏", () => {
+  const flows = [
+    { id: "old", title: "旧流程", source: "existing", steps: [{ act: "expectText", contains: "ok" }] },
+    { id: "save", title: "保存", source: "existing", steps: [{ act: "expectText", contains: "saved" }] },
+    { id: "fb", title: "目标条件", source: "requested", steps: [{ act: "expectText", contains: "fixed" }] },
+  ];
+  const base = sanitizeVerificationReport({
+    ok: false, checks: [
+      { id: "open", title: "打开", kind: "generic", status: "passed" },
+      { id: "flow-old", title: "旧流程", kind: "flow", flowId: "old", status: "failed", detail: "旧问题" },
+      { id: "flow-save", title: "保存", kind: "flow", flowId: "save", status: "passed" },
+    ],
+  });
+  const historicOnly = sanitizeVerificationReport({
+    ok: false, checks: [
+      { id: "open", title: "打开", kind: "generic", status: "passed" },
+      { id: "flow-old", title: "旧流程", kind: "flow", flowId: "old", status: "failed", detail: "仍是旧问题" },
+      { id: "flow-save", title: "保存", kind: "flow", flowId: "save", status: "passed" },
+      { id: "flow-fb", title: "目标条件", kind: "flow", flowId: "fb", status: "failed", progress: { passed: 0, total: 1 } },
+    ],
+  });
+  assert.equal(hasNewBreakage(historicOnly, flows, base), false);
+  const missingSave = sanitizeVerificationReport({
+    ok: false, checks: [
+      { id: "open", title: "打开", kind: "generic", status: "passed" },
+      { id: "flow-old", title: "旧流程", kind: "flow", flowId: "old", status: "failed" },
+      { id: "flow-save", title: "保存", kind: "flow", flowId: "save", status: "failed" },
+    ],
+  });
+  assert.equal(hasNewBreakage(missingSave, flows, base), true);
+  const marked = markHistoricalFailures(historicOnly, base);
+  assert.equal(marked.checks.find((c) => c.id === "flow-old").historical, true);
+  assert.equal(marked.checks.find((c) => c.id === "flow-fb").historical, undefined);
+  const genericBreak = sanitizeVerificationReport({
+    ok: false, checks: [
+      { id: "open", title: "打开", kind: "generic", status: "failed" },
+    ],
+  });
+  assert.equal(hasNewBreakage(genericBreak, flows, base), true);
+});
+
+test("报告清洗保留条件进度、诊断、历史标记，轻量报告不带快照与详情", () => {
+  const report = sanitizeVerificationReport({
+    checks: [{
+      id: "flow-x", title: "X", kind: "flow", flowId: "x", status: "failed", detail: "很长细节",
+      code: "layout", progress: { passed: 3, total: 8 }, diagnostics: ["目标位置 1,2", "clip-path=..."], historical: true,
+      visual: { html: "<html><body><p>x</p></body></html>", width: 800, height: 600, highlights: [{ x: 1, y: 2, width: 10, height: 10, kind: "target" }] },
+    }],
+  });
+  const check = report.checks[0];
+  assert.deepEqual(check.progress, { passed: 3, total: 8 });
+  assert.equal(check.diagnostics.length, 2);
+  assert.equal(check.historical, true);
+  const slim = slimReportForClient(report);
+  assert.ok(slim);
+  assert.equal(slim.checks[0].detail, undefined);
+  assert.equal(slim.checks[0].visual, undefined);
+  assert.equal(slim.checks[0].historical, true);
+  assert.equal(slim.checks[0].progress, undefined);
+});
+
+test("前置步骤签名：忽略输入值/期望文案，只保留共用的前置能力", () => {
+  const flowA = {
+    id: "add", title: "新增",
+    steps: [
+      { act: "fill", target: { css: "#title" }, value: "A", phase: "setup" },
+      { act: "click", target: { css: "#add" }, phase: "setup" },
+      { act: "expectText", contains: "A", phase: "setup" },
+      { act: "expectText", contains: "done" },
+    ],
+  };
+  const flowB = {
+    id: "edit", title: "编辑",
+    steps: [
+      { act: "fill", target: { css: "#title" }, value: "B", phase: "setup" },
+      { act: "click", target: { css: "#add" }, phase: "setup" },
+      { act: "expectText", contains: "B", phase: "setup" },
+      { act: "click", target: { css: "#edit" } },
+    ],
+  };
+  assert.equal(setupStepCount(flowA), 3);
+  assert.equal(setupStageKey(flowA, 2), setupStageKey(flowB, 2));
+  assert.notEqual(setupStageKey(flowA, 1), setupStageKey(flowA, 2));
+});
+
+test("人工验证边界：可用判定、待确认报告与确认等价全部人工关闭", () => {
+  const flows = [
+    { id: "existing", title: "已有功能", source: "existing", steps: [{ act: "expectText", contains: "ok" }] },
+    { id: "added", title: "新增功能", source: "added", steps: [{ act: "expectText", contains: "new" }] },
+  ];
+  const base = {
+    id: "base", title: "基础", source: "core",
+    steps: [{ act: "expectText", contains: "ok" }],
+  };
+  const openPassed = { id: "open", title: "打开", kind: "generic", status: "passed" };
+  // 页面没确认打开 / 通用硬检查失败 / 已有功能回归失败：都不可人工验证
+  assert.match(manualVerifyBlockReason({ kind: "modify", flows, checks: [{ ...openPassed, status: "failed" }] }) ?? "", /无法正常打开/);
+  assert.match(manualVerifyBlockReason({ kind: "modify", flows, checks: [openPassed, { id: "slow", title: "慢", kind: "generic", status: "failed" }] }) ?? "", /不可用/);
+  const existingFailed = { id: "flow-existing", title: "已有功能", kind: "flow", flowId: "existing", status: "failed" };
+  assert.match(manualVerifyBlockReason({ kind: "modify", flows, checks: [openPassed, existingFailed] }) ?? "", /破坏/);
+  // 已有功能已通过、仅新增流程未跑完：允许人工验证
+  const allowed = manualVerifyBlockReason({
+    kind: "modify", flows,
+    checks: [openPassed, { id: "flow-existing", title: "已有功能", kind: "flow", flowId: "existing", status: "passed" }, { id: "flow-added", title: "新增功能", kind: "flow", flowId: "added", status: "running" }],
+  });
+  assert.equal(allowed, null);
+
+  const pending = buildManualPendingReport([openPassed, { id: "flow-added", title: "新增功能", kind: "flow", flowId: "added", status: "skipped", detail: "人工验证：自动验收未执行" }], [base, ...flows], 1000);
+  assert.equal(pending.manual?.state, "pending");
+  assert.equal(pending.verdict, "partial");
+  const sanitized = sanitizeVerificationReport(JSON.parse(JSON.stringify(pending)));
+  assert.equal(sanitized?.manual?.state, "pending");
+  assert.equal(sanitized?.verdict, "partial");
+  const confirmed = applyManualConfirmation(sanitized, 2000);
+  assert.equal(confirmed.manual?.state, "confirmed");
+  assert.equal(confirmed.verdict, "passed");
+  assert.ok(confirmed.checks.filter((c) => c.kind === "flow").every((c) => c.waived?.note === "人工验证确认正常"));
+});
+
+test("前置失败阻塞流程：未执行流程计为 partial/blocked 而不是静默通过", () => {
+  const checks = [
+    { id: "open", title: "打开", kind: "generic", status: "passed" },
+    { id: "flow-fields", title: "字段可见", kind: "flow", flowId: "fields", status: "passed" },
+    { id: "flow-add", title: "新增", kind: "flow", flowId: "add", status: "failed", detail: "新增失败" },
+    { id: "flow-edit", title: "编辑", kind: "flow", flowId: "edit", status: "skipped", blockedBy: "add", detail: "前置步骤失败，未执行" },
+  ];
+  const report = sanitizeVerificationReport({ ok: false, verdict: "blocked", checks });
+  assert.ok(report);
+  assert.equal(report?.verdict, "partial");
+  assert.equal(report?.checks.find((c) => c.id === "flow-edit")?.blockedBy, "add");
+  const blocked = sanitizeVerificationReport({
+    ok: false, verdict: "blocked",
+    checks: [
+      checks[0],
+      { id: "flow-add", title: "新增", kind: "flow", flowId: "add", status: "failed" },
+      { id: "flow-edit", title: "编辑", kind: "flow", flowId: "edit", status: "skipped", blockedBy: "add" },
+    ],
+  });
+  assert.equal(blocked?.verdict, "blocked");
 });

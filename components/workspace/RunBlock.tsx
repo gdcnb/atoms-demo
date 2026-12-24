@@ -37,9 +37,11 @@ export function VersionCard({
   const isCurrent = version.id === currentVersionId;
   const isRollback = version.summary.startsWith("回滚自版本");
   const passed = version.verification?.checks.filter((c) => c.status === "passed").length ?? 0;
-  const waivedChecks = version.verification?.checks.filter((c) => c.status === "failed" && c.waived) ?? [];
+  const waivedChecks = version.verification?.checks.filter((c) => (c.status === "failed" || c.status === "skipped") && c.waived) ?? [];
   const failedChecks = version.verification?.checks.filter((c) => c.status === "failed" && !c.waived) ?? [];
-  const partial = version.verification?.verdict === "partial";
+  const manualState = version.verification?.manual?.state;
+  const manualPending = manualState === "pending";
+  const partial = version.verification?.verdict === "partial" && !manualPending;
 
   // 非当前版本在长对话里使用紧凑行，避免版本卡片淹没对话
   if (!isCurrent) {
@@ -97,12 +99,17 @@ export function VersionCard({
         {isPublished && (
           <span className="rounded-full bg-info-soft px-2 py-0.5 text-[11px] font-medium text-info">已发布</span>
         )}
+        {manualPending && (
+          <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-medium text-brand">
+            人工验证中
+          </span>
+        )}
         {version.verification?.ok && (
           <span
             className="rounded-full bg-white px-2 py-0.5 text-[11px] font-medium text-brand"
             title={version.verification.checks.filter((c) => c.status === "passed").map((c) => c.title).join("、")}
           >
-            已通过 {passed} 项自动验收{waivedChecks.length ? `，人工确认 ${waivedChecks.length} 项` : ""}
+            {manualState === "confirmed" ? `人工验证通过，人工关闭 ${waivedChecks.length} 项` : `已通过 ${passed} 项自动验收${waivedChecks.length ? `，人工确认 ${waivedChecks.length} 项` : ""}`}
           </span>
         )}
         {partial && (
@@ -155,6 +162,7 @@ type RunBlockProps = {
   onFixIssues?: () => void;
   onWaiveCheck?: (check: VerificationCheck) => void;
   onManualVerify?: () => void;
+  onStartManualVerify?: () => void;
   waivingCheckId?: string | null;
   onStop?: () => void;
 };
@@ -173,6 +181,7 @@ export default function RunBlock({
   onFixIssues,
   onWaiveCheck,
   onManualVerify,
+  onStartManualVerify,
   waivingCheckId,
   onStop,
 }: RunBlockProps) {
@@ -281,6 +290,7 @@ export default function RunBlock({
           onFixIssues={shownVerification.status !== "passed" ? onFixIssues : undefined}
           onWaiveCheck={onWaiveCheck}
           onManualVerify={onManualVerify}
+          onStartManualVerify={onStartManualVerify}
           waivingId={waivingCheckId}
           onStop={running ? onStop : undefined}
         />

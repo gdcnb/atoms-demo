@@ -1,7 +1,7 @@
 import { getDb } from "./db";
 import { getProjectPublication } from "./publications";
-import { getPendingCandidate } from "./runs";
-import { computeVerdict, type VerificationReport } from "./verify/spec";
+import { getFeedbackCondition, getPendingCandidate, getVersionChecks, getWorkingDraft } from "./runs";
+import { computeVerdict, slimReportForClient, type VerificationReport } from "./verify/spec";
 
 export const MAX_PROMPT = 2000;
 
@@ -100,12 +100,37 @@ export function getProject(ownerId: string, id: string) {
       const { verification: raw, ...rest } = run;
       return { ...rest, steps: parseSteps(run.steps), verification: parseReport(raw) };
     });
+  const currentVersionId = (project as { current_version_id?: string | null }).current_version_id ?? null;
+  const draft = getWorkingDraft(id, currentVersionId);
+  const pending = getPendingCandidate(id);
+  let pendingCandidate: (NonNullable<typeof pending> & {
+    conditionId?: string; baselinePassed?: number; baselineTotal?: number; baseReport?: VerificationReport | null;
+  }) | null = pending;
+  if (pending?.condition_id) {
+    const condition = getFeedbackCondition(pending.condition_id);
+    if (condition) {
+      pendingCandidate = {
+        ...pending,
+        conditionId: condition.id,
+        baselinePassed: condition.baseline_passed,
+        baselineTotal: condition.baseline_total,
+        baseReport: slimReportForClient(getVersionChecks(condition.base_version_id ?? "").report),
+      };
+    }
+  }
   return {
     project,
     messages,
     versions,
     runs,
-    pendingCandidate: getPendingCandidate(id),
+    pendingCandidate,
+    workingDraft: draft ? {
+      id: draft.id,
+      runId: draft.run_id,
+      instruction: draft.instruction,
+      attempt: draft.attempt,
+      createdAt: draft.created_at,
+    } : null,
     publication: getProjectPublication(id),
   };
 }

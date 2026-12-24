@@ -19,7 +19,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
 
   const report = sanitizeVerificationReport(body?.report);
   if (!report) return Response.json({ error: "验收结果格式不正确" }, { status: 400 });
-  if (report.incomplete) return Response.json({ error: "只能是完整验收报告" }, { status: 400 });
+  // 完整报告用于补齐定向验收；验收中途停止时也允许保存已经跑出的部分报告供事后排查
   setCandidateReport(candidate.id, report);
   return Response.json({ report });
 }

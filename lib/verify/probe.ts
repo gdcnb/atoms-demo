@@ -153,6 +153,8 @@ const SCRIPT = `(() => {
     switch: "input[type=checkbox],[role=switch]"
   };
   var ALL_POOL = "button,a,input,textarea,select,label,[role],li,h1,h2,h3,h4,h5,h6,span,div,p,td,th";
+  // label 定位器只能落到可标注的控件：不包含 label 本身、div/span 等容器，避免命中整页 wrapper
+  var LABEL_TARGET_SELECTOR = "input:not([type=hidden]),select,textarea,button,[contenteditable=true],[role=button],[role=textbox],[role=searchbox],[role=combobox],[role=checkbox],[role=radio],[role=switch],[role=listbox],[role=option],[role=slider],[role=spinbutton],[role=link]";
   var tagRank = function (el) {
     var tag = el.tagName;
     if (tag === "BUTTON" || tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || tag === "A") return 0;
@@ -165,6 +167,40 @@ const SCRIPT = `(() => {
     var n = name.toLowerCase();
     var q = norm(needle).toLowerCase();
     return n === q || n.indexOf(q) >= 0;
+  };
+  // 控件的关联标签文本：只取 <label for>/包裹 <label>、aria-label、aria-labelledby，
+  // 不用 innerText 猜容器文字（否则祖先 div 会包含所有子孙文字）
+  var labelTextOf = function (el) {
+    if (!el || !el.getAttribute) return "";
+    var parts = [];
+    var aria = attrText(el, "aria-label");
+    if (aria) parts.push(aria);
+    var labelledby = attrText(el, "aria-labelledby");
+    if (labelledby) {
+      var refs = labelledby.split(/\\s+/).map(function (id) {
+        var n = document.getElementById(id);
+        return n ? norm(n.innerText || n.textContent) : "";
+      }).filter(Boolean);
+      if (refs.length) parts.push(refs.join(" "));
+    }
+    if (el.labels && el.labels.length) {
+      for (var i = 0; i < el.labels.length; i++) {
+        var lt = norm(el.labels[i].innerText || el.labels[i].textContent || "");
+        if (lt) parts.push(lt);
+      }
+    }
+    return parts.join(" ");
+  };
+  var sortByLabel = function (want) {
+    var q = norm(want).toLowerCase();
+    return function (a, b) {
+      var ta = norm(labelTextOf(a)).toLowerCase(), tb = norm(labelTextOf(b)).toLowerCase();
+      var ea = ta === q ? 0 : 1, eb = tb === q ? 0 : 1;
+      if (ea !== eb) return ea - eb;
+      if (tagRank(a) !== tagRank(b)) return tagRank(a) - tagRank(b);
+      if (ta.length !== tb.length) return ta.length - tb.length;
+      return depthOf(b) - depthOf(a);
+    };
   };
   var findAll = function (target) {
     target = target || {};
@@ -183,7 +219,16 @@ const SCRIPT = `(() => {
       });
     }
     if (target.label && !target.text) {
-      pool = pool.filter(function (el) { return matchesText(accessibleName(el), target.label); });
+      var labelTargets;
+      if (target.testId || target.css || target.role || target.placeholder) {
+        labelTargets = pool.filter(function (el) { return matchesText(labelTextOf(el), target.label); });
+      } else {
+        labelTargets = Array.prototype.slice.call(document.querySelectorAll(LABEL_TARGET_SELECTOR)).filter(function (el) {
+          return matchesText(labelTextOf(el), target.label);
+        });
+      }
+      labelTargets.sort(sortByLabel(target.label));
+      pool = labelTargets;
     }
     if (target.text) {
       var exact = [];
@@ -215,6 +260,24 @@ const SCRIPT = `(() => {
     var all = findAll(target).filter(isVisible);
     if (target && target.nth !== undefined) return all[target.nth] || null;
     return all[0] || null;
+  };
+  // 动作类型优先取对应控件（select 优先 SELECT、fill 优先可输入元素）；
+  // 找不到对应类型时仍返回普通匹配，由调用方按 verifier 归因而不是误报应用缺陷
+  var pickNth = function (list, target) {
+    if (!list.length) return null;
+    if (target && target.nth !== undefined) return list[target.nth] || null;
+    return list[0] || null;
+  };
+  var findVisibleFor = function (target, kind) {
+    var all = findAll(target).filter(isVisible);
+    if (kind === "select") {
+      var selects = all.filter(function (el) { return el.tagName === "SELECT"; });
+      if (selects.length) return pickNth(selects, target);
+    } else if (kind === "fill") {
+      var fields = all.filter(function (el) { return el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable; });
+      if (fields.length) return pickNth(fields, target);
+    }
+    return pickNth(all, target);
   };
   // 定位失败时给出匹配证据：同名按钮在隐藏视图里也会被 findAll 找到，方便分辨“应用没有”还是“定位选错”
   var matchStats = function (target) {
@@ -309,6 +372,8 @@ const SCRIPT = `(() => {
     if (step.act === "expectHidden") return (t || "预期内容") + "不再显示";
     if (step.act === "expectText") return "看到文字「" + step.contains + "」";
     if (step.act === "expectCount") return (t || "页面内容") + "符合预期数量";
+    if (step.act === "expectValue") return "输入框保留期望的内容「" + shortenText(step.contains, 18) + "」";
+    if (step.act === "expectNonEmpty") return (t || "该区域") + "里有实际文字内容";
     if (step.act === "reload") return "刷新页面";
     return "验收步骤";
   };
@@ -460,6 +525,47 @@ const SCRIPT = `(() => {
       }
     }
     return { ok: true, occluder: null, checked: checked };
+  };
+  var styleSummary = function (el) {
+    if (!el) return "";
+    try {
+      var cs = window.getComputedStyle(el);
+      var parts = [];
+      if (cs.clipPath && cs.clipPath !== "none") parts.push("clip-path=" + shortenText(cs.clipPath, 90));
+      if (cs.overflow && cs.overflow !== "visible") parts.push("overflow=" + cs.overflow);
+      if (cs.transform && cs.transform !== "none") parts.push("transform=" + shortenText(cs.transform, 80));
+      if (cs.position && cs.position !== "static") parts.push("position=" + cs.position);
+      if (cs.zIndex && cs.zIndex !== "auto") parts.push("z-index=" + cs.zIndex);
+      if (cs.opacity && cs.opacity !== "1") parts.push("opacity=" + cs.opacity);
+      return parts.join("; ");
+    } catch (e) { return ""; }
+  };
+  var compactDiagnostics = function (el, occluder, note) {
+    var out = [];
+    try {
+      if (note) out.push(note);
+      if (el && el.getBoundingClientRect) {
+        var r = el.getBoundingClientRect();
+        var name = humanElementName(el) || el.tagName.toLowerCase();
+        var own = styleSummary(el);
+        out.push("目标 " + name + " 位置 " + Math.round(r.left) + "," + Math.round(r.top) + " 尺寸 " + Math.round(r.width) + "x" + Math.round(r.height) + (own ? "；样式 " + own : ""));
+        var parent = el.parentElement;
+        for (var depth = 0; parent && depth < 3; depth++, parent = parent.parentElement) {
+          var ps = styleSummary(parent);
+          if (ps && /clip-path|overflow|transform|position|z-index/.test(ps)) {
+            var pname = humanElementName(parent) || parent.tagName.toLowerCase();
+            out.push("祖先 " + pname + " 样式 " + ps);
+          }
+        }
+      }
+      if (occluder && occluder !== el && occluder.getBoundingClientRect) {
+        var orect = occluder.getBoundingClientRect();
+        var oname = humanElementName(occluder) || occluder.tagName.toLowerCase();
+        var os = styleSummary(occluder);
+        out.push("遮挡元素 " + oname + " 位置 " + Math.round(orect.left) + "," + Math.round(orect.top) + " 尺寸 " + Math.round(orect.width) + "x" + Math.round(orect.height) + (os ? "；样式 " + os : ""));
+      }
+    } catch (e) {}
+    return out.slice(0, 5);
   };
   var findTextHolders = function (scope, want) {
     if (!scope) return [];
@@ -697,7 +803,8 @@ const SCRIPT = `(() => {
       textSample: bodyText.slice(0, 400),
       controls: controlNames(),
       errors: errors.slice(-5),
-      modals: modals.slice(-3)
+      modals: modals.slice(-3),
+      loading: loadingIndicator()
     };
   };
 
@@ -754,9 +861,15 @@ const SCRIPT = `(() => {
     var failures = [];
     var visualSpecs = [];
     var readyNote = "";
+    var assertionsTotal = 0;
+    for (var ai = 0; ai < steps.length; ai++) {
+      var aact = steps[ai] && steps[ai].act;
+      if (aact === "expectVisible" || aact === "expectHidden" || aact === "expectText" || aact === "expectCount" || aact === "expectValue" || aact === "expectNonEmpty") assertionsTotal++;
+    }
+    var assertionsPassed = 0;
     // 断言不改变页面状态：继续执行后面的断言，把同一流程里所有未通过项一次报全，
     // 避免“修完第一条才暴露第二条”导致一轮修复永远修不完
-    var pushFailure = function (stepIndex, message, code, actual, specs, label) {
+    var pushFailure = function (stepIndex, message, code, actual, specs, label, diagnostics) {
       if (failures.length >= 8) return;
       var note = readyNote ? (actual ? "；" + readyNote : readyNote) : "";
       failures.push({
@@ -765,6 +878,7 @@ const SCRIPT = `(() => {
         code: code || "assertion",
         actual: (actual || "") + note,
         label: label || "",
+        diagnostics: diagnostics && diagnostics.length ? diagnostics : undefined,
       });
       var chosen = specs && specs.length ? specs : [{ kind: "page", label: message }];
       for (var si = 0; si < chosen.length && visualSpecs.length < 8; si++) {
@@ -774,12 +888,13 @@ const SCRIPT = `(() => {
     var failureResult = function (extraErrors) {
       if (!failures.length) return null;
       var first = failures[0];
-      var out = { ok: false, stepIndex: first.stepIndex, message: first.message, code: first.code };
+      var out = { ok: false, stepIndex: first.stepIndex, message: first.message, code: first.code, assertionsTotal: assertionsTotal, assertionsPassed: assertionsPassed };
       if (first.label) out.label = first.label;
       if (first.actual) out.actual = first.actual;
+      if (first.diagnostics) out.diagnostics = first.diagnostics;
       if (failures.length > 1) {
         out.failures = failures.map(function (f) {
-          return { stepIndex: f.stepIndex, message: f.message, code: f.code, actual: f.actual || undefined, label: f.label || undefined };
+          return { stepIndex: f.stepIndex, message: f.message, code: f.code, actual: f.actual || undefined, label: f.label || undefined, diagnostics: f.diagnostics };
         });
       }
       if (extraErrors) out.errors = extraErrors;
@@ -789,8 +904,8 @@ const SCRIPT = `(() => {
       }
       return out;
     };
-    var stopWith = function (stepIndex, message, code, actual, errs, specs, label) {
-      pushFailure(stepIndex, message, code, actual, specs, label);
+    var stopWith = function (stepIndex, message, code, actual, errs, specs, label, diagnostics) {
+      pushFailure(stepIndex, message, code, actual, specs, label, diagnostics);
       return failureResult(errs);
     };
     var refreshReady = async function () {
@@ -806,15 +921,22 @@ const SCRIPT = `(() => {
       var rawName = targetLabel(target);
       var humanName = targetHumanName(target);
       var stepLabel = humanStepLabel(step, humanName);
+      var stepFailuresBefore = failures.length;
+      var isAssertionStep = act === "expectVisible" || act === "expectHidden" || act === "expectText" || act === "expectCount" || act === "expectValue" || act === "expectNonEmpty";
       try {
         if (errors.length) {
           return stopWith(i, "操作前页面已出现报错", "app-error", "", errors.slice(-3), [{ kind: "page", label: "页面已出现脚本报错" }], stepLabel);
         }
         if (act === "fill") {
-          var el = await poll(function () { var e = findVisible(target); return { ok: !!e, el: e }; }, 3500);
+          var el = await poll(function () { var e = findVisibleFor(target, "fill"); return { ok: !!e, el: e }; }, 3500);
           if (!el.ok) {
             var missFill = suspectTarget(target, rawName, true);
             return stopWith(i, "找不到可输入的元素" + (humanName || ""), missFill ? "verifier" : "target", matchStats(target) + "；页面上的控件：" + controlNames().join("、") + (missFill ? "（存在同名可见控件，疑似验收器定位误判）" : ""), null, similarSpec(target, rawName, true, humanName, readyNote), stepLabel);
+          }
+          if (!(el.el.tagName === "INPUT" || el.el.tagName === "TEXTAREA" || el.el.isContentEditable)) {
+            return stopWith(i, (humanName || "该元素") + "不能输入文字", "verifier",
+              "定位到的是" + (humanName || "非输入控件") + "；" + matchStats(target) + "；页面上的控件：" + controlNames().join("、") + "（疑似验收器定位误判）",
+              null, [{ el: el.el, kind: "target", label: "定位到的不是输入框" }], stepLabel);
           }
           el.el.scrollIntoView({ block: "center" });
           el.el.focus();
@@ -842,14 +964,25 @@ const SCRIPT = `(() => {
           pEl.dispatchEvent(new KeyboardEvent("keyup", { key: key, bubbles: true }));
           await refreshReady();
         } else if (act === "select") {
-          var sEl = await poll(function () { var e = findVisible(target); return { ok: !!e, el: e }; }, 3500);
+          var sEl = await poll(function () { var e = findVisibleFor(target, "select"); return { ok: !!e, el: e }; }, 3500);
           if (!sEl.ok) {
             var missSelect = suspectTarget(target, rawName, true);
             return stopWith(i, "找不到下拉框" + (humanName || ""), missSelect ? "verifier" : "target", matchStats(target), null, similarSpec(target, rawName, true, humanName, readyNote), stepLabel);
           }
           var sel = sEl.el;
-          if (sel.tagName !== "SELECT") return stopWith(i, (humanName || "该元素") + "不是下拉框", "assertion", "", null, [{ el: sel, kind: "target", label: "不是下拉框" }], stepLabel);
-          sel.value = String(step.value || "");
+          if (sel.tagName !== "SELECT") {
+            return stopWith(i, (humanName || "该元素") + "不是下拉框", "verifier",
+              "定位到的是" + (humanName || "非下拉控件") + "；" + matchStats(target) + "；页面上的控件：" + controlNames().join("、") + "（疑似验收器定位误判）",
+              null, [{ el: sel, kind: "target", label: "不是下拉框" }], stepLabel);
+          }
+          var wantSelect = String(step.value == null ? "" : step.value);
+          var matchedOption = null;
+          for (var oi = 0; oi < sel.options.length; oi++) {
+            var opt = sel.options[oi];
+            if (opt.value === wantSelect || norm(opt.textContent || opt.innerText || "") === norm(wantSelect)) { matchedOption = opt; break; }
+          }
+          if (matchedOption) sel.selectedIndex = matchedOption.index;
+          else sel.value = wantSelect;
           sel.dispatchEvent(new Event("input", { bubbles: true }));
           sel.dispatchEvent(new Event("change", { bubbles: true }));
           await refreshReady();
@@ -875,7 +1008,8 @@ const SCRIPT = `(() => {
                 "layout",
                 matchStats(target) + "；元素位置已渲染，但被其他内容遮挡或裁切" + (coverName ? "（上方被" + coverName + "覆盖）" : ""),
                 layoutSpecs,
-                stepLabel
+                stepLabel,
+                compactDiagnostics(vis.el, vis.occluder, "目标已渲染但绘制不可见")
               );
             } else {
               var missVis = suspectTarget(target, rawName);
@@ -919,7 +1053,8 @@ const SCRIPT = `(() => {
                 "layout",
                 (tx.text ? "实际看到：" + tx.text.slice(0, 360) : "") + (tCover ? "；上方被" + tCover + "覆盖" : "；文字位置被遮挡或裁切"),
                 tSpecs,
-                stepLabel
+                stepLabel,
+                compactDiagnostics(tx.el, tx.occluder, "文字已渲染但绘制不可见")
               );
             } else {
               var missTarget = tx.missing && target && Object.keys(target).length;
@@ -946,6 +1081,50 @@ const SCRIPT = `(() => {
               );
             }
           }
+        } else if (act === "expectNonEmpty") {
+          var ne = await poll(function () {
+            var els = findAll(target).filter(isVisible);
+            for (var ni = 0; ni < els.length; ni++) {
+              var ntxt = norm(els[ni].innerText || els[ni].textContent || "");
+              if (ntxt.length > 0) return { ok: true, el: els[ni], text: ntxt };
+            }
+            return { ok: false, el: els[0] || null, text: "" };
+          }, 6000);
+          if (!ne.ok) {
+            var neAll = findAll(target);
+            var neScope = ne.el || neAll[0] || null;
+            var neSpecs = neScope ? [{ el: neScope, kind: "target", label: stepLabel }] : [{ kind: "page", label: stepLabel }];
+            pushFailure(
+              i,
+              (humanName || "该区域") + "里没有显示任何文字内容（内容为空或不可见）",
+              "assertion",
+              "实际看到：" + visibleText().slice(0, 360),
+              neSpecs,
+              stepLabel
+            );
+          }
+        } else if (act === "expectValue") {
+          var wantVal = norm(step.contains);
+          var ev = await poll(function () {
+            var e = findVisible(target);
+            if (!e) return { ok: false, missing: true };
+            var isField = e.tagName === "INPUT" || e.tagName === "TEXTAREA" || e.tagName === "SELECT";
+            var rawVal = isField ? String(e.value == null ? "" : e.value) : norm(e.innerText || e.textContent || "");
+            return { ok: norm(rawVal).indexOf(wantVal) >= 0, missing: false, actual: norm(rawVal) };
+          }, 6000);
+          if (!ev.ok) {
+            var evEl = findVisible(target);
+            var evMiss = ev.missing;
+            var evSpecs = evEl ? [{ el: evEl, kind: "target", label: stepLabel }] : [{ kind: "page", label: stepLabel }];
+            pushFailure(
+              i,
+              evMiss ? "找不到要检查的输入框" + (humanName || "") : "输入框里的内容不是期望的「" + wantVal + "」",
+              evMiss ? (suspectTarget(target, rawName, true) ? "verifier" : "target") : "assertion",
+              evMiss ? matchStats(target) : "实际输入：" + (ev.actual || "").slice(0, 120),
+              evMiss ? similarSpec(target, rawName, true, humanName, readyNote) : evSpecs,
+              stepLabel
+            );
+          }
         } else if (act === "expectCount") {
           var cnt = await poll(function () {
             var els = findAll(target).filter(isVisible);
@@ -971,6 +1150,7 @@ const SCRIPT = `(() => {
         } else {
           return stopWith(i, "不支持的验收步骤：" + act, "assertion", "", null, [{ kind: "page", label: "不支持的验收步骤" }], stepLabel);
         }
+        if (isAssertionStep && failures.length === stepFailuresBefore) assertionsPassed++;
         await sleep(40);
         if (errors.length) {
           return stopWith(i, "操作后页面出现报错", "app-error", "", errors.slice(-3), [{ kind: "page", label: "操作后页面出现报错" }], stepLabel);
@@ -988,7 +1168,7 @@ const SCRIPT = `(() => {
         } else {
           errSpecs = [{ kind: "page", label: errText(err) }];
         }
-        return stopWith(i, errText(err), (err && err.code) || "unknown", "", errors.slice(-3), errSpecs, stepLabel);
+        return stopWith(i, errText(err), (err && err.code) || "unknown", "", errors.slice(-3), errSpecs, stepLabel, err && err.overlayEl ? compactDiagnostics(err.targetEl, err.overlayEl, "点击目标被遮挡") : undefined);
       }
     }
     if (failures.length) return failureResult();
@@ -997,7 +1177,7 @@ const SCRIPT = `(() => {
       pushFailure(steps.length - 1, "操作结束后页面出现报错", "app-error", "", [{ kind: "page", label: "操作结束后页面出现报错" }], "操作结束后页面出现报错");
       return failureResult(errors.slice(-3));
     }
-    return { ok: true, steps: steps.length };
+    return { ok: true, steps: steps.length, assertionsTotal: assertionsTotal, assertionsPassed: assertionsPassed };
   };
 
   var handle = async function (command, payload) {

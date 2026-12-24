@@ -13,7 +13,7 @@ export type Locator = {
   nth?: number;
 };
 
-type StepDesc = { desc?: string };
+type StepDesc = { desc?: string; phase?: "setup" };
 
 export type VerifyStep =
   | ({ act: "fill"; target: Locator; value: string } & StepDesc)
@@ -24,9 +24,11 @@ export type VerifyStep =
   | ({ act: "expectHidden"; target: Locator } & StepDesc)
   | ({ act: "expectText"; target?: Locator; contains: string } & StepDesc)
   | ({ act: "expectCount"; target: Locator; equals?: number; min?: number; max?: number } & StepDesc)
+  | ({ act: "expectValue"; target: Locator; contains: string } & StepDesc)
+  | ({ act: "expectNonEmpty"; target: Locator } & StepDesc)
   | ({ act: "reload" } & StepDesc);
 
-export type FlowSource = "core" | "existing" | "added";
+export type FlowSource = "core" | "existing" | "added" | "requested";
 
 export type AcceptanceFlow = {
   id: string;
@@ -35,6 +37,8 @@ export type AcceptanceFlow = {
   steps: VerifyStep[];
   // core=首次生成；existing=修改前已有的回归流程；added=本次修改新增的流程
   source?: FlowSource;
+  // 条件流程可在手机视口（390×844）下执行，用于核对仅在窄屏出现的问题
+  viewport?: "mobile";
 };
 
 export type RemovedFlow = {
@@ -85,11 +89,25 @@ export type VerificationCheck = {
   code?: FailureCode;
   // 失败现场快照（用于界面红框定位）；不参与结论和修复签名
   visual?: CheckVisual;
-  // 用户手动验证后确认“没问题”而关闭的自动失败项；保留原始失败原因
+  // 流程内可核对子项的进度（用于反馈条件是否可量化改善）
+  progress?: { passed: number; total: number };
+  // 给模型参考的紧凑诊断（遮挡元素、关键计算样式等），不参与失败签名
+  diagnostics?: string[];
+  // 该失败在当前基础版本中已经存在，属于历史遗留而不是本次新增破坏
+  historical?: boolean;
+  // 用户手动验证后确认“没问题”而关闭的自动失败项/未执行项；保留原始失败原因
   waived?: { at: number; note?: string };
+  // 该流程因为共享的前置步骤失败而没有执行（status=skipped）
+  blockedBy?: string;
 };
 
 export type Verdict = "passed" | "partial" | "blocked";
+
+export type ManualVerification = {
+  state: "pending" | "confirmed";
+  requestedAt: number;
+  confirmedAt?: number;
+};
 
 export type VerificationReport = {
   ok: boolean;
@@ -100,6 +118,10 @@ export type VerificationReport = {
   note?: string;
   // 定向验证只跑了重点流程，剩余检查尚未运行；不完整报告不能保存版本
   incomplete?: boolean;
+  // 验收中途被用户停止时保存的部分检查结果（候选仍可作为下一轮草稿）
+  stopped?: boolean;
+  // 自动验收异常时由用户切换人工验证：pending=人工验证中，confirmed=已确认正常（等价全部人工关闭）
+  manual?: ManualVerification;
 };
 
 const ID_RE = /^[a-zA-Z0-9_-]{1,40}$/;
@@ -152,7 +174,12 @@ export function normalizeStep(value: unknown): VerifyStep | null {
   const source = value as Record<string, unknown>;
   const act = source.act;
   const desc = cleanStepDesc(source.desc);
-  const withDesc = <T extends VerifyStep>(step: T): T => (desc ? { ...step, desc } : step);
+  const phase = source.phase === "setup" ? "setup" as const : undefined;
+  const withDesc = <T extends VerifyStep>(step: T): T => ({
+    ...step,
+    ...(desc ? { desc } : {}),
+    ...(phase ? { phase } : {}),
+  }) as T;
   switch (act) {
     case "fill": {
       const target = normalizeLocator(source.target);
@@ -198,6 +225,15 @@ export function normalizeStep(value: unknown): VerifyStep | null {
       }
       return any ? withDesc(next) : null;
     }
+    case "expectValue": {
+      const target = normalizeLocator(source.target);
+      const contains = text(source.contains, 200);
+      return target && contains ? withDesc({ act, target, contains } as VerifyStep) : null;
+    }
+    case "expectNonEmpty": {
+      const target = normalizeLocator(source.target);
+      return target ? withDesc({ act, target } as VerifyStep) : null;
+    }
     case "reload":
       return withDesc({ act: "reload" } as VerifyStep);
     default:
@@ -221,7 +257,8 @@ export function normalizeFlows(value: unknown): { flows: AcceptanceFlow[] } | { 
     if (!title) return { error: `流程 ${id} 缺少标题` };
     const criterion = source.criterion === undefined ? undefined : text(source.criterion, 200);
     if (source.criterion !== undefined && !criterion) return { error: `流程 ${id} 的验收标准不合法` };
-    const flowSource = source.source === "core" || source.source === "existing" || source.source === "added" ? source.source : undefined;
+    const flowSource = source.source === "core" || source.source === "existing" || source.source === "added" || source.source === "requested" ? source.source : undefined;
+    const viewport = source.viewport === "mobile" ? "mobile" as const : undefined;
     if (!Array.isArray(source.steps) || !source.steps.length) return { error: `流程 ${id} 没有操作步骤` };
     if (source.steps.length > MAX_STEPS) return { error: `流程 ${id} 步骤超过 ${MAX_STEPS} 步` };
     const steps: VerifyStep[] = [];
@@ -230,7 +267,7 @@ export function normalizeFlows(value: unknown): { flows: AcceptanceFlow[] } | { 
       if (!step) return { error: `流程 ${id} 有无法识别的步骤` };
       steps.push(step);
     }
-    flows.push({ id, title, ...(criterion ? { criterion } : {}), ...(flowSource ? { source: flowSource } : {}), steps });
+    flows.push({ id, title, ...(criterion ? { criterion } : {}), ...(flowSource ? { source: flowSource } : {}), ...(viewport ? { viewport } : {}), steps });
   }
   return { flows };
 }
@@ -294,6 +331,10 @@ export function flowSignature(flow: AcceptanceFlow) {
         return [step.act, step.contains];
       case "expectCount":
         return [step.act, step.equals ?? null, step.min ?? null, step.max ?? null];
+      case "expectValue":
+        return [step.act, step.contains];
+      case "expectNonEmpty":
+        return [step.act];
       default:
         return [step.act];
     }
@@ -351,9 +392,11 @@ function validateCompileResult(
       // 标题和标准沿用旧值，保证同一 id 的含义不变；旧流程缺少人类可读描述时可由新输出补全
       next.title = prev.title;
       next.criterion = prev.criterion;
+      if (prev.viewport) next.viewport = prev.viewport;
       next.steps = next.steps.map((step, index) => {
         const desc = prev.steps[index]?.desc ?? step.desc;
-        return desc ? { ...step, desc } : step;
+        const phase = step.phase ?? prev.steps[index]?.phase;
+        return { ...step, ...(desc ? { desc } : {}), ...(phase ? { phase } : {}) };
       });
       continue;
     }
@@ -377,6 +420,8 @@ function coreStepKey(step: VerifyStep): string {
     case "press": return `press:${step.key}`;
     case "expectText": return `expectText:${step.contains}`;
     case "expectCount": return `expectCount:${step.equals ?? ""}:${step.min ?? ""}:${step.max ?? ""}`;
+    case "expectValue": return `expectValue:${step.contains}`;
+    case "expectNonEmpty": return "expectNonEmpty";
     case "click": return "click";
     case "expectVisible": return "expectVisible";
     case "expectHidden": return "expectHidden";
@@ -405,11 +450,14 @@ export function parseReviewOutput(raw: string, previous: AcceptanceFlow[]): { fl
       if (!next) { lastError = `缺少流程 ${prev.id}`; ok = false; break; }
       next.title = prev.title;
       next.criterion = prev.criterion;
+      if (prev.viewport) next.viewport = prev.viewport;
       let j = 0;
       for (const step of next.steps) {
         if (j < prev.steps.length && coreStepKey(step) === coreStepKey(prev.steps[j])) {
           const desc = prev.steps[j].desc ?? step.desc;
           if (desc) step.desc = desc;
+          const phase = step.phase ?? prev.steps[j].phase;
+          if (phase) step.phase = phase;
           j++;
           continue;
         }
@@ -480,16 +528,20 @@ export function cssSelectorIssues(flows: AcceptanceFlow[], html: string): string
 
 // 三级结论：硬检查（通用运行检查）全过且至少一条流程通过才可用；
 // 全部流程通过=完整通过，部分流程失败=可用但有未通过项，硬检查失败或无流程通过=不可用
-export function computeVerdict(checks: VerificationCheck[]): Verdict {
+export function computeVerdict(checks: VerificationCheck[], manual?: ManualVerification): Verdict {
   const openFailed = (c: VerificationCheck) => c.status === "failed" && !c.waived;
-  if (checks.some((c) => c.kind === "generic" && openFailed(c))) return "blocked";
-  if (checks.some((c) => c.kind === "infra" && openFailed(c))) return "blocked";
+  const hardFailed = checks.some((c) => (c.kind === "generic" || c.kind === "infra") && openFailed(c));
+  if (manual?.state === "pending") return hardFailed ? "blocked" : "partial";
+  if (hardFailed) return "blocked";
   const flows = checks.filter((c) => c.kind === "flow");
-  const flowPassed = flows.some((c) => c.status === "passed" || (c.status === "failed" && Boolean(c.waived)));
+  const confirmedFlow = (c: VerificationCheck) => Boolean(c.waived) && (c.status === "failed" || c.status === "skipped");
+  const flowPassed = flows.some((c) => c.status === "passed" || confirmedFlow(c));
   const flowFailed = flows.some(openFailed);
-  if (flowFailed && !flowPassed) return "blocked";
+  const flowBlocked = flows.some((c) => c.status === "skipped" && !c.waived);
+  if ((flowFailed || flowBlocked) && !flowPassed) return "blocked";
   if (checks.some(openFailed)) return flowPassed ? "partial" : "blocked";
   if (flows.length && !flowPassed) return "blocked";
+  if (flowFailed || flowBlocked) return "partial";
   return "passed";
 }
 
@@ -498,6 +550,166 @@ export function hasRegressionFailure(report: VerificationReport, flows: Acceptan
   const existing = new Set(flows.filter((f) => f.source === "existing").map((f) => f.id));
   if (!existing.size) return false;
   return report.checks.some((c) => c.kind === "flow" && c.status === "failed" && !c.waived && c.flowId && existing.has(c.flowId));
+}
+
+export function isAssertionStep(step: VerifyStep): boolean {
+  return step.act === "expectVisible" || step.act === "expectHidden" || step.act === "expectText" || step.act === "expectCount" || step.act === "expectValue" || step.act === "expectNonEmpty";
+}
+
+// 前置准备步骤（phase=setup）必须连续出现在流程开头；这些步骤失败时后续依赖流程不再执行
+export function setupStepCount(flow: AcceptanceFlow): number {
+  let count = 0;
+  while (count < flow.steps.length && flow.steps[count].phase === "setup") count++;
+  return count;
+}
+
+// 前置准备到某一步为止的“能力签名”：忽略具体输入值/期望文案，用于识别不同流程共用的前置步骤
+export function setupStageKey(flow: AcceptanceFlow, endIndex: number): string {
+  const parts = flow.steps.slice(0, Math.max(0, endIndex) + 1).map((step) => {
+    switch (step.act) {
+      case "fill": return ["fill", step.target];
+      case "select": return ["select", step.target];
+      case "click": return ["click", step.target];
+      case "press": return ["press", step.key, step.target ?? null];
+      case "expectVisible": return ["expectVisible", step.target];
+      case "expectHidden": return ["expectHidden", step.target];
+      case "expectText": return ["expectText", step.target ?? null];
+      case "expectCount": return ["expectCount", step.target];
+      case "expectValue": return ["expectValue", step.target];
+      case "expectNonEmpty": return ["expectNonEmpty", step.target];
+      case "reload": return ["reload"];
+    }
+  });
+  return JSON.stringify(parts);
+}
+
+function failedIdsAndFlows(report: VerificationReport | null | undefined) {
+  const ids = new Set<string>();
+  const flows = new Set<string>();
+  for (const check of report?.checks ?? []) {
+    if (check.status !== "failed") continue;
+    ids.add(check.id);
+    if (check.flowId) flows.add(check.flowId);
+  }
+  return { ids, flows };
+}
+
+// 人工验证按钮可用性：页面必须确认能打开、基础硬检查未失败、已有功能回归检查已通过且没有新增破坏。
+// 返回 null 表示可用；否则返回不可用原因（界面隐藏按钮，服务端拒绝人工保存）。
+export function manualVerifyBlockReason(input: {
+  kind: string;
+  flows: AcceptanceFlow[];
+  checks: VerificationCheck[];
+  baseReport?: VerificationReport | null;
+}): string | null {
+  const { checks, flows, baseReport } = input;
+  const open = checks.find((c) => c.id === "open");
+  if (!open || open.status === "running") return "页面尚未确认可打开";
+  if (open.status === "failed" && !open.waived) return "页面无法正常打开";
+  if (open.status !== "passed" && !(open.status === "failed" && open.waived)) return "页面尚未确认可打开";
+  const hardRunning = checks.some((c) => (c.kind === "generic" || c.kind === "infra") && c.status === "running");
+  if (hardRunning) return "基础运行检查尚未完成";
+  const hardFailed = checks.find((c) => (c.kind === "generic" || c.kind === "infra") && c.status === "failed" && !c.waived);
+  if (hardFailed) return `页面当前不可用：${hardFailed.title}`;
+  const flowById = new Map(flows.map((flow) => [flow.id, flow]));
+  const baseFailed = failedIdsAndFlows(baseReport);
+  const byFlowId = new Map<string, VerificationCheck>();
+  for (const check of checks) {
+    if (check.flowId) byFlowId.set(check.flowId, check);
+    if (check.kind === "flow" && check.id.startsWith("flow-")) byFlowId.set(check.id.slice(5), check);
+  }
+  // 修改/修复：原本就存在的流程必须完成且通过（基础版本已失败的除外），否则可能隐藏新增破坏
+  if (input.kind !== "generate") {
+    for (const flow of flows) {
+      if (flow.source !== "existing") continue;
+      if (baseFailed.flows.has(flow.id)) continue;
+      const check = byFlowId.get(flow.id);
+      if (!check || check.status === "running") return "正在等待已有功能回归检查完成";
+      if (check.status === "failed" && !check.waived) return `修改破坏了原有功能：${flow.title}`;
+      if (check.status === "skipped" && !check.waived) return `原有功能未能验证：${flow.title}`;
+    }
+  }
+  for (const check of checks) {
+    if (check.kind !== "flow") continue;
+    if (check.status !== "failed" && check.status !== "skipped") continue;
+    if (check.waived) continue;
+    const flowId = check.flowId ?? (check.id.startsWith("flow-") ? check.id.slice(5) : "");
+    const flow = flowById.get(flowId);
+    if (!flow) continue;
+    if (flow.source === "requested" || flow.source === "added") continue;
+    if (check.historical || baseFailed.flows.has(flowId) || baseFailed.ids.has(check.id)) continue;
+    if (input.kind === "generate" && flow.source === "core") continue;
+    return `修改引入了原有功能的新破坏：${flow.title}`;
+  }
+  return null;
+}
+
+// 反馈条件的可量化进度：命中条件流程里的断言子项；已人工关闭的失败项视为已确认
+export function conditionProgress(flows: AcceptanceFlow[], report: VerificationReport): { passed: number; total: number; complete: boolean } {
+  const byFlow = new Map<string, VerificationCheck>();
+  for (const check of report.checks) {
+    if (check.flowId) byFlow.set(check.flowId, check);
+    if (check.id.startsWith("flow-")) byFlow.set(check.id.slice(5), check);
+  }
+  let passed = 0;
+  let total = 0;
+  for (const flow of flows) {
+    const expected = Math.max(1, flow.steps.filter(isAssertionStep).length);
+    total += expected;
+    const check = byFlow.get(flow.id);
+    if (!check) continue;
+    if (check.status === "passed" || (check.status === "failed" && check.waived)) {
+      passed += expected;
+    } else if (check.status === "failed" && check.progress) {
+      passed += Math.min(expected, Math.max(0, check.progress.passed));
+    }
+  }
+  return { passed, total, complete: total > 0 && passed >= total };
+}
+
+function failedIdentity(report: VerificationReport | null | undefined) {
+  const ids = new Set<string>();
+  const flows = new Set<string>();
+  for (const check of report?.checks ?? []) {
+    if (check.status !== "failed") continue;
+    ids.add(check.id);
+    if (check.flowId) flows.add(check.flowId);
+  }
+  return { ids, flows };
+}
+
+// 本次修改是否引入了基础版本里原本没有的破坏：硬检查新失败，或原本通过/不存在的已有流程如今失败。
+// 基础版本里就已失败的无关流程（历史遗留）不算新破坏；requested 是本次反馈的目标条件，单独按进度判断。
+export function hasNewBreakage(report: VerificationReport, flows: AcceptanceFlow[], baseReport?: VerificationReport | null): boolean {
+  const base = failedIdentity(baseReport);
+  const byId = new Map(flows.map((flow) => [flow.id, flow]));
+  for (const check of report.checks) {
+    if (check.status !== "failed" || check.waived) continue;
+    if (check.kind === "generic" || check.kind === "infra") {
+      if (!base.ids.has(check.id)) return true;
+      continue;
+    }
+    if (check.kind !== "flow") continue;
+    const flowId = check.flowId ?? (check.id.startsWith("flow-") ? check.id.slice(5) : "");
+    const flow = byId.get(flowId);
+    if (flow?.source === "requested") continue;
+    if (flow && flow.source === "added") continue;
+    if (base.flows.has(flowId) || base.ids.has(check.id)) continue;
+    return true;
+  }
+  return false;
+}
+
+// 把基础版本已失败的检查标记为历史遗留，供界面区分“本次新坏”与“旧账”
+export function markHistoricalFailures(report: VerificationReport, baseReport?: VerificationReport | null): VerificationReport {
+  if (!baseReport) return report;
+  const base = failedIdentity(baseReport);
+  const checks = report.checks.map((check) => {
+    if (check.status !== "failed" || check.waived) return check;
+    const old = base.ids.has(check.id) || Boolean(check.flowId && base.flows.has(check.flowId));
+    return old ? { ...check, historical: true } : check;
+  });
+  return { ...report, checks };
 }
 
 const VISUAL_HTML_MAX = 80_000;
@@ -597,11 +809,22 @@ export function sanitizeVerificationReport(value: unknown): VerificationReport |
     const code = item.code === "target" || item.code === "overlay" || item.code === "assertion" || item.code === "layout" || item.code === "app-error" || item.code === "timeout" || item.code === "verifier"
       ? item.code
       : undefined;
+    const diagnostics = Array.isArray(item.diagnostics)
+      ? item.diagnostics.filter((d): d is string => typeof d === "string" && Boolean(d.trim())).slice(0, 6).map((d) => d.slice(0, 240))
+      : undefined;
+    const rawProgress = item.progress && typeof item.progress === "object" ? (item.progress as Record<string, unknown>) : null;
+    const progress = rawProgress
+      && typeof rawProgress.passed === "number" && Number.isFinite(rawProgress.passed)
+      && typeof rawProgress.total === "number" && Number.isFinite(rawProgress.total)
+      && rawProgress.total >= 1 && rawProgress.total <= 100
+      ? { passed: Math.max(0, Math.min(rawProgress.total, Math.round(rawProgress.passed))), total: Math.round(rawProgress.total) }
+      : undefined;
     const rawWaived = item.waived && typeof item.waived === "object" ? (item.waived as Record<string, unknown>) : null;
     const waived = rawWaived && typeof rawWaived.at === "number" && Number.isFinite(rawWaived.at)
       ? { at: Math.round(rawWaived.at), ...(typeof rawWaived.note === "string" && rawWaived.note.trim() ? { note: rawWaived.note.slice(0, 200) } : {}) }
       : undefined;
     const visual = item.visual === undefined ? undefined : sanitizeCheckVisual(item.visual);
+    const blockedBy = typeof item.blockedBy === "string" && item.blockedBy.trim() ? item.blockedBy.trim().slice(0, 80) : undefined;
     checks.push({
       id, title, kind, status,
       ...(criterion ? { criterion } : {}),
@@ -609,12 +832,29 @@ export function sanitizeVerificationReport(value: unknown): VerificationReport |
       ...(detail ? { detail } : {}),
       ...(errors?.length ? { errors } : {}),
       ...(code ? { code } : {}),
+      ...(diagnostics?.length ? { diagnostics } : {}),
+      ...(progress ? { progress } : {}),
+      ...(item.historical === true ? { historical: true } : {}),
       ...(visual ? { visual } : {}),
       ...(waived ? { waived } : {}),
+      ...(blockedBy ? { blockedBy } : {}),
     });
   }
+  const rawManual = source.manual && typeof source.manual === "object" ? (source.manual as Record<string, unknown>) : null;
+  const manual: ManualVerification | undefined = rawManual
+    && (rawManual.state === "pending" || rawManual.state === "confirmed")
+    && typeof rawManual.requestedAt === "number" && Number.isFinite(rawManual.requestedAt)
+    ? {
+      state: rawManual.state,
+      requestedAt: Math.round(rawManual.requestedAt),
+      ...(rawManual.state === "confirmed" && typeof rawManual.confirmedAt === "number" && Number.isFinite(rawManual.confirmedAt)
+        ? { confirmedAt: Math.round(rawManual.confirmedAt) }
+        : {}),
+    }
+    : undefined;
   const incomplete = source.incomplete === true;
-  const verdict = incomplete ? "blocked" : computeVerdict(checks);
+  const stopped = source.stopped === true;
+  const verdict = incomplete ? "blocked" : computeVerdict(checks, manual);
   return {
     ok: verdict === "passed",
     verdict,
@@ -622,7 +862,33 @@ export function sanitizeVerificationReport(value: unknown): VerificationReport |
     flowsCount: typeof source.flowsCount === "number" && Number.isInteger(source.flowsCount) ? Math.min(MAX_FLOWS, Math.max(0, source.flowsCount)) : 0,
     checks,
     ...(incomplete ? { incomplete: true } : {}),
+    ...(stopped ? { stopped: true } : {}),
+    ...(manual ? { manual } : {}),
     ...(typeof source.note === "string" && source.note.trim() ? { note: source.note.slice(0, 300) } : {}),
+  };
+}
+
+// 发给客户端的轻量基线报告：只保留判定是否新增破坏需要的状态，不带快照/详情
+export function slimReportForClient(report: VerificationReport | null | undefined): VerificationReport | null {
+  if (!report) return null;
+  return {
+    ok: report.ok,
+    verdict: report.verdict,
+    durationMs: 0,
+    flowsCount: report.flowsCount,
+    checks: report.checks.map((check) => ({
+      id: check.id,
+      title: check.title,
+      kind: check.kind,
+      status: check.status,
+      ...(check.criterion ? { criterion: check.criterion } : {}),
+      ...(check.flowId ? { flowId: check.flowId } : {}),
+      ...(check.waived ? { waived: check.waived } : {}),
+      ...(check.historical ? { historical: true } : {}),
+      ...(check.blockedBy ? { blockedBy: check.blockedBy } : {}),
+    })),
+    ...(report.incomplete ? { incomplete: true } : {}),
+    ...(report.manual ? { manual: report.manual } : {}),
   };
 }
 
@@ -635,8 +901,55 @@ export function applyWaivers(report: VerificationReport, checkIds: string[], at 
       ? { ...check, waived: { at } }
       : check
   ));
-  const verdict = report.incomplete ? "blocked" : computeVerdict(checks);
+  const verdict = report.incomplete ? "blocked" : computeVerdict(checks, report.manual);
   return { ...report, checks, verdict, ok: verdict === "passed" };
+}
+
+// 人工验证保存时的报告：保留已跑出的部分检查，其余流程标为未执行，整体状态为“人工验证中”
+export function buildManualPendingReport(checks: VerificationCheck[], flows: AcceptanceFlow[], requestedAt = Date.now()): VerificationReport {
+  const next = checks.map((check) => ({ ...check }));
+  const ids = new Set(next.map((check) => check.id));
+  const flowIds = new Set(next.map((check) => check.flowId).filter((id): id is string => Boolean(id)));
+  for (const flow of flows) {
+    if (flowIds.has(flow.id) || ids.has(`flow-${flow.id}`)) continue;
+    next.push({
+      id: `flow-${flow.id}`,
+      title: flow.title,
+      kind: "flow",
+      ...(flow.criterion ? { criterion: flow.criterion } : {}),
+      flowId: flow.id,
+      status: "skipped",
+      detail: "人工验证：自动验收未执行",
+    });
+  }
+  const manual: ManualVerification = { state: "pending", requestedAt };
+  const verdict = computeVerdict(next, manual);
+  return {
+    ok: false,
+    verdict,
+    durationMs: 0,
+    flowsCount: flows.length,
+    checks: next,
+    note: "人工验证中：自动验收尚未完成，请手动走查后确认正常",
+    manual,
+  };
+}
+
+// 人工走查确认正常：所有未通过/未执行项等价于全部人工关闭，保留原始记录
+export function applyManualConfirmation(report: VerificationReport, at = Date.now()): VerificationReport {
+  const manual: ManualVerification = {
+    state: "confirmed",
+    requestedAt: report.manual?.requestedAt ?? at,
+    confirmedAt: at,
+  };
+  const checks = report.checks.map((check) => {
+    if ((check.status === "failed" || (check.status === "skipped" && check.kind === "flow")) && !check.waived) {
+      return { ...check, waived: { at, note: "人工验证确认正常" } };
+    }
+    return check;
+  });
+  const verdict = computeVerdict(checks, manual);
+  return { ...report, checks, manual, verdict, ok: verdict === "passed", note: verdict === "passed" ? "人工验证确认正常，全部未通过/未执行项已按人工关闭处理" : report.note };
 }
 
 // 同一类失败签名：用于识别“修复后还是同一个失败”，停止重复修应用
@@ -654,7 +967,8 @@ export function reportFailureSummary(report: VerificationReport, maxLength = 120
   const lines = failed.map((c, i) => {
     const detail = c.detail ? `：${c.detail}` : "";
     const errors = c.errors?.length ? `；页面报错：${c.errors.slice(0, 2).join(" | ")}` : "";
-    return `${i + 1}. ${c.title}${detail}${errors}`;
+    const diagnostics = c.diagnostics?.length ? `；诊断：${c.diagnostics.slice(0, 3).join("；")}` : "";
+    return `${i + 1}. ${c.title}${detail}${errors}${diagnostics}`;
   });
   return (`自动验收未通过：\n${lines.join("\n")}`).slice(0, maxLength);
 }
@@ -703,6 +1017,14 @@ export function describeStep(step: VerifyStep): string {
       const want = step.equals !== undefined ? `等于 ${step.equals}` : step.min !== undefined ? `至少 ${step.min}` : `最多 ${step.max}`;
       const target = locatorText(step.target);
       return target ? `「${target}」数量${want}` : `页面内容数量${want}`;
+    }
+    case "expectValue": {
+      const target = locatorText(step.target);
+      return target ? `「${target}」已填入「${step.contains}」` : `输入框已填入「${step.contains}」`;
+    }
+    case "expectNonEmpty": {
+      const target = locatorText(step.target);
+      return target ? `看到「${target}」里有实际文字内容` : "看到页面区域里有实际文字内容";
     }
     case "reload": return "刷新页面";
   }

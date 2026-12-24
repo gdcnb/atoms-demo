@@ -1,5 +1,6 @@
 import { headers } from "next/headers";
 import { compileAcceptance, removedFlowSummary } from "@/lib/agent/acceptance";
+import { buildAttemptLedger, buildDraftContext, conditionFailureSummary, formatConditionContext } from "@/lib/agent/context";
 import { fix, generate, modify } from "@/lib/agent/generate";
 import { plan, type PlanStep } from "@/lib/agent/plan";
 import { getOwnerId } from "@/lib/auth";
@@ -7,6 +8,11 @@ import { getProject, MAX_PROMPT } from "@/lib/projects";
 import {
   failRun,
   getCurrentVersionFlows,
+  getFeedbackCondition,
+  getFeedbackConditionByRun,
+  getOwnedRun,
+  getVersionChecks,
+  getWorkingDraft,
   MAX_REPAIR_ATTEMPTS,
   registerRun,
   saveCandidate,
@@ -14,10 +20,26 @@ import {
   succeedRun,
   unregisterRun,
   updateRunSteps,
+  type FeedbackCondition,
   type RunKind,
 } from "@/lib/runs";
+import { slimReportForClient, type AcceptanceFlow } from "@/lib/verify/spec";
 
 type RunStep = PlanStep & { status?: "pending" | "running" | "success" | "failed" | "retrying" };
+
+function planText(data: ReturnType<typeof getProject>): string | undefined {
+  type PlanRun = { kind: string; status: string; steps?: { title: string; criteria?: string }[] };
+  const runs = (data?.runs ?? []) as unknown as PlanRun[];
+  const latest = runs.filter((r) => r.kind === "plan" && r.status === "succeeded").at(-1);
+  const steps = latest?.steps ?? [];
+  const lines = steps.map((s, i) => `${i + 1}. ${s.title}${s.criteria ? `（验收标准：${s.criteria}）` : ""}`);
+  return lines.length ? lines.join("\n") : undefined;
+}
+
+function mergeFlows(base: AcceptanceFlow[], extra: AcceptanceFlow[]): AcceptanceFlow[] {
+  const seen = new Set(base.map((flow) => flow.id));
+  return [...base, ...extra.filter((flow) => !seen.has(flow.id))];
+}
 
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const ownerId = await getOwnerId();
@@ -31,19 +53,52 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         : "generate";
 
   let prompt = "";
-  let currentHtml = "";
+  const current = getCurrentVersion(data);
+  const currentHtml = current?.html ?? "";
   let planSteps: PlanStep[] | undefined;
+  let continueRunId = "";
+  let condition: FeedbackCondition | null = null;
+  let editHtml = currentHtml;
+  let draftNote = "";
+  let baseCandidateId: string | null = null;
+
   if (kind === "modify" || kind === "fix") {
     const raw = kind === "fix" ? body?.error : body?.prompt;
     prompt = typeof raw === "string" ? raw.trim() : "";
-    if (!prompt || prompt.length > MAX_PROMPT) {
-      const label = kind === "fix" ? "报错信息" : "修改要求";
-      return Response.json({ error: `请输入 1–${MAX_PROMPT} 字的${label}` }, { status: 400 });
-    }
-    const versions = data.versions as unknown as { id: string; html: string }[];
-    const current = versions.find((v) => v.id === data.project.current_version_id) ?? versions.at(-1);
     if (!current) return Response.json({ error: "请先生成初版再修改" }, { status: 400 });
-    currentHtml = current.html;
+    if (kind === "modify" && typeof body?.continueRunId === "string" && body.continueRunId) {
+      continueRunId = body.continueRunId;
+      const owned = getOwnedRun(ownerId, continueRunId);
+      if (!owned || owned.project_id !== id || owned.kind !== "modify" || owned.status !== "running") {
+        return Response.json({ error: "待修改的任务已结束或不存在，请重新发送反馈" }, { status: 409 });
+      }
+      const conditionId = typeof body?.conditionId === "string" ? body.conditionId : "";
+      condition = conditionId ? getFeedbackCondition(conditionId) ?? null : getFeedbackConditionByRun(continueRunId) ?? null;
+      if (!condition || condition.run_id !== continueRunId || !condition.baseline_report) {
+        return Response.json({ error: "当前版本的问题尚未确认，请重新发送反馈" }, { status: 409 });
+      }
+      if (!prompt) prompt = condition.instruction.slice(0, MAX_PROMPT);
+      if (!prompt || prompt.length > MAX_PROMPT) return Response.json({ error: `请输入 1–${MAX_PROMPT} 字的修改要求` }, { status: 400 });
+      // 有未验证完的草稿时，下一轮默认基于草稿继续修改；已保存版本保持不变
+      const draft = getWorkingDraft(id, current.id);
+      if (draft) {
+        editHtml = draft.html;
+        baseCandidateId = draft.id;
+        draftNote = buildDraftContext(current.html, draft.html, draft.instruction);
+      }
+    } else {
+      if (!prompt || prompt.length > MAX_PROMPT) {
+        const label = kind === "fix" ? "报错信息" : "修改要求";
+        return Response.json({ error: `请输入 1–${MAX_PROMPT} 字的${label}` }, { status: 400 });
+      }
+      if (kind === "fix") {
+        const draft = getWorkingDraft(id, current.id);
+        if (draft) {
+          editHtml = draft.html;
+          draftNote = buildDraftContext(current.html, draft.html, draft.instruction);
+        }
+      }
+    }
   } else {
     const first = data.messages.find((m) => m.role === "user");
     if (!first) return Response.json({ error: "项目没有需求内容" }, { status: 400 });
@@ -70,7 +125,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   }
 
   const userMessage = kind === "modify" ? prompt : kind === "fix" ? `修复运行报错：${prompt}` : undefined;
-  const runId = startRun(ownerId, id, kind, userMessage);
+  const runId = continueRunId || startRun(ownerId, id, kind, userMessage);
   if (!runId) return Response.json({ error: "上一个任务还在生成中，请稍候刷新" }, { status: 409 });
   const ip = (await headers()).get("x-forwarded-for")?.split(",")[0].trim() || "local";
   const history = data.messages.map((m) => ({ role: String(m.role), content: String(m.content) }));
@@ -117,17 +172,38 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           succeedRun(runId);
           emit("plan", { steps });
         } else {
-          const html = kind === "modify"
-            ? await modify({ instruction: prompt, html: currentHtml, history, ownerId, ip, runId, signal: abortController.signal }, emit)
+          const conditionFlows = condition?.flows ?? [];
+          const conditionContext = condition
+            ? formatConditionContext({
+              flows: conditionFlows,
+              baselinePassed: condition.baseline_passed,
+              baselineTotal: condition.baseline_total,
+              failureSummary: conditionFailureSummary(condition.baseline_report, conditionFlows, 700),
+            })
+            : undefined;
+          const ledger = kind === "modify" && condition ? buildAttemptLedger(id, { limit: 5 }) : undefined;
+          const recentPlan = kind === "modify" ? planText(data) : undefined;
+          const produced = kind === "modify"
+            ? await modify({
+              instruction: prompt, html: editHtml, history, plan: recentPlan,
+              condition: conditionContext, ledger, draftNote,
+              baseVersionSeq: current?.seq ?? null,
+              ownerId, ip, runId, signal: abortController.signal,
+            }, emit)
             : kind === "fix"
-              ? await fix({ error: prompt, html: currentHtml, history, ownerId, ip, runId, signal: abortController.signal }, emit)
+              ? await fix({
+                error: prompt, html: editHtml, history, plan: recentPlan, draftNote,
+                ownerId, ip, runId, signal: abortController.signal,
+              }, emit)
               : await generate({ prompt, plan: planSteps, ownerId, ip, runId, signal: abortController.signal }, emit);
+          const html = produced.html;
           if (kind === "generate") {
             runSteps.forEach((s) => { s.status = "success"; });
             persistRunSteps();
           }
           // 静态检查通过只产生候选；客户端在浏览器里验收通过后，才由 accept 接口保存为版本
-          const previousFlows = kind === "generate" ? [] : getCurrentVersionFlows(id);
+          const previousVersionFlows = kind === "generate" ? [] : (current ? getVersionChecks(current.id).flows : getCurrentVersionFlows(id));
+          const previousFlows = kind === "modify" ? mergeFlows(previousVersionFlows, conditionFlows) : previousVersionFlows;
           const initialPrompt = data.messages.find((m) => m.role === "user")?.content;
           const compiled = await compileAcceptance({
             mode: kind,
@@ -142,16 +218,34 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             signal: abortController.signal,
             onStep: (text) => emit("step", { text }),
           });
+          const conditionIds = new Set(conditionFlows.map((flow) => flow.id));
+          let flows: AcceptanceFlow[] = compiled.flows.map((flow) => {
+            if (conditionIds.has(flow.id)) return { ...flow, source: "requested" as const };
+            return flow;
+          });
+          // 反馈条件断言冻结：编译结果若漏掉条件流程，补回原条件流程，保证评估条件不被放宽/删除
+          for (const flow of conditionFlows) {
+            if (!flows.some((item) => item.id === flow.id)) flows.push({ ...flow, source: "requested" as const });
+          }
+          if (flows.length > 10) flows = flows.slice(0, 10);
           const candidate = saveCandidate({
             runId,
             projectId: id,
             kind,
             html,
             instruction: kind === "generate" ? "" : prompt,
-            flows: compiled.flows,
+            flows,
             attempt: 0,
+            baseVersionId: kind === "generate" ? null : (current?.id ?? null),
+            parentCandidateId: baseCandidateId,
+            conditionId: condition?.id ?? null,
+            model: produced.model,
+            tier: produced.tier,
+            strategy: produced.strategy,
+            diagnosis: produced.diagnosis || null,
           });
           const note = [compiled.note, removedFlowSummary(compiled.removed)].filter(Boolean).join("；");
+          const baseReport = current ? slimReportForClient(getVersionChecks(current.id).report) : null;
           emit("candidate", {
             id: candidate.id,
             runId,
@@ -161,6 +255,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             instruction: candidate.instruction,
             attempt: 0,
             maxAttempts: MAX_REPAIR_ATTEMPTS,
+            ...(condition ? {
+              conditionId: condition.id,
+              baselinePassed: condition.baseline_passed,
+              baselineTotal: condition.baseline_total,
+            } : {}),
+            ...(baseReport ? { baseReport } : {}),
             ...(note ? { note } : {}),
           });
         }
@@ -181,4 +281,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     },
   });
   return new Response(stream, { headers: { "content-type": "text/event-stream", "cache-control": "no-cache" } });
+}
+
+function getCurrentVersion(data: NonNullable<ReturnType<typeof getProject>>) {
+  const versions = data.versions as unknown as { id: string; seq: number; html: string }[];
+  return versions.find((v) => v.id === data.project.current_version_id) ?? versions.at(-1) ?? null;
 }

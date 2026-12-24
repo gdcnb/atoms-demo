@@ -1,5 +1,5 @@
 import { streamChat, type ChatMessage } from "../llm";
-import { recordUsage, reserveCall } from "../limit";
+import { assertRunBudget, recordUsage, reserveCall } from "../limit";
 
 export type PlanStep = { title: string; criteria?: string };
 
@@ -20,12 +20,13 @@ function parseStep(line: string): PlanStep {
 
 export async function plan(input: { prompt: string; ownerId: string; ip: string; runId: string; signal?: AbortSignal }, emit: Emit) {
   if (input.signal?.aborted) throw new Error("已停止生成");
+  assertRunBudget(input.runId);
   const usageId = reserveCall(input.ownerId, input.ip, input.runId);
   emit("step", { text: "正在规划实现步骤" });
   const started = Date.now();
   const messages: ChatMessage[] = [{ role: "system", content: SYSTEM }, { role: "user", content: input.prompt }];
   const out = await streamChat(messages, () => {}, input.signal);
-  recordUsage(usageId, out.promptTokens, out.completionTokens, Date.now() - started);
+  recordUsage(usageId, out.promptTokens, out.completionTokens, Date.now() - started, out.model, out.tier);
   if (input.signal?.aborted) throw new Error("已停止生成");
   const steps = out.text
     .split(/\r?\n/)

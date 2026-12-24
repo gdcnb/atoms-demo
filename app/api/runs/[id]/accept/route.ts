@@ -3,15 +3,25 @@ import { getDb } from "@/lib/db";
 import {
   failRun,
   getCandidate,
+  getFeedbackCondition,
   getOwnedRun,
+  getVersionChecks,
   markCandidate,
   saveVersion,
+  setCandidateOutcome,
   setCandidateReport,
 } from "@/lib/runs";
-import { applyWaivers, hasRegressionFailure, sanitizeVerificationReport } from "@/lib/verify/spec";
+import {
+  applyWaivers,
+  conditionProgress,
+  hasNewBreakage,
+  hasRegressionFailure,
+  markHistoricalFailures,
+  sanitizeVerificationReport,
+} from "@/lib/verify/spec";
 
 // 候选验收通过（或用户手动关闭了误报项）后保存为不可变版本。
-// 人工关闭场景允许从未通过的失败任务/候选提交，服务端重新计算结论，仍有阻断项则只记录暂不保存。
+// 修改类候选有反馈条件时：目标条件可量化改善且没有新破坏才保存；历史遗留失败不阻塞并标记出来。
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const ownerId = await getOwnerId();
   const { id: runId } = await params;
@@ -35,9 +45,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     ? body.waiveCheckIds.filter((id: unknown): id is string => typeof id === "string").slice(0, 60)
     : [];
 
-  // 本次刚跑完的验收结果以请求里的为准（流程重绑后可能已有新的结果）；
-  // 人工关闭尚未保存的失败候选时没有新报告，沿用候选上保存的失败报告。
-  // 客户端报告里的 waived 一律剥掉：人工关闭只能由服务端按 waiveCheckIds 写入时间
+  // 本次刚跑完的验收结果以请求里的为准；客户端报告里的 waived 一律剥掉，人工关闭只能由服务端写入
   const rawIncoming = sanitizeVerificationReport(body?.report);
   const incoming = rawIncoming
     ? sanitizeVerificationReport({
@@ -56,11 +64,60 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   }
   const report = applyWaivers(base, waiveIds);
 
+  const condition = candidate.condition_id ? (getFeedbackCondition(candidate.condition_id) ?? null) : null;
+  const baseReport = candidate.base_version_id ? (getVersionChecks(candidate.base_version_id).report ?? null) : null;
+
+  // 新的反馈条件模式：目标有可量化改善 + 无新破坏才保存；旧历史失败只标记不阻塞
+  if (candidate.kind === "modify" && condition && condition.flows.length) {
+    const progress = conditionProgress(condition.flows, report);
+    const improved = progress.passed > condition.baseline_passed;
+    const complete = progress.total > 0 && progress.passed >= progress.total;
+    const newBreakage = hasNewBreakage(report, candidate.flows, baseReport);
+    if (newBreakage) {
+      markCandidate(candidate.id, "failed", report);
+      setCandidateOutcome(candidate.id, "未保存");
+      const baseFailed = new Set((baseReport?.checks ?? []).filter((c) => c.status === "failed").map((c) => c.id));
+      const baseFlows = new Set((baseReport?.checks ?? []).filter((c) => c.status === "failed" && c.flowId).map((c) => c.flowId));
+      const broken = report.checks.filter((c) => c.status === "failed" && !c.waived && (
+        c.kind === "generic" || c.kind === "infra"
+          ? !baseFailed.has(c.id)
+          : !(c.flowId && baseFlows.has(c.flowId)) && !baseFailed.has(c.id)
+      ));
+      const message = `修改引入了原有功能的新破坏，当前版本保持不变：${broken.map((c) => c.title).join("、") || "新增回归检查未通过"}`;
+      failRun(runId, message);
+      return Response.json({ error: message, final: true, report }, { status: 422 });
+    }
+    if (!improved) {
+      markCandidate(candidate.id, "failed", report);
+      setCandidateOutcome(candidate.id, "未保存");
+      const message = `目标反馈条件没有改善（修改前 ${condition.baseline_passed}/${condition.baseline_total}，当前 ${progress.passed}/${progress.total}），不保存本次候选。${report.note ?? ""}`.slice(0, 600);
+      failRun(runId, message);
+      return Response.json({ error: message, report, progress }, { status: 422 });
+    }
+    const improvedPartial = !complete;
+    const finalReport = markHistoricalFailures({
+      ...report,
+      ...(improvedPartial ? { note: "目标问题有改善，但仍有未完成项" } : report.note ? { note: report.note } : {}),
+    }, baseReport);
+    const version = saveVersion(run.project_id, runId, candidate.html, {
+      kind: candidate.kind,
+      instruction: candidate.instruction,
+      improvedPartial,
+      checks: { flows: candidate.flows, report: finalReport },
+    });
+    markCandidate(candidate.id, "passed", finalReport);
+    setCandidateOutcome(candidate.id, improvedPartial ? "已保存（部分改善）" : "已保存");
+    return Response.json({
+      saved: true, version, checks: finalReport.checks.length, verdict: finalReport.verdict,
+      report: finalReport, improvedPartial, progress,
+    });
+  }
+
+  // 兼容旧流程/非条件候选：保持原有回归门禁
   const regression = (candidate.kind === "modify" || candidate.kind === "fix") && hasRegressionFailure(report, candidate.flows);
   const blocked = report.verdict === "blocked";
 
   if (blocked || regression) {
-    // 人工关闭了部分项但还没解除全部阻断：把进度记在候选上，界面继续列出剩余项
     if (waiveIds.length) {
       setCandidateReport(candidate.id, report);
       return Response.json({
@@ -86,5 +143,6 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     checks: { flows: candidate.flows, report },
   });
   markCandidate(candidate.id, "passed", report);
+  setCandidateOutcome(candidate.id, "已保存");
   return Response.json({ saved: true, version, checks: report.checks.length, verdict: report.verdict, report });
 }

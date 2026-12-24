@@ -19,6 +19,29 @@ export type CandidateRecord = {
   report: VerificationReport | null;
   created_at: number;
   updated_at: number;
+  base_version_id?: string | null;
+  parent_candidate_id?: string | null;
+  condition_id?: string | null;
+  model?: string | null;
+  tier?: string | null;
+  strategy?: string | null;
+  diagnosis?: string | null;
+  outcome?: string | null;
+};
+
+export type FeedbackCondition = {
+  id: string;
+  project_id: string;
+  run_id: string;
+  base_version_id: string | null;
+  base_candidate_id: string | null;
+  instruction: string;
+  flows: AcceptanceFlow[];
+  baseline_report: VerificationReport | null;
+  baseline_passed: number;
+  baseline_total: number;
+  created_at: number;
+  updated_at: number;
 };
 
 function parseJson<T>(raw: unknown, fallback: T): T {
@@ -121,17 +144,30 @@ export function saveCandidate(input: {
   instruction: string;
   flows: AcceptanceFlow[];
   attempt: number;
+  baseVersionId?: string | null;
+  parentCandidateId?: string | null;
+  conditionId?: string | null;
+  model?: string | null;
+  tier?: string | null;
+  strategy?: string | null;
+  diagnosis?: string | null;
 }) {
   const id = crypto.randomUUID();
   const now = Date.now();
   getDb().prepare(`
-    INSERT INTO candidates (id, run_id, project_id, kind, html, instruction, flows, attempt, status, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+    INSERT INTO candidates (
+      id, run_id, project_id, kind, html, instruction, flows, attempt, status, created_at, updated_at,
+      base_version_id, parent_candidate_id, condition_id, model, tier, strategy, diagnosis
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id, input.runId, input.projectId, input.kind, input.html, input.instruction,
     JSON.stringify(input.flows), input.attempt, now, now,
+    input.baseVersionId ?? null, input.parentCandidateId ?? null, input.conditionId ?? null,
+    input.model ?? null, input.tier ?? null, input.strategy ?? null, input.diagnosis ?? null,
   );
-  return { id, ...input, status: "pending" as const, report: null, created_at: now, updated_at: now };
+  return {
+    id, ...input, status: "pending" as const, report: null, created_at: now, updated_at: now,
+  };
 }
 
 export function getCandidate(runId: string, candidateId?: string): CandidateRecord | undefined {
@@ -183,6 +219,90 @@ export function getOwnedRun(ownerId: string, runId: string) {
   `).get(runId, ownerId) as { id: string; project_id: string; kind: RunKind; status: string; error: string | null; created_at: number } | undefined;
 }
 
+function toCondition(row: Record<string, unknown>): FeedbackCondition {
+  return {
+    ...(row as unknown as FeedbackCondition),
+    flows: parseJson<AcceptanceFlow[]>(row.flows, []),
+    baseline_report: parseJson<VerificationReport | null>(row.baseline_report, null),
+  };
+}
+
+export function saveFeedbackCondition(input: {
+  runId: string;
+  projectId: string;
+  baseVersionId: string | null;
+  baseCandidateId?: string | null;
+  instruction: string;
+  flows: AcceptanceFlow[];
+}) {
+  const id = crypto.randomUUID();
+  const now = Date.now();
+  getDb().prepare(`
+    INSERT INTO feedback_conditions (
+      id, project_id, run_id, base_version_id, base_candidate_id, instruction, flows, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(id, input.projectId, input.runId, input.baseVersionId, input.baseCandidateId ?? null, input.instruction, JSON.stringify(input.flows), now, now);
+  return getFeedbackCondition(id)!;
+}
+
+export function getFeedbackCondition(conditionId: string): FeedbackCondition | undefined {
+  const row = getDb().prepare("SELECT * FROM feedback_conditions WHERE id = ?").get(conditionId);
+  return row ? toCondition(row as Record<string, unknown>) : undefined;
+}
+
+export function getFeedbackConditionByRun(runId: string): FeedbackCondition | undefined {
+  const row = getDb().prepare("SELECT * FROM feedback_conditions WHERE run_id = ? ORDER BY created_at DESC LIMIT 1").get(runId);
+  return row ? toCondition(row as Record<string, unknown>) : undefined;
+}
+
+export function setFeedbackConditionBaseline(id: string, report: VerificationReport, passed: number, total: number) {
+  getDb().prepare(
+    "UPDATE feedback_conditions SET baseline_report = ?, baseline_passed = ?, baseline_total = ?, updated_at = ? WHERE id = ?",
+  ).run(JSON.stringify(report), passed, total, Date.now(), id);
+}
+
+// 未验证完就被停止的候选作为下一轮的工作草稿；失败/未改善的候选不会成为草稿
+export function getWorkingDraft(projectId: string, currentVersionId: string | null): CandidateRecord | null {
+  if (!currentVersionId) return null;
+  const rows = getDb().prepare(`
+    SELECT c.* FROM candidates c JOIN projects p ON p.id = c.project_id
+    WHERE c.project_id = ? AND c.base_version_id = ? AND c.status = 'failed'
+      AND c.kind IN ('modify', 'fix') AND c.created_at > COALESCE(p.draft_ignored_at, 0)
+    ORDER BY c.created_at DESC LIMIT 10
+  `).all(projectId, currentVersionId) as Record<string, unknown>[];
+  // 草稿：还没跑出报告就被停止；或中途停止时只保存了部分检查结果（stopped=true），都继续作为下一轮起点
+  const row = rows.find((item) => {
+    if (item.report == null) return true;
+    return parseJson<{ stopped?: boolean } | null>(item.report, null)?.stopped === true;
+  });
+  return row ? toCandidate(row) : null;
+}
+
+export function discardWorkingDraft(projectId: string) {
+  getDb().prepare("UPDATE projects SET draft_ignored_at = ? WHERE id = ?").run(Date.now(), projectId);
+}
+
+export function setCandidateOutcome(id: string, outcome: string) {
+  getDb().prepare("UPDATE candidates SET outcome = ?, updated_at = ? WHERE id = ?").run(outcome, Date.now(), id);
+}
+
+export function getCurrentVersion(projectId: string) {
+  const row = getDb().prepare(`
+    SELECT v.id, v.seq, v.html, vc.flows, vc.report FROM projects p
+    JOIN versions v ON v.id = p.current_version_id
+    LEFT JOIN version_checks vc ON vc.version_id = v.id
+    WHERE p.id = ?
+  `).get(projectId) as { id: string; seq: number; html: string; flows: string | null; report: string | null } | undefined;
+  if (!row) return null;
+  return {
+    id: row.id,
+    seq: row.seq,
+    html: row.html,
+    flows: parseJson<AcceptanceFlow[]>(row.flows, []),
+    report: parseJson<VerificationReport | null>(row.report, null),
+  };
+}
+
 export function getVersionChecks(versionId: string): { flows: AcceptanceFlow[]; report: VerificationReport | null } {
   const row = getDb().prepare("SELECT flows, report FROM version_checks WHERE version_id = ?").get(versionId) as
     | { flows: string; report: string | null }
@@ -213,6 +333,8 @@ export function saveVersion(
   options: {
     kind?: RunKind;
     instruction?: string;
+    improvedPartial?: boolean;
+    manualPending?: boolean;
     checks?: { flows: AcceptanceFlow[]; report: VerificationReport };
   } = {},
 ) {
@@ -221,28 +343,34 @@ export function saveVersion(
   const seq = nextSeq(projectId);
   const now = Date.now();
   const kind = options.kind ?? "generate";
-  const summary = kind === "modify"
+  const baseSummary = kind === "modify"
     ? `修改：${(options.instruction ?? "").slice(0, 40)}`
     : kind === "fix"
       ? `修复：${(options.instruction ?? "").slice(0, 40)}`
       : `生成版本 ${seq}`;
+  const summary = options.manualPending ? `${baseSummary}（人工验证中）` : baseSummary;
   const passed = options.checks?.report.checks.filter((c) => c.status === "passed").length ?? 0;
-  const waived = options.checks?.report.checks.filter((c) => c.status === "failed" && c.waived).length ?? 0;
+  const waived = options.checks?.report.checks.filter((c) => (c.status === "failed" || c.status === "skipped") && c.waived).length ?? 0;
   const failed = options.checks?.report.checks.filter((c) => c.status === "failed" && !c.waived).length ?? 0;
-  const verifiedText = options.checks
-    ? options.checks.report.verdict === "partial"
-      ? `已通过 ${passed + waived} 项验收，${failed} 项待处理，可继续试用并让 AI 定向修复。`
-      : waived > 0
-        ? passed > 0
-          ? `已通过 ${passed} 项自动验收，人工确认 ${waived} 项。`
-          : `已人工确认 ${waived} 项验收。`
-        : `已通过 ${passed} 项自动验收。`
-    : "";
-  const message = kind === "modify"
-    ? `已根据要求修改并生成版本 ${seq}，可以在右侧预览。${verifiedText}`
-    : kind === "fix"
-      ? `已修复报错并生成版本 ${seq}，可以在右侧预览。${verifiedText}`
-      : `已生成版本 ${seq}，可以在右侧试用。${verifiedText}`;
+  const verifiedText = options.manualPending
+    ? "已进入人工验证：自动验收尚未完成，请在预览中手动走查后确认正常或继续修改。"
+    : options.checks
+      ? options.checks.report.verdict === "partial"
+        ? `已通过 ${passed + waived} 项验收，${failed} 项待处理，可继续试用并让 AI 定向修复。`
+        : waived > 0
+          ? passed > 0
+            ? `已通过 ${passed} 项自动验收，人工确认 ${waived} 项。`
+            : `已人工确认 ${waived} 项验收。`
+          : `已通过 ${passed} 项自动验收。`
+      : "";
+  const improvedText = options.improvedPartial ? "目标问题有改善，但仍有未完成项。" : "";
+  const message = options.manualPending
+    ? `${kind === "modify" ? "已根据要求修改" : kind === "fix" ? "已修复报错" : "已生成"}并保存版本 ${seq}（人工验证中）。请在右侧预览中手动走查，确认正常或继续反馈修改。`
+    : kind === "modify"
+      ? `已根据要求修改并生成版本 ${seq}，可以在右侧预览。${improvedText}${verifiedText}`
+      : kind === "fix"
+        ? `已修复报错并生成版本 ${seq}，可以在右侧预览。${verifiedText}`
+        : `已生成版本 ${seq}，可以在右侧试用。${verifiedText}`;
   db.exec("BEGIN");
   try {
     db.prepare("INSERT INTO versions (id, project_id, seq, run_id, html, summary, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")

@@ -150,7 +150,7 @@ const wheelMotionPage = `<!DOCTYPE html>
 <script>
 (async function(){
   await new Promise(r => setTimeout(r, 1800));
-  await window.appStorage.get("items");
+  try { await window.appStorage.get("items"); } catch (e) {}
   document.getElementById("loading").remove();
   document.getElementById("content").hidden = false;
 })();
@@ -217,19 +217,162 @@ const CLIPPED_WHEEL_PATCH = [
 ].join("\n");
 
 // 定向验证场景：A 奖项文字被覆盖，B 可单独被覆盖，C 始终正常
-const stagedPage = ({ aCovered = false, bCovered = false, aText = "手机" } = {}) => `<!DOCTYPE html>
+const stagedPage = ({ aCovered = false, bCovered = false, aText = "手机", done = false } = {}) => `<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>staged</title>
 <style>.box{position:relative;width:200px;height:40px}.t{position:absolute;left:8px;top:8px;z-index:1}.cover{position:absolute;inset:0;background:#fff;z-index:2}</style></head>
 <body><h1>v1</h1>
 <div class="box"><span class="t" id="a">${aText}</span>${aCovered ? '<div class="cover"></div>' : ""}</div>
 <div class="box"><span class="t" id="b">B成功</span>${bCovered ? '<div class="cover"></div>' : ""}</div>
-<p id="c">C成功</p>
+<p id="c">C成功</p>${done ? '<p id="doneMarker">目标达成</p>' : ""}
 </body></html>`;
 
 // 人工终止自动验收场景：生成通过；修改候选的旧流程不会通过，验收会等待 6 秒供人工终止
 const slowVerifyPage = (label) => `<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>slow-verify</title></head>
 <body><h1>${label}</h1><p>${label === "v1" ? "首页正常" : "修改完成"}</p></body></html>`;
+
+// 阶段二场景：渐进修复（历史失败流程 + 条件部分改善）、三次候选升级、草稿继续
+const progressivePage = (labels) => `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>progressive</title></head>
+<body><h1>v1</h1><div id="labels">${labels.map((label) => `<span class="lbl">${label}</span>`).join("")}</div></body></html>`;
+const upgradePage = (text) => `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>upgrade</title></head>
+<body><h1>v1</h1><p id="target">${text}</p></body></html>`;
+const draftPage = (label) => `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>draft</title></head>
+<body><h1>${label}</h1><p id="draftMarker">${label === "v1" ? "旧内容" : "草稿结果"}</p></body></html>`;
+const noImprovePage = (target, extra = "") => `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>no-improve</title></head>
+<body><h1>v1</h1><p id="target">${target}</p>${extra}</body></html>`;
+
+const setupBlockedPage = () => `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>setup-blocked</title></head>
+<body><h1>图书管理</h1><input id="title"><button id="addBook">添加</button><button id="editBtn">编辑</button><p id="list"></p>
+<script>window.__setupNoop = true;</script></body></html>`;
+const setupBlockedFlows = () => ({
+  flows: [
+    {
+      id: "add-book",
+      title: "新增图书前置",
+      criterion: "可以新增图书",
+      steps: [
+        { act: "fill", target: { css: "#title" }, value: "测试图书", phase: "setup", desc: "输入书名" },
+        { act: "click", target: { css: "#addBook" }, phase: "setup", desc: "点击添加图书" },
+        { act: "expectText", contains: "测试图书", phase: "setup", desc: "看到新增的图书" },
+        { act: "expectText", contains: "新增成功提示", desc: "看到新增成功提示" },
+      ],
+    },
+    {
+      id: "edit-book",
+      title: "编辑图书",
+      criterion: "可以编辑图书",
+      steps: [
+        { act: "fill", target: { css: "#title" }, value: "待编辑图书", phase: "setup", desc: "输入书名" },
+        { act: "click", target: { css: "#addBook" }, phase: "setup", desc: "点击添加图书" },
+        { act: "expectText", contains: "待编辑图书", phase: "setup", desc: "看到新增的图书" },
+        { act: "click", target: { css: "#editBtn" }, desc: "点击编辑按钮" },
+        { act: "expectText", contains: "已编辑", desc: "看到已编辑的图书" },
+      ],
+    },
+  ],
+  removed: [],
+});
+const manualVerifyPage = `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>manual-verify</title></head>
+<body><h1>人工验证应用</h1><button id="act">操作</button><p id="out">页面可用</p>
+<script>document.getElementById("act").onclick = () => { document.getElementById("out").textContent = "已点击"; };</script></body></html>`;
+const manualVerifyFlows = () => ({
+  flows: [{
+    id: "manual-wait",
+    title: "等待一个不会出现的文字",
+    criterion: "页面显示不会出现的文字",
+    steps: [{ act: "expectText", contains: "永远不会出现", desc: "等待不会出现的文字" }],
+  }],
+  removed: [],
+});
+const stuckLoadingPage = () => `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>stuck-loading</title></head>
+<body><h1>持续加载应用</h1><div id="loadingEl" aria-busy="true">加载中…</div>
+<script>window.__stuckLoading = true;</script></body></html>`;
+const placeholderBrokenPage = `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>placeholder</title></head>
+<body><h1>占位脚本应用</h1><div id="list" aria-busy="true">加载中…</div>
+<script>/* ... 后续均由分步注释分段 ... */</script></body></html>`;
+const placeholderFixedPage = `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>placeholder-fixed</title></head>
+<body><h1>占位脚本应用已修复</h1><button id="btn">按钮</button><p id="out">初始</p>
+<script>document.getElementById("btn").onclick = () => { document.getElementById("out").textContent = "clicked"; };</script></body></html>`;
+
+// 表单 label 定位回归场景：<label for>/aria 关联的输入框和下拉框放在多层容器里
+const formLabelPage = `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>活动报名</title>
+<style>
+  .wrap { max-width: 520px; margin: 24px auto; padding: 0 16px; }
+  .field { margin: 12px 0; }
+  .field label { display: block; font-weight: 600; margin-bottom: 4px; }
+  input, select { width: 100%; padding: 8px; box-sizing: border-box; }
+</style></head>
+<body><div class="wrap">
+<h1>活动报名</h1>
+<div class="field"><label for="name">姓名<span>*</span></label><input id="name" placeholder="请输入您的姓名"></div>
+<div class="field"><label for="phone">手机号<span>*</span></label><input id="phone" type="tel" placeholder="请输入 11 位手机号"></div>
+<div class="field"><label for="activity">报名项目<span>*</span></label><select id="activity"><option value="">请选择</option><option value="全程徒步（10km）">全程徒步（10km）</option><option value="休闲路线（5km）">休闲路线（5km）</option></select></div>
+<button id="submitBtn" type="button">提交报名</button>
+<div id="notice" role="status"></div>
+<ul id="list"></ul>
+</div>
+<script>
+(function () {
+  var list = document.getElementById("list");
+  var notice = document.getElementById("notice");
+  function render(items) {
+    list.innerHTML = "";
+    (items || []).forEach(function (item) {
+      var li = document.createElement("li");
+      li.textContent = item.name + " " + item.phone + " " + item.activity;
+      list.appendChild(li);
+    });
+  }
+  window.appStorage.get("signups").then(function (value) { render(Array.isArray(value) ? value : []); }, function () { render([]); });
+  document.getElementById("submitBtn").onclick = function () {
+    var name = document.getElementById("name").value.trim();
+    var phone = document.getElementById("phone").value.trim();
+    var activity = document.getElementById("activity").value;
+    if (!name || !phone || !activity) { notice.textContent = "请完整填写报名信息"; return; }
+    if (!/^1\\d{10}$/.test(phone)) { notice.textContent = "请输入正确的 11 位手机号"; return; }
+    window.appStorage.get("signups").then(function (value) {
+      var items = Array.isArray(value) ? value : [];
+      items.push({ name: name, phone: phone, activity: activity });
+      return window.appStorage.set("signups", items).then(function () { return items; });
+    }).then(function (items) {
+      render(items);
+      notice.textContent = "报名成功";
+    }).catch(function () { notice.textContent = "提交失败"; });
+  };
+})();
+</script>
+</body></html>`;
+
+const formLabelFlow = () => ({
+  flows: [{
+    id: "signup",
+    title: "填写报名表并提交显示名单",
+    criterion: "提交后提示成功并显示名单且刷新保留",
+    steps: [
+      { act: "fill", desc: "在姓名输入框输入姓名", target: { placeholder: "请输入您的姓名" }, value: "张三" },
+      { act: "fill", desc: "在手机号输入框输入手机号", target: { label: "手机号" }, value: "13800138000" },
+      { act: "select", desc: "选择报名项目", target: { label: "报名项目" }, value: "全程徒步（10km）" },
+      { act: "click", desc: "点击提交报名按钮", target: { text: "提交报名", role: "button" } },
+      { act: "expectText", desc: "看到报名成功提示", contains: "报名成功" },
+      { act: "expectText", desc: "名单中显示张三", contains: "张三" },
+      { act: "expectVisible", desc: "看到报名项目下拉框", target: { label: "报名项目" } },
+      { act: "reload", desc: "刷新页面" },
+      { act: "expectText", desc: "刷新后名单仍显示张三", contains: "张三" },
+      { act: "expectText", desc: "刷新后名单仍显示手机号", contains: "13800138000" },
+    ],
+  }],
+  removed: [],
+});
 
 const PATCH_NONE_TO_ALPHA = [
   "<<<<<<< SEARCH",
@@ -255,9 +398,9 @@ const PATCH_DRAFT_TO_SAVED = [
   ">>>>>>> REPLACE",
 ].join("\n");
 
-function sse(res, content) {
+function sse(res, content, usage = { prompt_tokens: 10, completion_tokens: 5 }) {
   res.write(`data: ${JSON.stringify({ choices: [{ delta: { content }, finish_reason: null }] })}\n\n`);
-  res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 10, completion_tokens: 5 } })}\n\n`);
+  res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }], usage })}\n\n`);
   res.write("data: [DONE]\n\n");
   res.end();
 }
@@ -293,6 +436,43 @@ http.createServer(async (req, res) => {
   const allUser = body.messages.filter((m) => m.role === "user").map((m) => m.content).join("\n");
   const isRetry = allUser.includes("请修正后重新输出完整 HTML");
   res.writeHead(200, { "content-type": "text/event-stream" });
+
+  // 反馈条件编译：把用户反馈转成可核对条件（mock 场景映射到对应页面的可验证变化）
+  if (system.includes("自动化验收条件编译工程师")) {
+    if (allUser.includes("无法核对应用") || allUser.includes("纯主观反馈应用")) {
+      return sse(res, JSON.stringify({ automatable: false, question: "你希望具体看到哪个元素、在什么位置、显示成什么样子？" }));
+    }
+    const expectFlow = (id, title, contains) => ({
+      id, title, steps: [{ act: "expectText", desc: `看到${contains}`, contains }],
+    });
+    if (allUser.includes("改坏交互")) return sse(res, JSON.stringify({ automatable: true, flows: [expectFlow("feedback-c", "修改后的页面内容显示", "dead")] }));
+    if (allUser.includes("回归失败场景")) return sse(res, JSON.stringify({ automatable: true, flows: [expectFlow("feedback-c", "修改后的标题显示", "modified")] }));
+    if (allUser.includes("暂存应用")) {
+      return sse(res, JSON.stringify({ automatable: true, flows: [expectFlow("feedback-c", "目标达成可见", "目标达成")] }));
+    }
+    if (allUser.includes("暂停应用")) return sse(res, JSON.stringify({ automatable: true, flows: [expectFlow("feedback-c", "修改后的页面内容显示", "v2")] }));
+    if (allUser.includes("渐进应用")) {
+      return sse(res, JSON.stringify({
+        automatable: true,
+        flows: [{
+          id: "feedback-c", title: "补齐三个标签",
+          steps: ["A", "B", "C"].map((text) => ({ act: "expectText", desc: `看到标签 ${text}`, contains: text })),
+        }],
+      }));
+    }
+    if (allUser.includes("升级应用")) return sse(res, JSON.stringify({ automatable: true, flows: [expectFlow("feedback-c", "目标文字正确", "目标正确")] }));
+    if (allUser.includes("草稿应用")) return sse(res, JSON.stringify({ automatable: true, flows: [expectFlow("feedback-c", "草稿结果可见", "草稿结果")] }));
+    if (allUser.includes("无改善应用")) return sse(res, JSON.stringify({ automatable: true, flows: [expectFlow("feedback-c", "目标文字正确", "目标正确")] }));
+    if (allUser.includes("预算超限应用")) {
+      return sse(res, JSON.stringify({ automatable: true, flows: [expectFlow("feedback-c", "修改后的标题显示", "modified")] }), { prompt_tokens: 250000, completion_tokens: 0 });
+    }
+    if (allUser.includes("改坏交互")) return sse(res, JSON.stringify({ automatable: true, flows: [expectFlow("feedback-c", "修改后的页面内容显示", "dead")] }));
+    return sse(res, JSON.stringify({ automatable: true, flows: [expectFlow("feedback-c", "修改后的标题显示", "modified")] }));
+  }
+
+  if (system.includes("前端故障诊断专家")) {
+    return sse(res, "根因：之前的改动没有触及根因\n依据：失败证据显示目标问题仍然存在\n改法：换一种实现方式重写相关区域");
+  }
 
   // 规划请求：返回「标题｜验收标准」格式；失败注入场景把目标步骤放在第 2 步
   if (system.includes("产品经理")) {
@@ -458,6 +638,14 @@ http.createServer(async (req, res) => {
     removed: [],
   });
   if (system.includes("验收流程修正工程师")) {
+    if (allUser.includes("无改善应用") || allUser.includes("前置阻塞应用") || allUser.includes("持续加载应用")) {
+      const label = allUser.indexOf("上一版流程");
+      const start = label >= 0 ? allUser.indexOf("{", label) : -1;
+      const end = start >= 0 ? allUser.indexOf("\n\n当前完整 HTML", start) : -1;
+      if (start >= 0 && end > start) {
+        try { return sse(res, JSON.stringify({ flows: JSON.parse(allUser.slice(start, end)).flows, removed: [] })); } catch {}
+      }
+    }
     if (allUser.includes("暂停应用")) return sse(res, JSON.stringify(slowVerifyFlows()));
     if (allUser.includes("裁切转盘应用")) return sse(res, JSON.stringify(clippedWheelFlow()));
     if (allUser.includes("暂存应用")) return sse(res, JSON.stringify(stagedFlows()));
@@ -471,17 +659,57 @@ http.createServer(async (req, res) => {
     return sse(res, JSON.stringify(saveFlow("#save")));
   }
   if (system.includes("自动化验收工程师")) {
-    if (allUser.includes("暂停应用")) return sse(res, JSON.stringify(slowVerifyFlows()));
-    if (allUser.includes("裁切转盘应用")) return sse(res, JSON.stringify(clippedWheelFlow()));
-    if (allUser.includes("暂存应用")) return sse(res, JSON.stringify(stagedFlows()));
-    if (allUser.includes("转盘动画应用")) return sse(res, JSON.stringify(wheelMotionFlow()));
-    if (allUser.includes("人类文案应用")) return sse(res, JSON.stringify(humanCopyFlow()));
-    if (allUser.includes("近似文案应用")) return sse(res, JSON.stringify(nearCopyFlow()));
-    if (allUser.includes("多项断言应用")) return sse(res, JSON.stringify(multiAssertFlow()));
-    if (allUser.includes("误判应用")) return sse(res, JSON.stringify(badTargetFlow()));
-    if (allUser.includes("回归失败场景")) return sse(res, JSON.stringify(regressionFlows()));
+    const previousRequested = () => {
+      const match = allUser.match(/上一版验收流程[^\n]*\n(\{[\s\S]*?\n\})\n\n当前完整 HTML/);
+      if (!match) return [];
+      try {
+        const parsed = JSON.parse(match[1]);
+        return Array.isArray(parsed?.flows) ? parsed.flows.filter((f) => f && f.source === "requested") : [];
+      } catch { return []; }
+    };
+    const wrap = (obj) => {
+      const req = previousRequested();
+      if (!req.length || !Array.isArray(obj?.flows)) return obj;
+      const existing = new Set(obj.flows.map((f) => f.id));
+      return { ...obj, flows: [...obj.flows, ...req.filter((f) => !existing.has(f.id))] };
+    };
+    if (allUser.includes("渐进应用")) {
+      return sse(res, JSON.stringify(wrap({ flows: [
+        { id: "title", title: "标题显示", steps: [{ act: "expectText", contains: "v1" }] },
+        { id: "old-feature", title: "旧功能展示", steps: [{ act: "expectText", contains: "旧功能" }] },
+      ], removed: [] })));
+    }
+    if (allUser.includes("升级应用") || allUser.includes("草稿应用") || allUser.includes("无改善应用")) {
+      return sse(res, JSON.stringify(wrap({ flows: [
+        { id: "title", title: "标题显示", steps: [{ act: "expectText", contains: "v1" }] },
+      ], removed: [] })));
+    }
+    if (allUser.includes("前置阻塞应用")) return sse(res, JSON.stringify(setupBlockedFlows()));
+    if (allUser.includes("人工验证应用")) return sse(res, JSON.stringify(wrap(manualVerifyFlows())));
+    if (allUser.includes("持续加载应用")) {
+      return sse(res, JSON.stringify(wrap({ flows: [
+        { id: "content", title: "页面内容显示", steps: [{ act: "expectText", contains: "持续加载" }] },
+      ], removed: [] })));
+    }
+    if (allUser.includes("占位脚本应用")) {
+      return sse(res, JSON.stringify(wrap({ flows: [
+        { id: "click-check", title: "按钮点击后显示结果", steps: [
+          { act: "click", target: { css: "#btn" }, desc: "点击按钮" },
+          { act: "expectText", contains: "clicked", desc: "看到点击结果" },
+        ] },
+      ], removed: [] })));
+    }
+    if (allUser.includes("暂停应用")) return sse(res, JSON.stringify(wrap(slowVerifyFlows())));
+    if (allUser.includes("裁切转盘应用")) return sse(res, JSON.stringify(wrap(clippedWheelFlow())));
+    if (allUser.includes("暂存应用")) return sse(res, JSON.stringify(wrap(stagedFlows())));
+    if (allUser.includes("转盘动画应用")) return sse(res, JSON.stringify(wrap(wheelMotionFlow())));
+    if (allUser.includes("人类文案应用")) return sse(res, JSON.stringify(wrap(humanCopyFlow())));
+    if (allUser.includes("近似文案应用")) return sse(res, JSON.stringify(wrap(nearCopyFlow())));
+    if (allUser.includes("多项断言应用")) return sse(res, JSON.stringify(wrap(multiAssertFlow())));
+    if (allUser.includes("误判应用")) return sse(res, JSON.stringify(wrap(badTargetFlow())));
+    if (allUser.includes("回归失败场景")) return sse(res, JSON.stringify(wrap(regressionFlows())));
     if (allUser.includes("隐藏视图应用")) {
-      return sse(res, JSON.stringify({
+      return sse(res, JSON.stringify(wrap({
         flows: [{
           id: "hidden-view",
           title: "切换视图后点击可见按钮",
@@ -493,8 +721,9 @@ http.createServer(async (req, res) => {
           ],
         }],
         removed: [],
-      }));
+      })));
     }
+    if (allUser.includes("表单标签应用")) return sse(res, JSON.stringify(wrap(formLabelFlow())));
     // 错定位应用：第一次编译故意给一个不存在的选择器，修正时按当前页面改回 #save
     const wrongTarget = allUser.includes("错定位应用") && !allUser.includes("#nope");
     const result = saveFlow(wrongTarget ? "#nope" : "#save");
@@ -506,16 +735,20 @@ http.createServer(async (req, res) => {
         steps: [{ act: "expectText", contains: "完美结果" }],
       });
     }
-    return sse(res, JSON.stringify(result));
+    return sse(res, JSON.stringify(wrap(result)));
   }
 
   // 补丁请求：修改补丁（修改流首选）与修复补丁（生成重试）按用户消息结尾区分
   if (system.includes("SEARCH/REPLACE")) {
     if (allUser.includes("裁切转盘应用")) return sse(res, CLIPPED_WHEEL_PATCH);
+    if (allUser.includes("渐进应用") || allUser.includes("升级应用") || allUser.includes("草稿应用") || allUser.includes("无改善应用")) return sse(res, BAD_PATCH);
     if (allUser.includes("暂存应用")) return sse(res, BAD_PATCH);
     if (allUser.includes("多项断言应用")) {
-      if (allUser.includes('<p id="out">none</p>')) return sse(res, PATCH_NONE_TO_ALPHA);
-      if (allUser.includes('<p id="out">alpha</p>')) return sse(res, PATCH_ALPHA_TO_BOTH);
+      // 只从当前应用 HTML 判断，不要把尝试账本 diff 摘要里的旧代码当成当前页面
+      const htmlMatch = allUser.match(/当前应用的完整 HTML：\s*(<!DOCTYPE[\s\S]*?<\/html>)/i);
+      const currentHtml = htmlMatch ? htmlMatch[1] : allUser;
+      if (currentHtml.includes('<p id="out">none</p>')) return sse(res, PATCH_NONE_TO_ALPHA);
+      if (currentHtml.includes('<p id="out">alpha</p>')) return sse(res, PATCH_ALPHA_TO_BOTH);
       return sse(res, BAD_PATCH);
     }
     if (allUser.includes("回归失败场景")) return sse(res, BAD_PATCH);
@@ -533,15 +766,29 @@ http.createServer(async (req, res) => {
   const isFix = system.includes("运行时错误");
   const isModify = system.includes("修改要求");
   if (isFix) {
+    if (allUser.includes("渐进应用")) return sse(res, progressivePage(["A", "B"]));
+    if (allUser.includes("升级应用")) return sse(res, upgradePage(allUser.includes("【本次修复策略：换一种实现方式】") ? "目标正确" : "不对"));
+    if (allUser.includes("草稿应用")) return sse(res, draftPage("v2"));
     if (allUser.includes("暂存应用")) {
-      if (allUser.includes("手机2")) return sse(res, stagedPage({}));
+      if (allUser.includes("手机2")) return sse(res, stagedPage({ done: true }));
       return sse(res, stagedPage({ aCovered: true, bCovered: true, aText: "手机2" }));
     }
+    if (allUser.includes("无改善应用")) return sse(res, noImprovePage("不对", "<p>无关改动</p>"));
+    if (allUser.includes("前置阻塞应用")) return sse(res, setupBlockedPage());
+    if (allUser.includes("持续加载应用")) return sse(res, stuckLoadingPage());
+    if (allUser.includes("占位脚本应用")) return sse(res, placeholderFixedPage);
     if (allUser.includes("回归失败场景")) return sse(res, regressionPage);
     const broken = brokenPage(allUser) ?? (allUser.includes("改坏交互") ? deadPage : null);
     return sse(res, broken ?? marked("fixed"));
   }
   if (isModify) {
+    if (allUser.includes("渐进应用")) return sse(res, progressivePage(["A", "B"]));
+    if (allUser.includes("升级应用")) return sse(res, upgradePage("不对"));
+    if (allUser.includes("草稿应用")) return sse(res, draftPage("v2"));
+    if (allUser.includes("无改善应用")) {
+      if (allUser.includes("第二轮修复")) return sse(res, noImprovePage("目标正确"));
+      return sse(res, noImprovePage("不对", "<p>无关改动</p>"));
+    }
     if (allUser.includes("暂停应用")) return sse(res, slowVerifyPage("v2"));
     if (allUser.includes("暂存应用")) {
       if (allUser.includes("定向修复阶段")) return sse(res, stagedPage({ aCovered: true }));
@@ -553,6 +800,14 @@ http.createServer(async (req, res) => {
   }
 
   // 生成请求：按需求关键词注入场景
+  if (firstUser.includes("渐进应用")) return sse(res, progressivePage(["A"]));
+  if (firstUser.includes("升级应用")) return sse(res, upgradePage("不对"));
+  if (firstUser.includes("草稿应用")) return sse(res, draftPage("v1"));
+  if (firstUser.includes("无改善应用")) return sse(res, noImprovePage("不对"));
+  if (firstUser.includes("前置阻塞应用")) return sse(res, setupBlockedPage());
+  if (firstUser.includes("人工验证应用")) return sse(res, manualVerifyPage);
+  if (firstUser.includes("持续加载应用")) return sse(res, stuckLoadingPage());
+  if (firstUser.includes("占位脚本应用")) return sse(res, isRetry ? placeholderFixedPage : placeholderBrokenPage);
   if (firstUser.includes("暂停应用")) return sse(res, slowVerifyPage("v1"));
   if (firstUser.includes("裁切转盘应用")) return sse(res, clippedWheelPage);
   if (firstUser.includes("暂存应用")) return sse(res, stagedPage({}));
@@ -560,6 +815,7 @@ http.createServer(async (req, res) => {
   if (firstUser.includes("人类文案应用")) return sse(res, humanCopyPage);
   if (firstUser.includes("近似文案应用")) return sse(res, nearCopyPage);
   if (firstUser.includes("多项断言应用")) return sse(res, multiAssertPage);
+  if (firstUser.includes("表单标签应用")) return sse(res, formLabelPage);
   if (firstUser.includes("慢速标记应用")) return slowSse(req, res, marked("slow", false));
   if (firstUser.includes("慢速应用")) {
     // 保留旧的无标记慢速场景，用于测试停止生成

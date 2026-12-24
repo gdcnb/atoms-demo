@@ -14,6 +14,10 @@ Next.js 16（App Router，已开启 `cacheComponents`）+ TypeScript + Tailwind 
     pnpm install --frozen-lockfile
     pnpm dev
     pnpm run build
+    pnpm test:unit             # 秒级单元测试
+    pnpm test:e2e:changed      # 按 git 改动选 e2e（受影响脚本 + smoke）
+    pnpm test:e2e:smoke        # 9 个核心链路场景
+    pnpm test:e2e              # 全量 45 个场景；支持 --list/--only/--grep/--failed 等，见 --help
 服务器更新（2 核 2G）：
     npm run deploy
     # 等价于 scripts/deploy.sh：git pull --ff-only → pnpm install --frozen-lockfile → NODE_OPTIONS=--max-old-space-size=1536 pnpm run build → pm2 restart atoms

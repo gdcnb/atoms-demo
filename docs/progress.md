@@ -15,6 +15,42 @@
 
 落后时依次砍：录屏、一键修复、计划确认。限流和数据桥接不能砍。
 
+## 图书管理案例：前置阻塞、加载不可用、人工验证与占位脚本治理（feat/repair-convergence，2026-12-24）
+- 案例根因：项目 65f0b166 的候选 HTML 脚本只有占位注释（`/* ... 后续均由分步注释分段 ... */`），列表容器一直 `aria-busy="true"` 显示「加载中…」，新增图书点击无效；原编译的 6 条流程每条都重复“创建图书”前置，`add-book` 失败后编辑/删除/搜索/全量流程级联报错并等待超时；自检只有「终止验收」，无法先保存版本人工走查；中途停止后候选 `report` 为空。
+- 修复：
+  - 静态校验 `lib/agent/validate.ts`：拦截空脚本、仅注释脚本与占位省略写法（新增 `placeholder-script`），走生成重试；生成提示词禁止占位代码并强调加载态必须清除。
+  - 加载不可用与短路 `lib/verify/probe.ts`、`runner.ts`：探针快照返回当前 loading 指示，`boot` 最多等 4.5 秒，加载态不结束直接判「页面一直停留在加载中」；打开检查失败时跳过后续通用检查和流程，但仍为流程生成「未执行」占位，避免人工关闭打开检查后误判通过。
+  - 前置/依赖流程 `lib/verify/spec.ts`、`runner.ts`、`lib/agent/acceptance.ts`：步骤支持 `phase:"setup"`（验收流程编译要求在流程最前面标出创建测试数据的前置步骤）；runner 记录前置失败的“能力签名”（忽略具体输入值/期望文案），共享同一前置的后续流程直接标 `skipped` + `blockedBy`，界面显示「未执行（前置阻塞）」，修复模型只收到根因，不再级联报错和重复等待。
+  - 人工验证 `app/api/runs/[id]/manual-accept`、`app/api/projects/[id]/versions/[versionId]/manual-confirm`、`Workspace.tsx`、`VerificationPanel.tsx`、`PreviewPane.tsx`、`runner.ts`：仅在候选可用（打开检查通过、通用硬检查无失败/未完成、已有功能回归已通过、无新增破坏）时，在验收小窗/验收面板/预览横幅展示「人工验证」；点击后立即停止自检并保存为「人工验证中」版本；预览横幅提示手动走查，点「确认正常」把全部未通过/未执行流程按人工关闭处理（`waived` + 「人工验证确认正常」，结论 passed）；不可用场景隐藏按钮且服务端拒绝保存。
+  - 停止报告与流程修正：验收中停止会把已跑出的部分检查结果保存到失败候选（`stopped:true`），同时仍识别为下一轮工作草稿；`reviewAcceptance` 改为比较归一化后的流程结构，避免属性顺序差异把“未改动流程”误判成“已修正流程”而重复验收。
+- 验证：
+  - `pnpm test:unit`：73 单测 + 5 probe fixture 全过；`tsc --noEmit`、`pnpm lint`、`pnpm run build` 通过。
+  - `phase2`：新增 4 个场景（`placeholder-script`、`stuck-loading`、`setup-blocked`、`manual-verification`），与原 6 个共 10 个场景全过；最终代码重跑受影响 5 个（placeholder-script/stuck-loading/setup-blocked/manual-verification/working-draft）全过。
+  - 按影响选跑 `verify` 13 个场景全过：blank-page、dead-button、animation-async-ready、partial-pass、verifier-misjudge、regression-waive-save、multi-assertion-repair、failure-snapshot-visual、human-readable-waived-readonly、clipped-wheel-layout-repair、targeted-verification、manual-stop、wrong-locator-rebind（共约 3 分钟）；未跑全量 e2e，也未重跑真实模型复评。
+  - 项目 65f0b166 这类占位脚本/永久 loading 候选今后会被静态校验或加载检查直接拦截，不再进入 6 条流程逐个超时的级联路径。
+
+## 验收 label 定位误判修复与快速回归（feat/repair-convergence，2026-12-24）
+- 根因：表单页 `<label for="activity">报名项目</label>` + `<select id="activity">` 被流程编译成 `select {label:"报名项目"}`；探针在 `ALL_POOL` 上按 `accessibleName` 包含匹配并按文档顺序取第一个可见元素，命中 `.wrap` 整页容器，4 条流程停在「报名项目不是下拉框」且归因 `assertion`；`expectVisible {label}` 也被 `.wrap` 掩盖成假通过
+- 修复：
+  - P0 `lib/verify/probe.ts`：`label` 只从可标注控件（input/select/textarea/button/contenteditable/交互 role）解析，按 `el.labels`/`<label for>`/`aria-label`/`aria-labelledby` 匹配并按精确优先/控件优先/短名/深度排序，不再匹配容器和 `<label>` 本身；`findVisibleFor` 让 `select` 优先取 `SELECT`、`fill` 优先取可输入元素，类型不匹配返回 `code: "verifier"` 并附匹配统计与页面控件；`select` 选项同时按 `value` 与可见文字匹配
+  - P1 `lib/agent/acceptance.ts`：编译/修正/反馈条件提示词明确 `label` 只为表单控件关联标签文字，下拉框优先 `role:"combobox"` + label 或真实 id；流程修正遇到“不是下拉框/不能输入文字/选中容器”优先改定位器而不是改应用
+  - P2 测试：新增 `scripts/e2e/probe_fixture.py`（直接 Playwright 加载 fixture HTML，不构建、不启服务；5 例覆盖 label 填 input/select、aria-label/labelledby、按可见文字选 option、隐藏下拉框不被容器掩盖、select/fill 类型不匹配归 verifier），并接入 `pnpm test:unit`（node --test 改用 dot reporter 精简输出）；mock LLM 新增“表单标签应用”场景，`verify.py` 新增 `form-label-select`（46 场景，smoke 仍 9 个）
+- 验证：
+  - `pnpm test:unit` 69 单测 + 5 probe fixture 全过（12s）；`pnpm lint`、`pnpm run build` 通过；新场景 `verify.form-label-select` 单跑通过（5.9s）；用修复后探针重放该 case v1 HTML 的原始 6 条流程 6/6 通过
+  - 定向回归（不改动 label/select/fill 之外的分支，现有 mock 流程无 label/select/fill 步骤）：12 个 e2e 场景全过（158s：flows.journey、features.seed-copy-data/runtime-error-repair、verify.dead-button/broken-modification/wrong-locator-rebind/partial-pass/hidden-duplicate-button/verifier-misjudge/manual-stop/form-label-select、publish.publish-lifecycle）
+  - 提效（同机对比，均不含相同构建输出；构建缓存约 2s）：全量 45 场景 686s → 本次 170s（unit 12s + 定向 e2e 158s），**-75%（4.0x）**；命令输出约 3,923 → 1,585 tokens（e2e 1,438 + 单测/fixture 147，cl100k 估算，**-60%**；计入相同构建输出则 4,597 → 2,259，-51%）；单次迭代仅 fixture 11.4s 或单场景 5.9s。e2e 使用 mock 模型，真实模型 API token 前后均为 0
+  - 未跑全量 46 场景与 phase2：本轮改动集中在 label 解析与 select/fill 分支，上述 fixture + 定向 12 场景覆盖相关路径；全量留到合并/部署前
+
+## e2e 测试分层与按改动选测（feat/repair-convergence，2026-12-24）
+- 背景：e2e 场景增长到 45 个，每次改动都全量构建 + 串行跑 8 个脚本反馈慢；且一个失败会中断后续所有测试，看不到全局结果
+- 完成：
+  - 8 个 e2e 脚本改为 `scenario(...)` 注册（共 45 个独立场景，其中 9 个核心链路标 `smoke`），公共工具抽到 `scripts/e2e/common.py`（环境、项目/数据助手、独立浏览器上下文、失败隔离、结果文件）；单个场景失败不中断其余场景/脚本，最后统一汇总
+  - `scripts/e2e/run.mjs` 支持 `--only` / `--tag` / `--grep` / `--names` / `--changed` / `--base` / `--failed` / `--list` / `--fail-fast` / `--skip-build` / `--force`；构建前先用 `--list` 预检是否有匹配场景，空选择不启动服务
+  - 按改动选测：`scripts/e2e/impact.mjs` 维护路径前缀→脚本映射，`--changed` 取 `git diff` 与未跟踪文件，运行受影响脚本全部场景 + 其他脚本的 smoke 场景；公共核心或未映射路径默认全量；只改文档/测试脚本时跳过 e2e，且改动全在 `scripts/`/文档时自动跳过 build
+  - 失败记录写入 `.next/e2e-last-failed.json`，`--failed` 只重跑上次失败场景；`package.json` 新增 `test:unit` / `test:e2e` / `test:e2e:smoke` / `test:e2e:changed`；README 与 AGENTS 更新用法
+  - smoke 场景：flows.journey、features.seed-copy-data、features.runtime-error-repair、verify.dead-button、verify.broken-modification、verify.partial-pass、verify.verifier-misjudge、verify.manual-stop、publish.publish-lifecycle
+- 验证：`py_compile` / `node --check` 通过；`pnpm test:unit` 69 例通过；`--list` / `--only` / `--grep` / `--failed` 实测；smoke 9 场景通过；全量 45 场景通过（复用当前 `.next` 构建，本地 dev server 占用导致未重新 build；flows 2 / steps 7 / features 5 / verify 21 / publish 2 / versions 1 / a11y 1 / phase2 6 全过，总用时约 11.4 分钟，失败不中断与汇总机制已验证）
+
 ## 用户反馈多轮收敛：阶段一真实模型评测基线（feat/repair-convergence，2026-12-24）
 - 背景：项目中用户看得见的问题（如 0385185c 大转盘奖项文字）多轮修改仍不收敛；先建立可重复的真实模型评测基线，再进入阶段二“反馈条件驱动 + 诊断/换方法 + 尝试账本 + 版本保存规则”的闭合修复回路
 - 用例集（`scripts/eval/cases/`，6 个，覆盖五类）：布局遮挡 2（`layout-wheel-labels`、`layout-wheel-v4`，脱敏自历史转盘项目 v1/v4 HTML + 用户原话 + 原验收流程/结果）、交互无反应 1（`interaction-mobile-overlay` 手机端按钮被底部浮层遮挡）、运行报错 1（`runtime-legacy-data` 旧格式预算数据导致页面报错）、数据丢失 1（`data-loss-legacy` 升级后旧格式笔记显示空白）、计算/状态错误 1（`state-checkout-typing`，脱敏自历史电商项目 v1 的“结算页输入手机号自动跳回首页”）；所有用例通过条件客观可核对，起始状态经 `--validate-only` 验证均不满足

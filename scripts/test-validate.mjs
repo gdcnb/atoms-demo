@@ -61,3 +61,15 @@ test("截断与无 HTML 仍优先返回", () => {
   assert.equal(findProblems("", "length")[0].code, "truncated");
   assert.equal(findProblems("", "stop")[0].code, "no-html");
 });
+
+test("空脚本和占位注释脚本被拦截", () => {
+  const placeholder = `<!DOCTYPE html><html><body><h1>图书</h1><div aria-busy="true">加载中…</div><script>/* ... 后续均由分步注释分段 ... */</script></body></html>`;
+  const problems = findProblems(placeholder, "stop");
+  assert.ok(problems.some((p) => p.code === "placeholder-script"), JSON.stringify(problems));
+  const empty = `<!DOCTYPE html><html><body><script>  </script></body></html>`;
+  assert.ok(findProblems(empty, "stop").some((p) => p.code === "placeholder-script"));
+  const ok = `<!DOCTYPE html><html><body><button id="b">b</button><script>document.getElementById("b").onclick = () => {};</script></body></html>`;
+  assert.ok(!findProblems(ok, "stop").some((p) => p.code === "placeholder-script"));
+  const staticPage = `<!DOCTYPE html><html><body><h1>纯展示</h1></body></html>`;
+  assert.ok(!findProblems(staticPage, "stop").some((p) => p.code === "placeholder-script"));
+});

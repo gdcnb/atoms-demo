@@ -40,6 +40,9 @@ type Props = {
   onWaiveCheck?: (check: VerificationCheck) => void;
   waivingCheckId?: string | null;
   onStopVerification?: () => void;
+  onStartManualVerify?: () => void;
+  onConfirmManual?: () => void;
+  confirmingManual?: boolean;
   publication?: Publication | null;
   publishing: boolean;
   onPublish: () => void | Promise<void>;
@@ -68,6 +71,9 @@ export default function PreviewPane({
   onWaiveCheck,
   waivingCheckId,
   onStopVerification,
+  onStartManualVerify,
+  onConfirmManual,
+  confirmingManual,
   publication,
   publishing,
   onPublish,
@@ -197,7 +203,38 @@ export default function PreviewPane({
         </div>
       </div>
 
+      {current?.verification?.manual?.state === "pending"
+        && shown?.id === current.id
+        && verifying?.status !== "running"
+        && (() => {
+          const pendingChecks = current.verification!.checks.filter((c) => (c.status === "failed" || c.status === "skipped") && !c.waived);
+          return (
+            <div
+              role="status"
+              data-manual-pending="1"
+              className="flex flex-wrap items-center gap-2 border-b border-brand/20 bg-brand-soft px-4 py-2 text-xs text-brand"
+            >
+              <CircleAlert size={14} className="shrink-0" aria-hidden="true" />
+              <span className="min-w-0 flex-1">
+                此版本已保存为「人工验证中」：自动验收尚未完成{pendingChecks.length ? `（有 ${pendingChecks.length} 项未通过/未执行）` : ""}。请手动走查页面，确认正常后完成验收；发现问题可直接在对话里继续修改。
+              </span>
+              {onConfirmManual && (
+                <button
+                  type="button"
+                  onClick={onConfirmManual}
+                  disabled={confirmingManual}
+                  data-confirm-manual="1"
+                  className="shrink-0 rounded-lg bg-brand px-2.5 py-1 font-medium text-white transition hover:opacity-90 disabled:opacity-40"
+                >
+                  {confirmingManual ? "确认中…" : "确认正常"}
+                </button>
+              )}
+            </div>
+          );
+        })()}
+
       {current?.verification?.verdict === "partial"
+        && current.verification.manual?.state !== "pending"
         && shown?.id === current.id
         && verifying?.status !== "running"
         && (() => {
@@ -247,6 +284,17 @@ export default function PreviewPane({
               ? `：${[...verifying.progress].reverse().find((c) => c.status === "running")?.title}`
               : "…"}。通过后才会替换当前版本，现在看到的仍是上一个可用版本。
           </span>
+          {onStartManualVerify && (
+            <button
+              type="button"
+              onClick={onStartManualVerify}
+              data-manual-verify="1"
+              aria-label="切换到人工验证"
+              className="shrink-0 rounded-lg border border-brand/20 bg-white px-2 py-1 font-medium text-brand transition hover:bg-brand-soft"
+            >
+              人工验证
+            </button>
+          )}
           {onStopVerification && (
             <button
               type="button"

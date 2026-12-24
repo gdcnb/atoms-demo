@@ -1,11 +1,13 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { streamChat, type ChatMessage } from "../llm";
-import { recordUsage, reserveCall } from "../limit";
+import { assertRunBudget, recordUsage, reserveCall } from "../limit";
 import {
   MAX_FLOWS,
   MAX_STEPS,
   cssSelectorIssues,
+  extractJsonObjects,
+  normalizeFlows,
   parseCompileOutput,
   parseReviewOutput,
   type AcceptanceFlow,
@@ -28,13 +30,18 @@ const SYSTEM = `你是自动化验收工程师。你的任务是把已经确定�
 - {"act":"expectHidden","desc":"弹窗不再显示","target":{...}}
 - {"act":"expectText","desc":"看到剩余奖品数量","contains":"页面上应出现的文字","target":{...}}（target 省略表示整页）
 - {"act":"expectCount","desc":"看到 8 个奖品项","target":{...},"equals":1}（equals/min/max 至少给一个）
+- {"act":"expectValue","desc":"输入框保留已输入的手机号","target":{...},"contains":"13800138000"}
+- {"act":"expectNonEmpty","desc":"笔记列表里能看到旧笔记内容","target":{...}}（检查该区域里实际显示至少一段非空文字）
 - {"act":"reload","desc":"刷新页面"}
 
 每一步都必须带 desc：给用户看的中文短句（不超过 60 字），准确说明用户在做什么/看到什么，例如“点击开始抽奖按钮”“看到中奖结果弹窗”“出现一条抽奖记录”。desc 中禁止出现 #id、.class、CSS 选择器、代码或测试框架术语。
 
+步骤可选字段 phase："setup"：当流程需要先准备测试数据（如填表、点击新增/保存、确认新记录出现）才能验证后面的编辑/删除/搜索时，把这些前置准备步骤标上 "phase":"setup"，并连续放在流程最前面；真正要验证的目标行为步骤不要标。只读页面或无需数据准备的流程不要使用 phase。
+
 定位器 target 可用字段：
-{"css":"准确的 CSS 选择器","text":"按钮或元素文字","role":"button|link|textbox|checkbox|combobox|heading|listitem|option|tab","placeholder":"占位文字","label":"标签文字","testId":"data-testid 值","nth":0}
+{"css":"准确的 CSS 选择器","text":"按钮或元素文字","role":"button|link|textbox|checkbox|combobox|heading|listitem|option|tab","placeholder":"占位文字","label":"表单控件关联的标签文字（<label for>/包裹 label/aria-label）","testId":"data-testid 值","nth":0}
 优先使用 HTML 中真实存在的 id/class 写 css；没有稳定 id/class 时用 role+text 或 placeholder。不要编造不存在的选择器；输出前核对 HTML 中的 id/class，不要把 #recList 写成 #rec。
+表单控件定位：下拉框优先 {"role":"combobox","label":"标签文字"} 或真实 id 的 css；输入框用 placeholder 或 label；label 只用于与 input/select/textarea/button 等表单控件关联的标签文字，不要用来定位容器或普通文字。
 
 规则：
 1. 只验收需求、计划或修改要求里明确写出的行为。计划列出了验收标准时，一条标准对应一条流程，不要额外扩展范围；没有列出标准时，写 3–4 条覆盖核心操作的流程。最多 ${MAX_FLOWS} 条、每条 ${MAX_STEPS} 步以内。
@@ -52,7 +59,9 @@ const SYSTEM = `你是自动化验收工程师。你的任务是把已经确定�
 13. removed 为空数组时也要输出 "removed":[]。
 14. 异步加载、转圈、延时出现或带动画的场景：断言加载完成后的最终内容（例如结果弹窗、列表项），不要断言“加载中/请稍候”占位或动画中间态；自动验收会等待加载状态和动画结束。
 15. 页面里的隐藏弹窗/抽屉要断言可见性时，必须使用真正控制其显示/隐藏的入口（先点击打开，再断言可见；关闭后再继续操作被遮挡的元素）。
-16. 轮盘、奖池、商品卡片、分类、列表等多项展示场景：用 expectVisible 分别检查至少 2–3 个不同位置的条目文字（例如转盘选择开头、中间、末尾的奖项），不要只断言一个，避免一个条目可见掩盖其他条目被裁切或遮挡。`;
+16. 轮盘、奖池、商品卡片、分类、列表等多项展示场景：用 expectVisible 分别检查至少 2–3 个不同位置的条目文字（例如转盘选择开头、中间、末尾的奖项），不要只断言一个，避免一个条目可见掩盖其他条目被裁切或遮挡。
+17. 检查输入框里的值（如“手机号没有留在输入框”）必须用 expectValue + contains，不要用 expectText：输入框的 value 不会出现在页面文本里。
+18. 流程开始需要创建测试数据时，把创建数据的操作和确认新数据出现的断言都标为 "phase":"setup"（连续放在最前面），这样前置失败时可以阻止后续依赖流程继续执行和报错；不要把真正要验证的编辑/删除/搜索步骤标成 setup。`;
 
 const compactHtml = (html: string) => (html.length > 90_000 ? `${html.slice(0, 90_000)}\n<!-- 后文截断 -->` : html);
 
@@ -115,10 +124,11 @@ export type CompileInput = {
 
 async function callModel(messages: ChatMessage[], input: CompileInput): Promise<string> {
   if (input.signal?.aborted) throw new Error("已停止生成");
+  assertRunBudget(input.runId);
   const usageId = reserveCall(input.ownerId, input.ip, input.runId);
   const started = Date.now();
   const out = await streamChat(messages, () => {}, input.signal);
-  recordUsage(usageId, out.promptTokens, out.completionTokens, Date.now() - started);
+  recordUsage(usageId, out.promptTokens, out.completionTokens, Date.now() - started, out.model, out.tier);
   if (input.signal?.aborted) throw new Error("已停止生成");
   const dir = process.env.BENCH_OUTPUT_DIR;
   if (dir) {
@@ -167,7 +177,7 @@ export async function compileAcceptance(input: CompileInput): Promise<CompileRes
           ? "core" as const
           : input.mode === "fix"
             ? prev?.source ?? "existing" as const
-            : prev ? "existing" as const : "added" as const;
+            : prev ? (prev.source === "requested" ? "requested" as const : "existing" as const) : "added" as const;
         return { ...flow, source };
       });
       const selectorIssues = cssSelectorIssues(flows, input.html);
@@ -203,7 +213,7 @@ export async function compileAcceptance(input: CompileInput): Promise<CompileRes
           ? flow.source ?? "core"
           : input.mode === "fix"
             ? flow.source ?? "existing"
-            : "existing" as const,
+            : flow.source === "requested" ? "requested" as const : "existing" as const,
       })),
       removed: [],
       compiled: false,
@@ -216,7 +226,7 @@ export async function compileAcceptance(input: CompileInput): Promise<CompileRes
 const REVIEW_SYSTEM = `你是自动化验收流程修正工程师。应用刚在验收中失败。失败可能是验收流程漏了操作，也可能是应用真的没有实现功能。
 
 你只能做两类输出：
-A. 补充/调整操作步骤或定位器：例如单页多视图应用里，断言订单页、数据看板、结果页或弹层前需要先点击进入它的按钮；reload 后通常回到首页，需要重新点击导航进入目标视图；如果失败信息是元素被浮层遮挡，说明前面打开的抽屉/看板/弹层没有关闭，在点击该元素前插入关闭按钮（✕/关闭）的操作。可以在原步骤之间插入新的操作步骤（click/fill/select/press/reload），或更新 target 定位器。
+A. 补充/调整操作步骤或定位器：例如单页多视图应用里，断言订单页、数据看板、结果页或弹层前需要先点击进入它的按钮；reload 后通常回到首页，需要重新点击导航进入目标视图；如果失败信息是元素被浮层遮挡，说明前面打开的抽屉/看板/弹层没有关闭，在点击该元素前插入关闭按钮（✕/关闭）的操作。可以在原步骤之间插入新的操作步骤（click/fill/select/press/reload），或更新 target 定位器。如果失败信息是“不是下拉框/不能输入文字”或定位到了整块容器，通常是定位器选中了错误元素：优先把 target 改成 role（下拉框用 combobox、输入框用 textbox）+ label，或用页面中真实存在的 id 写 css，不要因此认为应用缺少功能。
 B. 如果根据 HTML 判断应用确实缺少入口/功能/数据，原样返回上一版流程，表示需要修改应用。
 
 绝对禁止：增删流程、删除或改写原有步骤、删除或改写原有断言、新增断言、放宽断言（例如把明确目标改成整页）。上一版的每个步骤必须按原顺序完整保留，只能插入新的操作步骤和改定位器。保留已有步骤的 desc；新增操作步骤也要写中文 desc（不超过 60 字，不出现 #id/.class 选择器）。
@@ -269,7 +279,11 @@ ${compactHtml(input.html)}
         ...flow,
         source: previous.find((p) => p.id === flow.id)?.source,
       }));
-      const changed = JSON.stringify(flows) !== JSON.stringify(previous);
+      // 用统一归一化后的结构比较，避免属性顺序/未定义字段差异把“没改动”误判成已修正并触发重复验收
+      const normNext = normalizeFlows(flows);
+      const normPrev = normalizeFlows(previous);
+      const changed = !("flows" in normNext) || !("flows" in normPrev)
+        || JSON.stringify(normNext.flows) !== JSON.stringify(normPrev.flows);
       return {
         flows,
         compiled: true,
@@ -297,4 +311,135 @@ export function removedFlowSummary(removed: RemovedFlow[]) {
   return removed.length
     ? `已替换 ${removed.length} 项旧检查：${removed.map((r) => `${r.id}（${r.reason}）`).join("、")}`
     : "";
+}
+
+
+const CONDITION_SYSTEM = `你是自动化验收条件编译工程师。用户对现有页面提出了一个问题，你只负责判断它能否转成浏览器里可核对的客观条件，不评价代码、不修改预期、不帮用户实现功能。
+
+只输出 JSON，不要解释、不要代码块标记。两种合法输出二选一：
+1) 能核对：{"automatable":true,"flows":[{"id":"短英文id","title":"中文标题","steps":[...]}]}
+（手机/窄屏专属问题时，可在流程对象上加 "viewport":"mobile"，按 390×844 手机视口核对）
+2) 不能核对/信息不足：{"automatable":false,"question":"向用户提出的一个具体问题"}
+
+步骤格式（与验收流程相同，target 至少给一个字段）：
+- fill：{"act":"fill","desc":"在输入框输入买牛奶","target":{...},"value":"买牛奶"}
+- click：{"act":"click","desc":"点击添加按钮","target":{...}}
+- press：{"act":"press","desc":"按回车提交","key":"Enter","target":{...}}
+- expectVisible：{"act":"expectVisible","desc":"看到奖项文字手机","target":{...}}
+- expectHidden：{"act":"expectHidden","desc":"弹窗消失","target":{...}}
+- expectText：{"act":"expectText","desc":"看到已提交文字","contains":"已提交","target":{...}}（target 省略为整页）
+- expectCount：{"act":"expectCount","desc":"看到 4 个商品名称","target":{...},"equals":4}
+- expectValue：{"act":"expectValue","desc":"输入框保留完整手机号","target":{...},"contains":"13800138000"}
+- expectNonEmpty：{"act":"expectNonEmpty","desc":"笔记列表里能看到旧笔记内容","target":{...}}（检查该区域里实际显示至少一段非空文字；target 用列表/文本容器）
+- reload：{"act":"reload","desc":"刷新页面"}
+
+定位器 target 可用字段：
+{"css":"真实存在的简单 id/class 选择器","text":"按钮或元素文字","role":"button|link|textbox|checkbox|combobox|heading|listitem|option|tab","placeholder":"占位文字","label":"表单控件关联的标签文字（<label for>/aria-label）","testId":"data-testid 值","nth":0}
+
+规则：
+1. 只针对用户这次反馈的问题写条件；最多 2 条流程、每条最多 14 步。不要扩展需求、不要检查无关功能。
+2. 条件必须是客观可核对的界面结果（可见、不可见、文字、数量、输入框里的值、刷新后的状态），每一步带中文 desc（不超过 60 字，不出现 #id/.class/选择器/代码术语）。
+3. 反馈描述了多个同类条目（如“有些奖项没文字”“下面两个商品看不到”“多个按钮没反应”“只有一个正常其它都有问题”）时，要逐一检查用户点名或页面上所有同类条目（最多 8 个）；每个条目单独一条断言，方便统计改善进度。不要只抽查一个，也不要追问用户“具体是哪些条目/哪些内容”——直接从 HTML 里找相同标签或 class 的同类元素（如奖项文字、列表项、卡片）逐项检查。
+4. 检查输入框里的内容必须用 expectValue，不要用 expectText；检查刷新后数据仍在要加 reload 再断言。
+5. 使用页面真实存在的 id/class 和文案，不要编造选择器；需要先进入视图、打开弹层、添加数据时，先写对应操作步骤。不要依赖动画中间态或随机结果。
+6. 只有反馈是纯主观感受（“不好看/不够大气”）、信息不足以判断具体现象、或当前页面根本没有可核对的对应行为时，才返回 automatable:false 并在 question 里只问一个具体问题（问用户期望看到/点击什么、哪个元素不对、或请其人工确认）。不要因为不确定“是手机还是桌面”“具体是哪些条目/哪些奖项”“旧数据文字是什么”而提问——按下面规则自行从 HTML 和反馈判断。
+7. 不要假设存在需求里没出现的新功能；只检查用户反馈的现象是否还存在。
+8. 反馈说“内容空白/文字看不到/旧数据不显示”，而 HTML 里有对应列表或文本容器、但不知道具体旧数据文字时，不要追问具体文字：用 expectNonEmpty 检查该容器里确实显示了非空文字（必要时先 reload 再检查）；页面有输入/提交/保存操作时，也可以用刚输入的已知内容加 reload 检查功能是否恢复。只有连对应容器和操作都无法定位时才提问。
+9. 用户反馈是客观可复现的现象（页面报错、按钮没反应、输入后跳转、文字空白/被裁切被遮挡、旧数据不显示）时，优先依据当前 HTML 写出能区分“问题存在/问题消失”的条件，不要因为缺少额外细节就放弃。
+10. 不要向用户追问“是手机还是桌面”：默认按桌面视口核对；只有当用户明确提到手机/移动端/小屏，或页面 CSS 有窄屏 @media (max-width:...) 样式且含 position:fixed 浮层/遮挡、反馈又是“按钮点不了/没反应/被挡住/看不到/内容截断”时，才给对应流程加 "viewport":"mobile"（按 390×844 手机视口执行）。桌面视口正常不能否定手机端才出现的问题。`;
+
+export type FeedbackConditionResult =
+  | { ok: true; flows: AcceptanceFlow[] }
+  | { ok: false; question: string }
+  | { ok: false; error: string };
+
+export async function compileFeedbackCondition(input: CompileInput): Promise<FeedbackConditionResult> {
+  input.onStep?.("正在把你的反馈转成可核对的条件");
+  const narrowMedia = /@media[^{]*max-width\s*:\s*(?:[1-7]\d\d)px/i.test(input.html);
+  const fixedOverlay = /position\s*:\s*fixed/i.test(input.html);
+  const mobileSymptom = /(手机|移动端|小屏|窄屏|点不|点击.{0,10}(没|没有)(反应|效果)|按钮.{0,10}(没|没有)(反应|效果)|被.{0,6}(挡|遮|覆盖)|遮挡)/.test(input.instruction);
+  const needsMobile = narrowMedia && fixedOverlay && mobileSymptom;
+  const viewportHint = needsMobile
+    ? "\n\n检测提示：当前页面包含窄屏 @media 样式和 fixed 定位元素，反馈涉及按钮点击/遮挡问题，很可能是窄屏专属问题；请给对应流程设置 \"viewport\":\"mobile\"（按 390×844 核对）。"
+    : narrowMedia
+      ? "\n\n检测提示：当前页面包含窄屏 @media 样式，但不要为了确认手机还是桌面而提问；只有反馈现象明确与手机/窄屏相关时才使用 viewport mobile，否则按默认桌面视口核对。"
+      : "";
+  const base: ChatMessage[] = [
+    { role: "system", content: CONDITION_SYSTEM },
+    {
+      role: "user",
+      content: `项目原始需求：${input.requirement}
+用户本次反馈：${input.instruction}
+
+当前页面 HTML：
+${compactHtml(input.html)}${viewportHint}
+
+只输出 JSON。`,
+    },
+  ];
+  let lastError = "";
+  const messages = [...base];
+  const avoidableQuestion = (question: string) =>
+    /(手机|小屏|桌面|哪些|哪几个|哪一个|具体.{0,6}(内容|条目|文字|奖项|位置))/.test(question);
+  const maxAttempts = 3;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    let raw = "";
+    try {
+      raw = await callModel(messages, input);
+    } catch (error) {
+      if (input.signal?.aborted || (error instanceof Error && error.message === "已停止生成")) throw error;
+      lastError = error instanceof Error ? error.message : "模型调用失败";
+      if (attempt < maxAttempts - 1) continue;
+      return { ok: false, error: lastError };
+    }
+    const objects = extractJsonObjects(raw);
+    let retryReason = "";
+    for (const object of objects) {
+      if (!object || typeof object !== "object" || Array.isArray(object)) continue;
+      const data = object as Record<string, unknown>;
+      if (data.automatable === false) {
+        const question = typeof data.question === "string" && data.question.trim()
+          ? data.question.trim().slice(0, 300)
+          : "无法把这条反馈转成可自动核对的条件，请补充更具体的现象或期望（例如哪个区域、点哪个按钮、应该显示什么）";
+        if (attempt < maxAttempts - 1 && avoidableQuestion(question)) {
+          retryReason = `不要追问设备/视口或具体条目：${question.slice(0, 80)}`;
+          break;
+        }
+        return { ok: false, question };
+      }
+      if (data.automatable === true) {
+        const parsed = normalizeFlows(data.flows);
+        if ("error" in parsed) { lastError = parsed.error; continue; }
+        if (!parsed.flows.length) { lastError = "至少需要一条反馈条件流程"; continue; }
+        if (parsed.flows.length > 2) { lastError = "反馈条件最多 2 条流程"; continue; }
+        if (!parsed.flows.some((flow) => flow.steps.some((step) => step.act.startsWith("expect")))) {
+          lastError = "反馈条件必须包含可核对的断言步骤";
+          continue;
+        }
+        const flows = parsed.flows.map((flow) => ({
+          ...flow,
+          steps: flow.steps.map((step) => {
+            if (!step.phase) return step;
+            const copy = { ...step };
+            delete (copy as { phase?: string }).phase;
+            return copy;
+          }),
+          ...(needsMobile ? { viewport: "mobile" as const } : {}),
+          source: "requested" as const,
+        }));
+        return { ok: true, flows };
+      }
+    }
+    lastError = retryReason || lastError || "输出不是合法的 JSON 条件";
+    if (attempt < maxAttempts - 1) {
+      const correction = retryReason
+        ? `${retryReason}。反馈描述的是页面可核对的客观现象，HTML 中有对应元素；请不要再向用户提问设备或具体条目，直接按 HTML 中所有同类元素写出 automatable:true 的完整条件 JSON（可按规则使用 viewport mobile）。`
+        : `输出不合格：${lastError}。请只输出一个合法 JSON 对象（automatable:true + flows，或确实无法核对时 automatable:false + 一个具体问题），不要输出解释或代码块标记。`;
+      messages.push(
+        { role: "assistant", content: raw.slice(0, 2000) },
+        { role: "user", content: correction },
+      );
+    }
+  }
+  return { ok: false, error: lastError || "反馈条件编译失败" };
 }
