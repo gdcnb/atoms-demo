@@ -13,6 +13,8 @@
     "test:e2e": "node scripts/e2e/run.mjs",
     "test:e2e:smoke": "node scripts/e2e/run.mjs --tag smoke",
     "test:e2e:changed": "node scripts/e2e/run.mjs --changed",
+    "test:e2e:l1": "node scripts/e2e/run.mjs --level 1",
+    "test:e2e:l2": "node scripts/e2e/run.mjs --level 2",
     "eval:repair": "node scripts/eval/run.mjs"
   },
   "dependencies": {

@@ -14,10 +14,13 @@ Next.js 16（App Router，已开启 `cacheComponents`）+ TypeScript + Tailwind 
     pnpm install --frozen-lockfile
     pnpm dev
     pnpm run build
-    pnpm test:unit             # 秒级单元测试
+    pnpm test:unit             # 秒级单元测试（L0）
     pnpm test:e2e:changed      # 按 git 改动选 e2e（受影响脚本 + smoke）
     pnpm test:e2e:smoke        # 9 个核心链路场景
-    pnpm test:e2e              # 全量 50 个场景；支持 --list/--only/--grep/--failed 等，见 --help
+    pnpm test:e2e:l1           # L1：按改动选测（提交/push 默认档，见 docs/testing-gates.md）
+    pnpm test:e2e:l2           # L2：全量 50 个场景（合并 dev→main / 部署前必须）
+    pnpm test:e2e              # 全量 50 个场景；支持 --list/--only/--grep/--failed/--level 等，见 --help
+    bash scripts/install-hooks.sh   # 安装测试门禁钩子（pre-commit=L0，pre-push=L1；每人一次）
 服务器更新（2 核 2G）：
     npm run deploy
     # 等价于 scripts/deploy.sh：git pull --ff-only → pnpm install --frozen-lockfile → NODE_OPTIONS=--max-old-space-size=1536 pnpm run build → pm2 restart atoms
@@ -33,6 +36,7 @@ Next.js 16（App Router，已开启 `cacheComponents`）+ TypeScript + Tailwind 
 
 ## 约定
 - 在 `dev` 分支开发；每完成一步，代码和 `docs/progress.md` 在同一次提交里更新
+- 测试门禁（分级详见 `docs/testing-gates.md`）：提交前跑 L0（钩子自动），推送前跑 L1（钩子自动，紧急 `--no-verify` 可跳过）；**合并 dev→main 或 `npm run deploy` 前必须跑 L2**（`pnpm test:e2e:l2`）；部署后建议手动做一次 L3 真实模型冒烟
 - 仓库是公开的：不提交密钥、`.env`、服务器地址、个人信息
 
 <!-- BEGIN:nextjs-agent-rules -->

@@ -99,7 +99,7 @@ def select_scenarios(script, scenarios):
     return selected
 
 
-def _write_result(path, script, scenarios, passed, failed):
+def _write_result(path, script, scenarios, passed, failed, durations=None, sec=None):
     if not path:
         return
     try:
@@ -109,6 +109,8 @@ def _write_result(path, script, scenarios, passed, failed):
                 "selected": [s["id"] for s in scenarios],
                 "passed": passed,
                 "failed": failed,
+                "durations": durations or {},
+                "sec": round(sec, 1) if sec is not None else None,
             }, f, ensure_ascii=False)
     except Exception as exc:
         print(f"[{script}] 写入结果文件失败：{exc}")
@@ -123,9 +125,9 @@ def run_scenarios(script, scenarios):
     result_file = os.environ.get("E2E_RESULT_FILE")
     fail_fast = os.environ.get("E2E_FAIL_FAST") == "1"
     started = time.time()
-    passed, failed = [], []
+    passed, failed, durations = [], [], {}
     if not selected:
-        _write_result(result_file, script, selected, passed, failed)
+        _write_result(result_file, script, selected, passed, failed, durations, 0.0)
         print(f"[{script}] 没有匹配的场景")
         return 0
     print(f"\n[{script}] 运行 {len(selected)} 个场景：{', '.join(s['id'] for s in selected)}")
@@ -139,7 +141,8 @@ def run_scenarios(script, scenarios):
                     item["fn"](browser)
                 except Exception as exc:
                     failed.append(item["id"])
-                    print(f"✗ [{script}] {item['id']} 失败（{time.time() - t0:.1f}s）：{exc}")
+                    durations[item["id"]] = round(time.time() - t0, 1)
+                    print(f"✗ [{script}] {item['id']} 失败（{durations[item['id']]:.1f}s）：{exc}")
                     traceback.print_exc()
                     # 场景内可能遗留未关闭的上下文，逐个关闭避免影响后续场景
                     for ctx in list(browser.contexts):
@@ -151,14 +154,16 @@ def run_scenarios(script, scenarios):
                         break
                 else:
                     passed.append(item["id"])
-                    print(f"✓ [{script}] {item['id']} 通过（{time.time() - t0:.1f}s）")
+                    durations[item["id"]] = round(time.time() - t0, 1)
+                    print(f"✓ [{script}] {item['id']} 通过（{durations[item['id']]:.1f}s）")
         finally:
             browser.close()
-    _write_result(result_file, script, selected, passed, failed)
+    total = time.time() - started
+    _write_result(result_file, script, selected, passed, failed, durations, total)
     summary = f"[{script}] 结果：通过 {len(passed)}，失败 {len(failed)}"
     if failed:
         summary += f"（失败：{', '.join(failed)}）"
-    print(f"\n{summary}，用时 {time.time() - started:.1f}s")
+    print(f"\n{summary}，用时 {total:.1f}s")
     return 1 if failed else 0
 
 

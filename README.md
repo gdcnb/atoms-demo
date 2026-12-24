@@ -109,15 +109,29 @@ npm run deploy    # 或 pnpm run deploy
 
 ## 自动化测试（不需要模型密钥）
 
-仓库自带模拟模型和八套浏览器端到端测试（共 50 个独立场景），使用独立临时数据库且随机端口，不会影响本地开发数据：
+仓库自带模拟模型和八套浏览器端到端测试（共 50 个独立场景），使用独立临时数据库且随机端口，不会影响本地开发数据。
+
+**分级门禁**（细节与成本数据见 `docs/testing-gates.md`）：
+
+| 等级 | 命令 | 触发时机 |
+| --- | --- | --- |
+| L0（≤15s） | `pnpm test:unit` | 每次提交（钩子自动） |
+| L1（按改动选测） | `pnpm test:e2e:l1` | 代码提交/push 默认档（钩子自动）；命中公共核心或改动 >500 行时提示建议 L2 |
+| L2（全量，约 13min） | `pnpm test:e2e:l2` | 合并 dev→main / 部署前**必须** |
+| L3（真实模型冒烟，手动可选） | 1 次生成 + 1 次修改走真实验收 | 部署后建议 |
 
 ```bash
 # 依赖：Node 24、Python 3 + Playwright（首次需要 python3 -m playwright install chromium）
-pnpm test:unit               # 单元测试 + 探针 fixture 快速测试（约 12 秒）
-pnpm test:e2e                # 自动构建、启动模拟模型和应用、跑全部场景并清理
-pnpm test:e2e:smoke          # 只跑标记为 smoke 的 9 个核心链路场景
-pnpm test:e2e:changed        # 按 git 改动选测：受影响脚本全部场景 + 其他脚本的 smoke 场景
+bash scripts/install-hooks.sh  # 一次性安装测试门禁钩子（pre-commit=L0，pre-push=L1；紧急可 git push --no-verify）
+pnpm test:unit                 # L0：单元测试 + 探针 fixture 快速测试（约 12 秒）
+pnpm test:e2e                  # 自动构建、启动模拟模型和应用、跑全部场景并清理
+pnpm test:e2e:l1               # L1：按 git 改动选测（受影响脚本全部场景 + 其他脚本 smoke）
+pnpm test:e2e:l2               # L2：全量门禁（合并/部署前）
+pnpm test:e2e:smoke            # 只跑标记为 smoke 的 9 个核心链路场景
+pnpm test:e2e:changed          # 按 git 改动选测：受影响脚本全部场景 + 其他脚本的 smoke 场景
 ```
+
+每次运行会把构建与各场景耗时追加到 `.next/e2e-timing-history.json`（保留最近 20 次），供成本分析。
 
 按需筛选（`scripts/e2e/run.mjs`，参数也可直接传给 `pnpm test:e2e -- ...`）：
 

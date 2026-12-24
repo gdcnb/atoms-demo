@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# L0 测试门禁：单元测试 + 探针 fixture（约 15 秒）。
+# 临时跳过：git commit --no-verify；卸载：rm .git/hooks/pre-commit。
+set -e
+
+if git diff --cached --quiet; then
+  echo "[测试门禁] 无暂存改动，跳过 L0"
+  exit 0
+fi
+
+echo "[测试门禁] L0（≤15s）：pnpm test:unit"
+cd "$(git rev-parse --show-toplevel)"
+pnpm test:unit

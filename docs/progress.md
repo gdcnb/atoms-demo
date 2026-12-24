@@ -15,6 +15,21 @@
 
 落后时依次砍：录屏、一键修复、计划确认。限流和数据桥接不能砍。
 
+## 测试门禁成本评估与分级回归（dev，2026-12-24）
+- 背景：e2e 长到 8 套 50 场景（全量实测约 12 分钟），选择只有 unit/全量/手拼参数；回放最近 21 个提交，80% 在 `--changed` 映射下触发全量（`Workspace.tsx`、`mock-llm.mjs`、`runs` 等都在"公共核心→全量"桶），"按改动选测"对典型提交形同虚设；且此前没有任何持久化的测试耗时日志
+- 完成：
+  - 计时落盘：`common.py` 每个场景耗时写入结果 payload（`durations`/`sec`）；`run.mjs` 每次运行把构建耗时与各脚本/场景耗时追加写 `.next/e2e-timing-history.json`（保留最近 20 次）
+  - 分级门禁 `--level 1|2`：L1=按改动选测 + 规模/核心提示（命中公共核心或改动 >500 行提示建议 L2）；L2=全量门禁；`package.json` 新增 `test:e2e:l1`/`test:e2e:l2` 别名
+  - 映射细化：`Workspace.tsx`、`workspace/types.ts` 从全量降为 flows/verify/phase2/a11y 全场景 + 其余 smoke；回放全量占比 80%→62%（13/21），剩余全量全部是真正全局文件（mock-llm 6 次、runs.ts/route 4 次、projects.ts 2 次、package.json 1 次），不再降级
+  - git hook 门禁：`scripts/git-hooks/pre-commit`（L0 unit）+ `pre-push`（L1，与 upstream 比较）+ `scripts/install-hooks.sh` 安装器（已安装）
+  - 文档：`docs/testing-gates.md`（成本画像 + 四级门禁 + 回放验证 + smoke 审视 + 后续演进）；AGENTS.md 约定"合并 main / 部署前必须 L2、部署后建议 L3 真模冒烟"；README 同步分级表与钩子说明
+- 实测数据（L2 全量 50 场景全过，2026-12-24）：
+  - L2 = 场景 708s + 构建 3.4s（温缓存）≈ 11.9 分钟；verify 370s + phase2 223s = **84%**；11 个 >20s 场景合计 418s（59%），全是"多轮修复/验收循环"类
+  - smoke 9 场景 140s；L1 实测推算：features 改动 ~2.4min、publish ~2.7min、外壳（Workspace.tsx）改动 ~11min ≈ 全量
+  - 诚实结论：映射细化对"外壳类提交"几乎不省时间（verify+phase2 在其桶内）；时间收益在非核心改动 4–5x 提速、文档免跑、全量移到合并/部署门禁；更大的杠杆是拆分 verify 脚本与场景级映射（已记入后续演进，暂不做）
+- 验证：`node --check`/`py_compile`/`bash -n` 全过；`--list` 三级路径实测（全量解析 / 定向 44 场景 / 免跑提示）；L2 全量 50/50 通过且计时历史成功落盘；钩子已安装
+- 遗留：冷构建耗时未实测（量级 30–60s）；steps/versions/phase2 无 smoke 兜底的不对称已知但本轮不改测试内容；数据驱动调级需先积累"L1 通过但 L2 失败"的逃逸案例
+
 ## 阶段二反馈条件闭环落地补记与文档同步（dev，2026-12-24）
 - 背景：`9583283`（19:27，提交名 `feat: project init`，实际为 feat/repair-convergence 整批落地：57 文件 +5,935/−1,740）把反馈条件闭环（阶段二）带入 dev，此前没有独立条目，「用户反馈多轮收敛」基线条目的「未开始阶段二代码修改」已过期。本次补记，并同步 README（场景数 46→50、单测数、修改流程改为反馈条件闭环描述、评测小节补充阶段二状态）与新增 `docs/dev-vs-main.md`（dev 相对 main 变更总结）。
 - 条件先于代码：`POST /api/projects/:id/feedback-conditions` 把修改要求编译成浏览器可核对的目标条件（`source=requested`，断言冻结）→ 客户端在当前版本跑基线 → `POST /api/runs/:id/condition` 确认不满足才允许生成；无法自动核对/信息不足时停下问一个具体问题，不改代码。

@@ -28,9 +28,12 @@ const RULES = [
   { re: /^app\/api\/runs\/\[id\]\/(repair|report|reject|candidate|cancel)\/route\.ts$/, scripts: ["verify", "phase2", "steps", "flows"], note: "任务修复/取消" },
   { re: /^app\/api\/runs\/\[id\]\/accept\/route\.ts$/, scripts: ["flows", "steps", "features", "verify", "publish", "versions", "phase2"], note: "保存版本" },
   { re: /^app\/globals\.css$/, scripts: ["flows", "features", "verify", "versions", "publish", "a11y"], note: "全局样式" },
+  // 工作台外壳：改动多为局部 UI/状态管理，全链路有 flows 兜底，其余脚本只跑 smoke；
+  // 命中核心状态机/验收链的改动仍由 lib/verify、lib/runs 等公共核心规则兜底为全量
+  { re: /^components\/Workspace\.tsx$|^components\/workspace\/types\.ts$/, scripts: ["flows", "verify", "phase2", "a11y"], note: "工作台外壳/类型" },
   // 公共核心、第三方依赖或运行配置：全量
   {
-    re: /^components\/Workspace\.tsx$|^lib\/(db|runs|projects|limit|llm|auth)\.ts$|^app\/page\.tsx$|^app\/layout\.tsx$|^app\/providers\.tsx$|^app\/api\/projects\/(?:route\.ts|\[id\]\/route\.ts|\[id\]\/runs\/route\.ts)$|^proxy\.ts$|^instrumentation\.ts$|^next\.config\.ts$|^tsconfig\.json$|^package\.json$|^pnpm-lock\.yaml$|^scripts\/mock-llm\.mjs$/,
+    re: /^lib\/(db|runs|projects|limit|llm|auth)\.ts$|^app\/page\.tsx$|^app\/layout\.tsx$|^app\/providers\.tsx$|^app\/api\/projects\/(?:route\.ts|\[id\]\/route\.ts|\[id\]\/runs\/route\.ts)$|^proxy\.ts$|^instrumentation\.ts$|^next\.config\.ts$|^tsconfig\.json$|^package\.json$|^pnpm-lock\.yaml$|^scripts\/mock-llm\.mjs$/,
     scripts: null,
     note: "公共核心/运行配置",
   },
@@ -40,10 +43,10 @@ const RULES = [
 export function isNoE2eFile(file) {
   if (file.endsWith(".md")) return true;
   if (/^docs\//.test(file)) return true;
-  if (/^scripts\/(e2e|eval|bench)\//.test(file)) return true;
+  if (/^scripts\/(e2e|eval|bench|git-hooks)\//.test(file)) return true;
   if (/^scripts\/bench/.test(file)) return true;
   if (/^scripts\/test-.*\.mjs$/.test(file)) return true;
-  if (/^scripts\/(deploy\.sh|diag\.mjs|verify_pending\.py)$/.test(file)) return true;
+  if (/^scripts\/(deploy\.sh|diag\.mjs|verify_pending\.py|install-hooks\.sh)$/.test(file)) return true;
   if (file === ".gitignore" || file === ".env.example") return true;
   return false;
 }

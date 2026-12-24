@@ -19,6 +19,7 @@ const HELP = `用法：node scripts/e2e/run.mjs [选项] [脚本名...]
   --names <list>    只跑指定场景 id，逗号分隔
   --changed         按 git 改动选择：受影响脚本全部场景 + 其他脚本的 smoke 场景
   --base <ref>      --changed 时按分支基准比较（默认只比较相对 HEAD 的改动与未跟踪文件）
+  --level <1|2>     分级门禁：1=按改动选测（默认提交档，同 --changed），2=全量门禁（合并/部署前）
   --failed          只重跑上次失败的场景
   --list            只列出匹配的场景，不构建、不启动服务
   --fail-fast       第一个失败后停止
@@ -46,6 +47,7 @@ try {
       names: { type: "string" },
       changed: { type: "boolean", default: false },
       base: { type: "string" },
+      level: { type: "string" },
       failed: { type: "boolean", default: false },
       list: { type: "boolean", default: false },
       "fail-fast": { type: "boolean", default: false },
@@ -81,6 +83,14 @@ if ((values.changed || values.failed) && (onlyArg.length || values.tag || values
   console.error(`--${values.changed ? "changed" : "failed"} 不能与 --only/--tag/--grep/--names 同时使用`);
   process.exit(2);
 }
+if (values.level !== undefined && !["1", "2"].includes(values.level)) {
+  console.error("--level 只支持 1（按改动选测）或 2（全量门禁）");
+  process.exit(2);
+}
+if (values.level !== undefined && (values.changed || values.failed || onlyArg.length || values.tag || values.grep || values.names)) {
+  console.error("--level 不能与 --changed/--failed/--only/--tag/--grep/--names 同时使用");
+  process.exit(2);
+}
 
 // 清除外部环境里可能残留的 E2E_* 筛选变量，统一由本次计划注入
 const baseEnv = { ...process.env };
@@ -106,6 +116,19 @@ function changedFiles(base) {
   }
   for (const file of gitLines(["ls-files", "--others", "--exclude-standard"])) files.add(file);
   return [...files].sort();
+}
+
+// 改动行数（新增+删除），用于规模提示；未跟踪文件不计入
+function changedLineCount(base) {
+  let total = 0;
+  for (const args of [["diff", "--numstat"], ...(base ? [["diff", "--numstat", `${base}...HEAD`]] : [])]) {
+    for (const line of gitLines(args)) {
+      const [add, del] = line.split("\t").map((n) => parseInt(n, 10));
+      if (!Number.isNaN(add)) total += add;
+      if (!Number.isNaN(del)) total += del;
+    }
+  }
+  return total;
 }
 
 const stateFile = join(".next", "e2e-last-failed.json");
@@ -142,7 +165,7 @@ if (values.failed) {
     filter: ids.includes("*") ? {} : { names: ids.join(",") },
   }));
   console.log(`只重跑上次失败的场景：${plan.map((p) => `${p.script}(${p.filter.names ?? "全部"})`).join("，")}`);
-} else if (values.changed) {
+} else if (values.changed || values.level === "1") {
   const files = changedFiles(values.base);
   console.log(`改动文件（${files.length}）：${files.length ? files.join("，") : "无"}`);
   const impact = mapChangedFiles(files);
@@ -155,6 +178,7 @@ if (values.failed) {
   }
   if (impact.full) {
     console.log(`改动影响公共核心或未映射路径，运行全量 e2e：${impact.fullReasons.join("；")}`);
+    console.log("⚠ 命中公共核心/未映射路径——建议等级 L2；合并 main / 部署前必须跑 L2");
     plan = ALL_SCRIPTS.map((script) => ({ script, filter: {} }));
   } else {
     const mapped = new Set(impact.scripts);
@@ -162,12 +186,19 @@ if (values.failed) {
       console.log(`  ${item.file} → ${item.scripts.join(", ")}（${item.note}）`);
     }
     console.log(`映射脚本：${impact.scripts.length ? impact.scripts.join(", ") : "无"}；其余脚本只跑 smoke 场景`);
+    const changedLines = changedLineCount(values.base);
+    if (changedLines > 500) {
+      console.log(`⚠ 本次改动约 ${changedLines} 行（>500），规模较大——建议补充 L2 全量验证`);
+    }
     plan = ALL_SCRIPTS.map((script) => ({
       script,
       filter: mapped.has(script) ? {} : { tag: "smoke" },
     }));
   }
   if (files.length && files.every(isNoBuildFile)) skipBuild = true;
+} else if (values.level === "2") {
+  console.log("L2 全量门禁：运行全部 e2e 场景（合并 dev→main / 部署前必跑）");
+  plan = ALL_SCRIPTS.map((script) => ({ script, filter: {} }));
 } else {
   const scripts = onlyArg.length ? ALL_SCRIPTS.filter((name) => onlyArg.includes(name)) : ALL_SCRIPTS;
   const filter = {
@@ -272,6 +303,7 @@ const cleanup = () => {
 };
 
 let exitCode = 0;
+let buildSec = null;
 try {
   if (skipBuild && !existsSync(join(".next", "BUILD_ID"))) {
     console.log("未找到可复用的生产构建产物，仍执行构建");
@@ -280,7 +312,10 @@ try {
   if (skipBuild) {
     console.log("跳过构建（复用现有 .next 构建产物）");
   } else {
+    const buildStart = Date.now();
     const build = spawnSync("pnpm", ["run", "build"], { stdio: "inherit" });
+    buildSec = Math.round((Date.now() - buildStart) / 100) / 10;
+    console.log(`构建用时 ${buildSec}s`);
     if (build.status !== 0) throw new Error("构建失败");
   }
 
@@ -338,11 +373,46 @@ try {
     if (failedIds.length) failedByScript[entry.script] = failedIds;
     totalPassed += passedCount;
     totalFailed += failedCount;
-    scriptResults.push({ script: entry.script, passed: passedCount, failed: failedCount, failedIds, code: result.status });
+    scriptResults.push({
+      script: entry.script,
+      passed: passedCount,
+      failed: failedCount,
+      failedIds,
+      code: result.status,
+      sec: payload && typeof payload.sec === "number" ? payload.sec : null,
+      scenarios: payload && payload.durations && typeof payload.durations === "object" ? payload.durations : {},
+    });
     if (values["fail-fast"] && (result.status !== 0 || failedIds.length)) break;
   }
 
   writeLastFailed(failedByScript);
+
+  // 计时历史（成本画像数据源，保留最近 20 次）
+  {
+    const historyFile = join(".next", "e2e-timing-history.json");
+    try {
+      let history = [];
+      try {
+        history = JSON.parse(readFileSync(historyFile, "utf8")).history ?? [];
+      } catch {}
+      const level = values.level ?? (values.changed ? "1" : values.failed ? "failed" : "full");
+      const entry = {
+        at: Date.now(),
+        level,
+        buildSec,
+        scripts: scriptResults.map((item) => ({
+          script: item.script,
+          sec: item.sec,
+          passed: item.passed,
+          failed: item.failed,
+          scenarios: item.scenarios,
+        })),
+      };
+      history.push(entry);
+      mkdirSync(".next", { recursive: true });
+      writeFileSync(historyFile, JSON.stringify({ history: history.slice(-20) }));
+    } catch {}
+  }
 
   console.log("\n===== e2e 汇总 =====");
   for (const item of scriptResults) {

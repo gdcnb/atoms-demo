@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# L1 测试门禁：按改动选测（受影响脚本全场景 + 其余脚本 smoke）。
+# 纯文档/测试脚本改动会快速退出；命中公共核心时 run.mjs 会提示建议 L2。
+# 临时跳过：git push --no-verify；卸载：rm .git/hooks/pre-push。
+# 合并 dev→main / 部署前必须跑 L2：pnpm test:e2e:l2
+set -e
+
+cd "$(git rev-parse --show-toplevel)"
+
+if upstream=$(git rev-parse --abbrev-ref '@{upstream}' 2>/dev/null) && [ -n "$upstream" ]; then
+  echo "[测试门禁] L1：与 $upstream 比较本次待推送改动"
+  node scripts/e2e/run.mjs --level 1 --base "$upstream"
+else
+  echo "[测试门禁] L1：分支未配置 upstream，只比较未提交改动"
+  node scripts/e2e/run.mjs --level 1
+fi
