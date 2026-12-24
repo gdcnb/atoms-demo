@@ -245,6 +245,28 @@ const noImprovePage = (target, extra = "") => `<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>no-improve</title></head>
 <body><h1>v1</h1><p id="target">${target}</p>${extra}</body></html>`;
 
+// 样式溢出回归场景：删除按钮放在 .qty 里，被通用 .qty button{width:26px;height:26px} 压窄，文字溢出边框
+const overflowPage = (fixed) => `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>overflow-case</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, sans-serif; }
+  .btn { background: #1e3a5f; color: #fff; border: none; border-radius: 8px; padding: 7px 12px; font-size: 13px; cursor: pointer; }
+  .btn.danger { background: #fff; color: #d92b2b; border: 1px solid #f0b3b3; }
+  .qty { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+  .qty button { width: 26px; height: 26px; border-radius: 6px; border: 1px solid #cfd8e3; background: #fff; font-size: 15px; line-height: 1; cursor: pointer; }
+  ${fixed ? ".qty .btn.danger { width: auto; height: auto; padding: 7px 12px; font-size: 13px; line-height: 1.2; }" : ""}
+</style></head>
+<body>
+<h1>眼镜商城</h1>
+<button id="addBtn" type="button">加入购物车</button>
+<div id="cart"></div>
+<script>
+document.getElementById("addBtn").onclick = function () {
+  document.getElementById("cart").innerHTML = '<div class="qty"><button type="button" aria-label="减少数量">-</button><span>1</span><button type="button" aria-label="增加数量">+</button><button type="button" class="btn danger">删除</button></div>';
+};
+</script></body></html>`;
+
 const setupBlockedPage = () => `<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>setup-blocked</title></head>
 <body><h1>图书管理</h1><input id="title"><button id="addBook">添加</button><button id="editBtn">编辑</button><p id="list"></p>
@@ -439,12 +461,44 @@ http.createServer(async (req, res) => {
 
   // 反馈条件编译：把用户反馈转成可核对条件（mock 场景映射到对应页面的可验证变化）
   if (system.includes("自动化验收条件编译工程师")) {
+    if (allUser.includes("补充：按钮改蓝色")) {
+      return sse(res, JSON.stringify({ mode: "clarify", question: "还需要你确认按钮颜色吗？" }));
+    }
     if (allUser.includes("无法核对应用") || allUser.includes("纯主观反馈应用")) {
       return sse(res, JSON.stringify({ automatable: false, question: "你希望具体看到哪个元素、在什么位置、显示成什么样子？" }));
     }
     const expectFlow = (id, title, contains) => ({
       id, title, steps: [{ act: "expectText", desc: `看到${contains}`, contains }],
     });
+    if (allUser.includes("直接视觉应用")) {
+      return sse(res, JSON.stringify({ mode: "direct", summary: "按用户描述直接调整页面按钮样式" }));
+    }
+    if (allUser.includes("基线满足应用")) {
+      if (allUser.includes("上一版自动核对条件")) {
+        return sse(res, JSON.stringify({ mode: "direct", summary: "现有核对条件无法区分修复前后，直接按描述修改样式" }));
+      }
+      return sse(res, JSON.stringify({ mode: "condition", flows: [expectFlow("weak", "标题可见", "v1")] }));
+    }
+    if (allUser.includes("条件辨别应用")) {
+      if (allUser.includes("上一版自动核对条件")) {
+        return sse(res, JSON.stringify({ mode: "condition", flows: [expectFlow("feedback-c", "目标文字正确", "目标正确")] }));
+      }
+      return sse(res, JSON.stringify({ mode: "condition", flows: [expectFlow("weak", "标题可见", "v1")] }));
+    }
+    if (allUser.includes("溢出断言应用")) {
+      return sse(res, JSON.stringify({
+        mode: "condition",
+        flows: [{
+          id: "delete-no-overflow",
+          title: "删除按钮文字不超出边框",
+          steps: [
+            { act: "click", target: { css: "#addBtn" }, desc: "点击加入购物车" },
+            { act: "expectVisible", target: { css: ".qty .btn.danger" }, desc: "看到删除按钮" },
+            { act: "expectNoOverflow", target: { css: ".qty .btn.danger" }, desc: "删除按钮文字不超出边框" },
+          ],
+        }],
+      }));
+    }
     if (allUser.includes("改坏交互")) return sse(res, JSON.stringify({ automatable: true, flows: [expectFlow("feedback-c", "修改后的页面内容显示", "dead")] }));
     if (allUser.includes("回归失败场景")) return sse(res, JSON.stringify({ automatable: true, flows: [expectFlow("feedback-c", "修改后的标题显示", "modified")] }));
     if (allUser.includes("暂存应用")) {
@@ -679,9 +733,15 @@ http.createServer(async (req, res) => {
         { id: "old-feature", title: "旧功能展示", steps: [{ act: "expectText", contains: "旧功能" }] },
       ], removed: [] })));
     }
-    if (allUser.includes("升级应用") || allUser.includes("草稿应用") || allUser.includes("无改善应用")) {
+    if (allUser.includes("升级应用") || allUser.includes("草稿应用") || allUser.includes("无改善应用")
+      || allUser.includes("直接视觉应用") || allUser.includes("基线满足应用") || allUser.includes("条件辨别应用")) {
       return sse(res, JSON.stringify(wrap({ flows: [
         { id: "title", title: "标题显示", steps: [{ act: "expectText", contains: "v1" }] },
+      ], removed: [] })));
+    }
+    if (allUser.includes("溢出断言应用")) {
+      return sse(res, JSON.stringify(wrap({ flows: [
+        { id: "title", title: "眼镜商城标题显示", steps: [{ act: "expectText", contains: "眼镜", desc: "看到眼镜商城标题" }] },
       ], removed: [] })));
     }
     if (allUser.includes("前置阻塞应用")) return sse(res, JSON.stringify(setupBlockedFlows()));
@@ -741,7 +801,8 @@ http.createServer(async (req, res) => {
   // 补丁请求：修改补丁（修改流首选）与修复补丁（生成重试）按用户消息结尾区分
   if (system.includes("SEARCH/REPLACE")) {
     if (allUser.includes("裁切转盘应用")) return sse(res, CLIPPED_WHEEL_PATCH);
-    if (allUser.includes("渐进应用") || allUser.includes("升级应用") || allUser.includes("草稿应用") || allUser.includes("无改善应用")) return sse(res, BAD_PATCH);
+    if (allUser.includes("渐进应用") || allUser.includes("升级应用") || allUser.includes("草稿应用") || allUser.includes("无改善应用")
+      || allUser.includes("直接视觉应用") || allUser.includes("基线满足应用") || allUser.includes("条件辨别应用") || allUser.includes("溢出断言应用")) return sse(res, BAD_PATCH);
     if (allUser.includes("暂存应用")) return sse(res, BAD_PATCH);
     if (allUser.includes("多项断言应用")) {
       // 只从当前应用 HTML 判断，不要把尝试账本 diff 摘要里的旧代码当成当前页面
@@ -766,6 +827,10 @@ http.createServer(async (req, res) => {
   const isFix = system.includes("运行时错误");
   const isModify = system.includes("修改要求");
   if (isFix) {
+    if (allUser.includes("直接视觉应用") || allUser.includes("基线满足应用") || allUser.includes("条件辨别应用")) {
+      return sse(res, noImprovePage("目标正确", "<p>直接修改完成</p>"));
+    }
+    if (allUser.includes("溢出断言应用")) return sse(res, overflowPage(true));
     if (allUser.includes("渐进应用")) return sse(res, progressivePage(["A", "B"]));
     if (allUser.includes("升级应用")) return sse(res, upgradePage(allUser.includes("【本次修复策略：换一种实现方式】") ? "目标正确" : "不对"));
     if (allUser.includes("草稿应用")) return sse(res, draftPage("v2"));
@@ -787,6 +852,10 @@ http.createServer(async (req, res) => {
     return sse(res, broken ?? marked("fixed"));
   }
   if (isModify) {
+    if (allUser.includes("直接视觉应用") || allUser.includes("基线满足应用") || allUser.includes("条件辨别应用")) {
+      return sse(res, noImprovePage("目标正确", "<p>直接修改完成</p>"));
+    }
+    if (allUser.includes("溢出断言应用")) return sse(res, overflowPage(true));
     if (allUser.includes("渐进应用")) return sse(res, progressivePage(["A", "B"]));
     if (allUser.includes("升级应用")) return sse(res, upgradePage("不对"));
     if (allUser.includes("草稿应用")) return sse(res, draftPage("v2"));
@@ -805,6 +874,10 @@ http.createServer(async (req, res) => {
   }
 
   // 生成请求：按需求关键词注入场景
+  if (firstUser.includes("直接视觉应用") || firstUser.includes("基线满足应用") || firstUser.includes("条件辨别应用")) {
+    return sse(res, noImprovePage("不对"));
+  }
+  if (firstUser.includes("溢出断言应用")) return sse(res, overflowPage(false));
   if (firstUser.includes("渐进应用")) return sse(res, progressivePage(["A"]));
   if (firstUser.includes("升级应用")) return sse(res, upgradePage("不对"));
   if (firstUser.includes("草稿应用")) return sse(res, draftPage("v1"));

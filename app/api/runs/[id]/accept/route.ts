@@ -67,6 +67,41 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   const condition = candidate.condition_id ? (getFeedbackCondition(candidate.condition_id) ?? null) : null;
   const baseReport = candidate.base_version_id ? (getVersionChecks(candidate.base_version_id).report ?? null) : null;
 
+  // 直接修改模式（视觉/样式等无法自动核对条件）：只要没有引入新的破坏就保存，
+  // 目标效果交给用户预览/人工验证确认；基础版本已有的失败仍作为历史遗留不阻塞。
+  if (candidate.kind === "modify" && condition?.mode === "direct") {
+    const newBreakage = hasNewBreakage(report, candidate.flows, baseReport);
+    if (newBreakage) {
+      markCandidate(candidate.id, "failed", report);
+      setCandidateOutcome(candidate.id, "未保存");
+      const baseFailed = new Set((baseReport?.checks ?? []).filter((c) => c.status === "failed").map((c) => c.id));
+      const baseFlows = new Set((baseReport?.checks ?? []).filter((c) => c.status === "failed" && c.flowId).map((c) => c.flowId));
+      const broken = report.checks.filter((c) => c.status === "failed" && !c.waived && (
+        c.kind === "generic" || c.kind === "infra"
+          ? !baseFailed.has(c.id)
+          : !(c.flowId && baseFlows.has(c.flowId)) && !baseFailed.has(c.id)
+      ));
+      const message = `修改引入了原有功能的新破坏，当前版本保持不变：${broken.map((c) => c.title).join("、") || "新增回归检查未通过"}`;
+      failRun(runId, message);
+      return Response.json({ error: message, final: true, report }, { status: 422 });
+    }
+    const finalReport = markHistoricalFailures({
+      ...report,
+      note: report.note ?? "样式/视觉类修改，已按描述完成；目标效果请人工预览确认",
+    }, baseReport);
+    const version = saveVersion(run.project_id, runId, candidate.html, {
+      kind: candidate.kind,
+      instruction: candidate.instruction,
+      checks: { flows: candidate.flows, report: finalReport },
+    });
+    markCandidate(candidate.id, "passed", finalReport);
+    setCandidateOutcome(candidate.id, "已保存（直接修改）");
+    return Response.json({
+      saved: true, version, checks: finalReport.checks.length,
+      verdict: finalReport.verdict, report: finalReport, direct: true,
+    });
+  }
+
   // 新的反馈条件模式：目标有可量化改善 + 无新破坏才保存；旧历史失败只标记不阻塞
   if (candidate.kind === "modify" && condition && condition.flows.length) {
     const progress = conditionProgress(condition.flows, report);

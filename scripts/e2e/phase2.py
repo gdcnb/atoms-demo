@@ -306,7 +306,7 @@ def scenario_manual_verification(browser):
         page.goto("about:blank")
         page.goto(BASE + "/#" + pid)
         page.get_by_role("button", name="直接生成").click()
-        manual_btn = page.locator('[data-manual-verify="1"]:visible').first
+        manual_btn = page.locator('[data-manual-verify-card="1"]:visible').first
         manual_btn.wait_for(timeout=20000)
         manual_btn.click()
         d = wait_project(
@@ -398,7 +398,7 @@ def scenario_repair_wait_manual_verify(browser):
         page.get_by_placeholder("描述要修改的地方").fill("把目标文字改对（慢速修复）")
         page.get_by_role("button", name="发送").click()
         page.get_by_text("正在根据未通过的 1 项检查修复").first.wait_for(timeout=40000)
-        manual_btn = page.locator('[data-manual-verify="1"]:visible').first
+        manual_btn = page.locator('[data-manual-verify-card="1"]:visible').first
         manual_btn.wait_for(timeout=5000)
         manual_btn.click()
         d = wait_project(
@@ -482,6 +482,135 @@ def scenario_failed_run_manual_fallback(browser):
     finally:
         ctx.close()
 
+
+def scenario_direct_visual_modify(browser):
+    ctx, page = new_page(browser)
+    try:
+        # 具体但无法自动核对的样式反馈：跳过条件基线和追问，直接进入修改
+        pid = create_project(page, "直接视觉应用")
+        generate_first(page, pid)
+        page.get_by_placeholder("描述要修改的地方").fill("把页面里的按钮颜色改成蓝色")
+        page.get_by_role("button", name="发送").click()
+        d = wait_project(
+            page, pid,
+            lambda x: len(x["versions"]) == 2 and all(r["status"] != "running" for r in x["runs"]),
+            timeout=60000,
+        )
+        v2 = d["versions"][1]
+        assert "直接修改完成" in v2["html"], v2["html"]
+        assert v2["verification"].get("manual", {}).get("state") != "pending", v2["verification"]
+        mod = [r for r in d["runs"] if r["kind"] == "modify"][-1]
+        assert mod["status"] == "succeeded", mod
+        reqs = [r for r in mock_requests() if "直接视觉应用" in json.dumps(r, ensure_ascii=False)]
+        assert any("直接按用户描述修改" in json.dumps(r, ensure_ascii=False) for r in reqs), "修改请求应带直接修改上下文"
+        assert not any("需要你补充" in (r.get("messages", [{}])[-1].get("content") or "") for r in reqs)
+        print("14. visual/style feedback skipped condition gate and modified directly")
+    finally:
+        ctx.close()
+
+
+def scenario_baseline_satisfied_refine_direct(browser):
+    ctx, page = new_page(browser)
+    try:
+        # 条件在当前版本已满足 -> 一次辨别力重试仍无区分度 -> 自动降级直接修改
+        pid = create_project(page, "基线满足应用")
+        generate_first(page, pid)
+        page.get_by_placeholder("描述要修改的地方").fill("把按钮样式调整一下")
+        page.get_by_role("button", name="发送").click()
+        d = wait_project(
+            page, pid,
+            lambda x: len(x["versions"]) == 2 and all(r["status"] != "running" for r in x["runs"]),
+            timeout=60000,
+        )
+        mod = [r for r in d["runs"] if r["kind"] == "modify"][-1]
+        assert mod["status"] == "succeeded", mod
+        assert "直接修改完成" in d["versions"][1]["html"]
+        reqs = mock_requests()
+        assert any("上一版自动核对条件" in json.dumps(r, ensure_ascii=False) for r in reqs), "应先做一次辨别力重试"
+        assert any("直接按用户描述修改" in json.dumps(r, ensure_ascii=False) for r in reqs), "无法区分时应降级直接修改"
+        print("15. baseline-satisfied condition retried once then fell back to direct modify")
+    finally:
+        ctx.close()
+
+
+def scenario_condition_discriminating_refine(browser):
+    ctx, page = new_page(browser)
+    try:
+        # 条件当前版本已满足 -> 辨别力重试写出更强条件 -> 重新基线失败 -> 正常条件修改闭环
+        pid = create_project(page, "条件辨别应用")
+        generate_first(page, pid)
+        page.get_by_placeholder("描述要修改的地方").fill("把目标文字改对")
+        page.get_by_role("button", name="发送").click()
+        d = wait_project(
+            page, pid,
+            lambda x: len(x["versions"]) == 2 and all(r["status"] != "running" for r in x["runs"]),
+            timeout=90000,
+        )
+        v2 = d["versions"][1]
+        assert "目标正确" in v2["html"], v2["html"]
+        assert v2["verification"]["ok"] is True, v2["verification"]
+        mod = [r for r in d["runs"] if r["kind"] == "modify"][-1]
+        assert mod["status"] == "succeeded", mod
+        reqs = mock_requests()
+        assert any("上一版自动核对条件" in json.dumps(r, ensure_ascii=False) for r in reqs), "应触发辨别力重试"
+        print("16. refined discriminating condition re-ran baseline and completed condition modify loop")
+    finally:
+        ctx.close()
+
+
+def scenario_clarify_once_then_direct(browser):
+    ctx, page = new_page(browser)
+    try:
+        # 追问一次后用户补充，第二次不再追问，强制降级直接修改
+        pid = create_project(page, "做一个记事本")
+        generate_first(page, pid)
+        page.get_by_placeholder("描述要修改的地方").fill("无法核对应用")
+        page.get_by_role("button", name="发送").click()
+        page.get_by_text("你希望具体看到哪个元素").first.wait_for(timeout=30000)
+        d = detail_of(page, pid)
+        assert [v["seq"] for v in d["versions"]] == [1], d["versions"]
+        page.get_by_placeholder("描述要修改的地方").fill("补充：按钮改蓝色")
+        page.get_by_role("button", name="发送").click()
+        d = wait_project(
+            page, pid,
+            lambda x: len(x["versions"]) == 2 and all(r["status"] != "running" for r in x["runs"]),
+            timeout=60000,
+        )
+        mods = [r for r in d["runs"] if r["kind"] == "modify"]
+        assert len(mods) == 2, mods
+        assert mods[0]["status"] == "failed" and "需要你补充一个具体信息" in mods[0]["error"], mods[0]
+        assert mods[1]["status"] == "succeeded" and "需要你补充" not in (mods[1]["error"] or ""), mods[1]
+        assert "modified" in d["versions"][1]["html"]
+        print("17. clarification asked once; user follow-up forced direct modify without another question")
+    finally:
+        ctx.close()
+
+
+def scenario_overflow_condition_fix(browser):
+    ctx, page = new_page(browser)
+    try:
+        # 删除按钮文字溢出边框：expectNoOverflow 基线失败 -> 修改 CSS -> 验收通过
+        pid = create_project(page, "溢出断言应用")
+        generate_first(page, pid)
+        page.get_by_placeholder("描述要修改的地方").fill("我的购物车 界面 商品展示栏目 的 删除 按钮宽度不够，导致文字展示出按钮边框了")
+        page.get_by_role("button", name="发送").click()
+        d = wait_project(
+            page, pid,
+            lambda x: len(x["versions"]) == 2 and all(r["status"] != "running" for r in x["runs"]),
+            timeout=90000,
+        )
+        v2 = d["versions"][1]
+        assert v2["verification"]["ok"] is True, v2["verification"]
+        assert ".qty .btn.danger { width: auto" in v2["html"], v2["html"]
+        checks = v2["verification"]["checks"]
+        overflow_check = [c for c in checks if c.get("flowId") and c.get("title") == "删除按钮文字不超出边框"]
+        assert overflow_check and overflow_check[0]["status"] == "passed", checks
+        mod = [r for r in d["runs"] if r["kind"] == "modify"][-1]
+        assert mod["status"] == "succeeded", mod
+        print("18. expectNoOverflow detected text overflow in baseline and CSS fix passed verification")
+    finally:
+        ctx.close()
+
 SCENARIOS = [
     scenario("progressive-condition", "目标条件部分改善 + 历史遗留失败不阻塞保存", scenario_progressive_condition),
     scenario("candidate-escalation", "三次候选升级：诊断 + 增强模型换实现", scenario_candidate_escalation),
@@ -496,6 +625,11 @@ SCENARIOS = [
     scenario("focused-manual-verify", "修改定向验证期间人工验证兜底", scenario_focused_manual_verify),
     scenario("repair-wait-manual-verify", "修复等待期间人工验证并中止在途修复", scenario_repair_wait_manual_verify),
     scenario("failed-run-manual-fallback", "自动修复失败后刷新仍可人工验证（已有版本提示）", scenario_failed_run_manual_fallback),
+    scenario("direct-visual-modify", "样式反馈跳过条件门禁直接修改", scenario_direct_visual_modify),
+    scenario("baseline-satisfied-refine-direct", "条件已满足：辨别力重试后降级直接修改", scenario_baseline_satisfied_refine_direct),
+    scenario("condition-discriminating-refine", "条件辨别力重试后重新基线并正常修改", scenario_condition_discriminating_refine),
+    scenario("clarify-once-then-direct", "追问一次后不再追问直接修改", scenario_clarify_once_then_direct),
+    scenario("overflow-condition-fix", "expectNoOverflow 检测文字溢出并修复", scenario_overflow_condition_fix),
 ]
 
 if __name__ == "__main__":

@@ -51,6 +51,16 @@ export function conditionFailureSummary(report: VerificationReport | null | unde
   return reportFailureSummary(filtered, maxLength);
 }
 
+// 无法生成客观验收条件的视觉/样式类反馈：直接修改时给模型的明确上下文
+export function formatDirectModificationContext(instruction: string, summary?: string | null): string {
+  return [
+    "【本次修改方式：直接按用户描述修改（无法自动生成客观核对条件）】",
+    `用户反馈：${instruction}`,
+    summary && summary.trim() && summary.trim() !== instruction.trim() ? `修改摘要：${summary.trim()}` : "",
+    "请直接修改 HTML 实现用户期望的样式/视觉效果，并保持其他功能、界面、交互和数据键不变；不要修改无关功能。",
+  ].filter(Boolean).join("\n");
+}
+
 export function formatConditionContext(input: {
   flows: AcceptanceFlow[];
   baselinePassed?: number | null;

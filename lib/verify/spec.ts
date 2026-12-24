@@ -26,6 +26,7 @@ export type VerifyStep =
   | ({ act: "expectCount"; target: Locator; equals?: number; min?: number; max?: number } & StepDesc)
   | ({ act: "expectValue"; target: Locator; contains: string } & StepDesc)
   | ({ act: "expectNonEmpty"; target: Locator } & StepDesc)
+  | ({ act: "expectNoOverflow"; target: Locator } & StepDesc)
   | ({ act: "reload" } & StepDesc);
 
 export type FlowSource = "core" | "existing" | "added" | "requested";
@@ -234,6 +235,10 @@ export function normalizeStep(value: unknown): VerifyStep | null {
       const target = normalizeLocator(source.target);
       return target ? withDesc({ act, target } as VerifyStep) : null;
     }
+    case "expectNoOverflow": {
+      const target = normalizeLocator(source.target);
+      return target ? withDesc({ act, target } as VerifyStep) : null;
+    }
     case "reload":
       return withDesc({ act: "reload" } as VerifyStep);
     default:
@@ -422,6 +427,7 @@ function coreStepKey(step: VerifyStep): string {
     case "expectCount": return `expectCount:${step.equals ?? ""}:${step.min ?? ""}:${step.max ?? ""}`;
     case "expectValue": return `expectValue:${step.contains}`;
     case "expectNonEmpty": return "expectNonEmpty";
+    case "expectNoOverflow": return "expectNoOverflow";
     case "click": return "click";
     case "expectVisible": return "expectVisible";
     case "expectHidden": return "expectHidden";
@@ -554,7 +560,7 @@ export function hasRegressionFailure(report: VerificationReport, flows: Acceptan
 }
 
 export function isAssertionStep(step: VerifyStep): boolean {
-  return step.act === "expectVisible" || step.act === "expectHidden" || step.act === "expectText" || step.act === "expectCount" || step.act === "expectValue" || step.act === "expectNonEmpty";
+  return step.act === "expectVisible" || step.act === "expectHidden" || step.act === "expectText" || step.act === "expectCount" || step.act === "expectValue" || step.act === "expectNonEmpty" || step.act === "expectNoOverflow";
 }
 
 // 前置准备步骤（phase=setup）必须连续出现在流程开头；这些步骤失败时后续依赖流程不再执行
@@ -578,6 +584,7 @@ export function setupStageKey(flow: AcceptanceFlow, endIndex: number): string {
       case "expectCount": return ["expectCount", step.target];
       case "expectValue": return ["expectValue", step.target];
       case "expectNonEmpty": return ["expectNonEmpty", step.target];
+      case "expectNoOverflow": return ["expectNoOverflow", step.target];
       case "reload": return ["reload"];
     }
   });
@@ -1030,6 +1037,10 @@ export function describeStep(step: VerifyStep): string {
     case "expectNonEmpty": {
       const target = locatorText(step.target);
       return target ? `看到「${target}」里有实际文字内容` : "看到页面区域里有实际文字内容";
+    }
+    case "expectNoOverflow": {
+      const target = locatorText(step.target);
+      return target ? `「${target}」里的文字不超出边框` : "元素内容不超出边框";
     }
     case "reload": return "刷新页面";
   }

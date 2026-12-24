@@ -15,6 +15,19 @@
 
 落后时依次砍：录屏、一键修复、计划确认。限流和数据桥接不能砍。
 
+## 反馈三态路由、溢出断言与执行卡片人工验证入口（dev，2026-12-25，项目 0b567eef 按钮样式反馈复盘）
+- 现象：项目 0b567eef「我的购物车 删除按钮宽度不够、文字超出边框」连续 5 次 modify 都失败，没有进入过一次代码修改，用户被反复追问或告知「当前版本已经满足」；实际 CSS bug 是 `.qty button{width:26px;height:26px}` 覆盖了 `.btn.danger`，删除按钮文字溢出（实测可视 24×24、内容需 27×38）
+- 根因：反馈条件闭环强制先编译客观条件并跑基线，但旧 DSL 只有可见性/文字/数量/值/非空，没有样式/几何溢出断言；视觉样式反馈要么被判定不可核对而追问，要么编成「删除按钮可见」的弱条件（当前版本本来就满足）被条件门禁拒绝；追问没有次数上限，基线已满足/无法完成也直接结束
+- 修复：
+  - `lib/agent/acceptance.ts`：反馈编译改为三态路由 `condition`（可核对条件）/`direct`（具体但无法自动核对，跳过基线直接修改）/`clarify`（信息不足，仅问一次）；已追问过的用户补充禁止再追问，编不出条件/输出非法时降级 direct；条件在当前版本已满足时支持带上下文的一次辨别力重试
+  - `lib/db.ts`/`lib/runs.ts`：`feedback_conditions` 惰性新增 `mode`/`direct_summary` 列与 `updateFeedbackConditionFlows`/`setFeedbackConditionDirect`
+  - 服务端：`feedback-conditions` 按当前版本之后是否已有未解决追问/满足/无法核对决定 `allowClarify`，支持 direct 条件；`/api/runs/:id/condition` 基线已满足做辨别力重试（新条件区分度不足/重试失败转 direct），基线无法核对或客户端基线验收异常（`fallbackDirect`）同样转 direct；`runs`/`repair` 支持 direct 上下文并保留已有功能回归检查；`accept` 新增 direct 保存分支（无新破坏即保存、历史失败不阻塞、标注请人工预览确认）；`lib/agent/context.ts` 新增 `formatDirectModificationContext`
+  - `components/Workspace.tsx`：`runModifyWithCondition` 支持 direct 直达、基线已满足辨别重试/重新基线循环与自动转 direct；`resolveCandidate` 支持 direct 候选按新破坏门禁保存
+  - 新断言 `expectNoOverflow`：`lib/verify/spec.ts` 步骤/校验/签名/描述、`lib/verify/probe.ts` 以 `scrollWidth/scrollHeight <= clientWidth/clientHeight + 1px` 检查溢出并输出可视/实际尺寸；验收与条件编译提示词补充该步骤及「文字超出边框/溢出/裁切」映射
+  - 人工验证 UI：`components/workspace/Thread.tsx` 将 `onStartManualVerify` 透传给 live 执行卡片，`RunBlock.tsx` 卡片头部在运行且存在可接管候选时显示常驻「人工验证」按钮（`data-manual-verify-card`），移除卡片内验收面板的重复运行中按钮
+  - 测试：`scripts/test-verify.mjs` 新增 `expectNoOverflow` 校验/描述用例；`scripts/e2e/probe_fixture.py` 新增 `no-overflow-assertion`；`scripts/mock-llm.mjs` 新增直接视觉/基线满足/条件辨别/溢出/追问场景；`scripts/e2e/phase2.py` 新增 `direct-visual-modify`、`baseline-satisfied-refine-direct`、`condition-discriminating-refine`、`clarify-once-then-direct`、`overflow-condition-fix`，并让 `manual-verification` 点击执行卡片常驻入口
+- 验证：`pnpm test:unit`（78 单测 + 6 probe fixture）、`pnpm lint`、`npx tsc --noEmit`、`pnpm run build` 全过；真实项目 0b567eef v1 HTML 重放：未修复时 `expectNoOverflow` 返回「「删除」按钮里的文字或内容超出边界（内容溢出）」（可视区域 24×24px，内容实际需要 27×38px），补 `.qty .btn.danger{width:auto;height:auto}` 后通过；e2e phase2 18/18（340.5s）、flows 2/2、steps 7/7、verify 22/22、a11y 1/1 全过；未跑 features/publish/versions
+
 ## n 轮对话修复的人工验证兜底流程（dev，2026-12-24，生产案例 0f00a6a7）
 - 背景/现象：眼镜商城生产案例二次修改反馈条件「下单后购物车合计归零」时，3 个修复候选都被自动验收判失败，候选实际已修复（快照出现 `.bar.none{display:none !important}`）仍无法保存；同时「人工验证」按钮出现后点击无反应，二次修改（通常只涉及一项反馈条件）基本无法进入人工验证。
 - 根因：

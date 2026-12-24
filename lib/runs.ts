@@ -40,6 +40,8 @@ export type FeedbackCondition = {
   baseline_report: VerificationReport | null;
   baseline_passed: number;
   baseline_total: number;
+  mode: "condition" | "direct";
+  direct_summary: string | null;
   created_at: number;
   updated_at: number;
 };
@@ -234,6 +236,8 @@ export function getOwnedRun(ownerId: string, runId: string) {
 function toCondition(row: Record<string, unknown>): FeedbackCondition {
   return {
     ...(row as unknown as FeedbackCondition),
+    mode: row.mode === "direct" ? "direct" : "condition",
+    direct_summary: typeof row.direct_summary === "string" ? row.direct_summary : null,
     flows: parseJson<AcceptanceFlow[]>(row.flows, []),
     baseline_report: parseJson<VerificationReport | null>(row.baseline_report, null),
   };
@@ -246,14 +250,19 @@ export function saveFeedbackCondition(input: {
   baseCandidateId?: string | null;
   instruction: string;
   flows: AcceptanceFlow[];
+  mode?: "condition" | "direct";
+  directSummary?: string | null;
 }) {
   const id = crypto.randomUUID();
   const now = Date.now();
   getDb().prepare(`
     INSERT INTO feedback_conditions (
-      id, project_id, run_id, base_version_id, base_candidate_id, instruction, flows, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(id, input.projectId, input.runId, input.baseVersionId, input.baseCandidateId ?? null, input.instruction, JSON.stringify(input.flows), now, now);
+      id, project_id, run_id, base_version_id, base_candidate_id, instruction, flows, mode, direct_summary, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    id, input.projectId, input.runId, input.baseVersionId, input.baseCandidateId ?? null,
+    input.instruction, JSON.stringify(input.flows), input.mode ?? "condition", input.directSummary ?? null, now, now,
+  );
   return getFeedbackCondition(id)!;
 }
 
@@ -269,8 +278,21 @@ export function getFeedbackConditionByRun(runId: string): FeedbackCondition | un
 
 export function setFeedbackConditionBaseline(id: string, report: VerificationReport, passed: number, total: number) {
   getDb().prepare(
-    "UPDATE feedback_conditions SET baseline_report = ?, baseline_passed = ?, baseline_total = ?, updated_at = ? WHERE id = ?",
+    "UPDATE feedback_conditions SET baseline_report = ?, baseline_passed = ?, baseline_total = ?, updated_at = ? WHERE id = ? AND mode = 'condition'",
   ).run(JSON.stringify(report), passed, total, Date.now(), id);
+}
+
+export function updateFeedbackConditionFlows(id: string, flows: AcceptanceFlow[]) {
+  getDb().prepare(
+    "UPDATE feedback_conditions SET flows = ?, updated_at = ? WHERE id = ? AND mode = 'condition'",
+  ).run(JSON.stringify(flows), Date.now(), id);
+}
+
+// 自动核对不可用/条件无区分度时降级为直接修改：清空条件与基线，只保留用户要求和摘要
+export function setFeedbackConditionDirect(id: string, summary: string) {
+  getDb().prepare(
+    "UPDATE feedback_conditions SET mode = 'direct', direct_summary = ?, flows = '[]', baseline_report = NULL, baseline_passed = 0, baseline_total = 0, updated_at = ? WHERE id = ?",
+  ).run(summary.slice(0, 300), Date.now(), id);
 }
 
 // 未验证完就被停止的候选作为下一轮的工作草稿；失败/未改善的候选不会成为草稿

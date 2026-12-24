@@ -32,6 +32,7 @@ const SYSTEM = `你是自动化验收工程师。你的任务是把已经确定�
 - {"act":"expectCount","desc":"看到 8 个奖品项","target":{...},"equals":1}（equals/min/max 至少给一个）
 - {"act":"expectValue","desc":"输入框保留已输入的手机号","target":{...},"contains":"13800138000"}
 - {"act":"expectNonEmpty","desc":"笔记列表里能看到旧笔记内容","target":{...}}（检查该区域里实际显示至少一段非空文字）
+- {"act":"expectNoOverflow","desc":"「删除」按钮文字不超出按钮边框","target":{...}}（检查元素内文字/内容没有超出自身边框，用于文字溢出/被挤出去/裁切）
 - {"act":"reload","desc":"刷新页面"}
 
 每一步都必须带 desc：给用户看的中文短句（不超过 60 字），准确说明用户在做什么/看到什么，例如“点击开始抽奖按钮”“看到中奖结果弹窗”“出现一条抽奖记录”。desc 中禁止出现 #id、.class、CSS 选择器、代码或测试框架术语。
@@ -61,7 +62,8 @@ const SYSTEM = `你是自动化验收工程师。你的任务是把已经确定�
 15. 页面里的隐藏弹窗/抽屉要断言可见性时，必须使用真正控制其显示/隐藏的入口（先点击打开，再断言可见；关闭后再继续操作被遮挡的元素）。
 16. 轮盘、奖池、商品卡片、分类、列表等多项展示场景：用 expectVisible 分别检查至少 2–3 个不同位置的条目文字（例如转盘选择开头、中间、末尾的奖项），不要只断言一个，避免一个条目可见掩盖其他条目被裁切或遮挡。
 17. 检查输入框里的值（如“手机号没有留在输入框”）必须用 expectValue + contains，不要用 expectText：输入框的 value 不会出现在页面文本里。
-18. 流程开始需要创建测试数据时，把创建数据的操作和确认新数据出现的断言都标为 "phase":"setup"（连续放在最前面），这样前置失败时可以阻止后续依赖流程继续执行和报错；不要把真正要验证的编辑/删除/搜索步骤标成 setup。`;
+18. 流程开始需要创建测试数据时，把创建数据的操作和确认新数据出现的断言都标为 "phase":"setup"（连续放在最前面），这样前置失败时可以阻止后续依赖流程继续执行和报错；不要把真正要验证的编辑/删除/搜索步骤标成 setup。
+19. 用户要求修复按钮/文字超出边框、溢出、被挤出去、被裁切时，用 expectNoOverflow 检查对应元素，不要只写 expectVisible（元素可见不代表文字没溢出）；需要先进入对应视图或添加数据。`;
 
 const compactHtml = (html: string) => (html.length > 90_000 ? `${html.slice(0, 90_000)}\n<!-- 后文截断 -->` : html);
 
@@ -314,12 +316,13 @@ export function removedFlowSummary(removed: RemovedFlow[]) {
 }
 
 
-const CONDITION_SYSTEM = `你是自动化验收条件编译工程师。用户对现有页面提出了一个问题，你只负责判断它能否转成浏览器里可核对的客观条件，不评价代码、不修改预期、不帮用户实现功能。
+const CONDITION_SYSTEM = `你是自动化验收条件编译工程师。用户对现有页面提出了一个问题，你负责决定这次反馈如何进入修改流程，不评价代码、不修改预期、不帮用户实现功能。
 
-只输出 JSON，不要解释、不要代码块标记。两种合法输出二选一：
-1) 能核对：{"automatable":true,"flows":[{"id":"短英文id","title":"中文标题","steps":[...]}]}
+只输出 JSON，不要解释、不要代码块标记。三种合法输出三选一：
+1) 能转成浏览器可核对的客观条件：{"mode":"condition","flows":[{"id":"短英文id","title":"中文标题","steps":[...]}]}
 （手机/窄屏专属问题时，可在流程对象上加 "viewport":"mobile"，按 390×844 手机视口核对）
-2) 不能核对/信息不足：{"automatable":false,"question":"向用户提出的一个具体问题"}
+2) 反馈具体可执行，但现有条件步骤无法客观核对（颜色、间距、字号、视觉样式、排版观感、交互动效、文案语气等）：{"mode":"direct","summary":"一句话概括要修改的元素和期望效果"}
+3) 信息不足，无法判断要改哪个元素或期望结果（例如只说了“优化一下”）：{"mode":"clarify","question":"向用户提出的一个具体问题"}
 
 步骤格式（与验收流程相同，target 至少给一个字段）：
 - fill：{"act":"fill","desc":"在输入框输入买牛奶","target":{...},"value":"买牛奶"}
@@ -331,6 +334,7 @@ const CONDITION_SYSTEM = `你是自动化验收条件编译工程师。用户对
 - expectCount：{"act":"expectCount","desc":"看到 4 个商品名称","target":{...},"equals":4}
 - expectValue：{"act":"expectValue","desc":"输入框保留完整手机号","target":{...},"contains":"13800138000"}
 - expectNonEmpty：{"act":"expectNonEmpty","desc":"笔记列表里能看到旧笔记内容","target":{...}}（检查该区域里实际显示至少一段非空文字；target 用列表/文本容器）
+- expectNoOverflow：{"act":"expectNoOverflow","desc":"「删除」按钮文字不超出按钮边框","target":{...}}（检查该元素内部的文字/内容没有超出自身边框；用于“文字超出边框/被挤出去/内容溢出/被裁切”）
 - reload：{"act":"reload","desc":"刷新页面"}
 
 定位器 target 可用字段：
@@ -338,23 +342,30 @@ const CONDITION_SYSTEM = `你是自动化验收条件编译工程师。用户对
 
 规则：
 1. 只针对用户这次反馈的问题写条件；最多 2 条流程、每条最多 14 步。不要扩展需求、不要检查无关功能。
-2. 条件必须是客观可核对的界面结果（可见、不可见、文字、数量、输入框里的值、刷新后的状态），每一步带中文 desc（不超过 60 字，不出现 #id/.class/选择器/代码术语）。
+2. 条件必须是客观可核对的界面结果（可见、不可见、文字、数量、输入框里的值、刷新后的状态、元素内文字不溢出边框），每一步带中文 desc（不超过 60 字，不出现 #id/.class/选择器/代码术语）。
 3. 反馈描述了多个同类条目（如“有些奖项没文字”“下面两个商品看不到”“多个按钮没反应”“只有一个正常其它都有问题”）时，要逐一检查用户点名或页面上所有同类条目（最多 8 个）；每个条目单独一条断言，方便统计改善进度。不要只抽查一个，也不要追问用户“具体是哪些条目/哪些内容”——直接从 HTML 里找相同标签或 class 的同类元素（如奖项文字、列表项、卡片）逐项检查。
 4. 检查输入框里的内容必须用 expectValue，不要用 expectText；检查刷新后数据仍在要加 reload 再断言。
 5. 使用页面真实存在的 id/class 和文案，不要编造选择器；需要先进入视图、打开弹层、添加数据时，先写对应操作步骤。不要依赖动画中间态或随机结果。
-6. 只有反馈是纯主观感受（“不好看/不够大气”）、信息不足以判断具体现象、或当前页面根本没有可核对的对应行为时，才返回 automatable:false 并在 question 里只问一个具体问题（问用户期望看到/点击什么、哪个元素不对、或请其人工确认）。不要因为不确定“是手机还是桌面”“具体是哪些条目/哪些奖项”“旧数据文字是什么”而提问——按下面规则自行从 HTML 和反馈判断。
+6. 只有反馈连“要改哪个元素、什么现象或期望”都无法判断时，才返回 mode:"clarify" 并只问一个具体问题。只要反馈指出了具体元素和现象/期望（包括“删除按钮样式有问题”“文字超出边框”“颜色不好看，想改成蓝色”等），即使写不出 condition，也必须返回 mode:"direct"，不要追问用户颜色、位置、背景、边框等细节。
 7. 不要假设存在需求里没出现的新功能；只检查用户反馈的现象是否还存在。
 8. 反馈说“内容空白/文字看不到/旧数据不显示”，而 HTML 里有对应列表或文本容器、但不知道具体旧数据文字时，不要追问具体文字：用 expectNonEmpty 检查该容器里确实显示了非空文字（必要时先 reload 再检查）；页面有输入/提交/保存操作时，也可以用刚输入的已知内容加 reload 检查功能是否恢复。只有连对应容器和操作都无法定位时才提问。
-9. 用户反馈是客观可复现的现象（页面报错、按钮没反应、输入后跳转、文字空白/被裁切被遮挡、旧数据不显示）时，优先依据当前 HTML 写出能区分“问题存在/问题消失”的条件，不要因为缺少额外细节就放弃。
-10. 不要向用户追问“是手机还是桌面”：默认按桌面视口核对；只有当用户明确提到手机/移动端/小屏，或页面 CSS 有窄屏 @media (max-width:...) 样式且含 position:fixed 浮层/遮挡、反馈又是“按钮点不了/没反应/被挡住/看不到/内容截断”时，才给对应流程加 "viewport":"mobile"（按 390×844 手机视口执行）。桌面视口正常不能否定手机端才出现的问题。`;
+9. 用户反馈是客观可复现的现象（页面报错、按钮没反应、输入后跳转、文字空白/被裁切被遮挡、文字超出边框/内容溢出、旧数据不显示）时，优先依据当前 HTML 写出能区分“问题存在/问题消失”的条件，不要因为缺少额外细节就放弃。
+10. 反馈说按钮/文字“超出边框、溢出、被挤出去、裁切”时，必须用 expectNoOverflow 检查该元素（通常要先进入对应视图或添加数据）；不要只写 expectVisible（元素可见不代表文字没溢出）。如果现有步骤确实无法区分当前版本与修复后版本，返回 mode:"direct"。
+11. 不要向用户追问“是手机还是桌面”：默认按桌面视口核对；只有当用户明确提到手机/移动端/小屏，或页面 CSS 有窄屏 @media (max-width:...) 样式且含 position:fixed 浮层/遮挡、反馈又是“按钮点不了/没反应/被挡住/看不到/内容截断”时，才给对应流程加 "viewport":"mobile"（按 390×844 手机视口执行）。桌面视口正常不能否定手机端才出现的问题。`;
 
 export type FeedbackConditionResult =
-  | { ok: true; flows: AcceptanceFlow[] }
-  | { ok: false; question: string }
-  | { ok: false; error: string };
+  | { ok: true; mode: "condition"; flows: AcceptanceFlow[] }
+  | { ok: true; mode: "direct"; summary: string }
+  | { ok: false; mode: "clarify"; question: string }
+  | { ok: false; mode: "error"; error: string };
 
-export async function compileFeedbackCondition(input: CompileInput): Promise<FeedbackConditionResult> {
-  input.onStep?.("正在把你的反馈转成可核对的条件");
+export async function compileFeedbackCondition(
+  input: CompileInput & {
+    allowClarify?: boolean;
+    refine?: { flows: AcceptanceFlow[]; baselineSatisfied: boolean };
+  },
+): Promise<FeedbackConditionResult> {
+  input.onStep?.("正在判断这条反馈如何修改");
   const narrowMedia = /@media[^{]*max-width\s*:\s*(?:[1-7]\d\d)px/i.test(input.html);
   const fixedOverlay = /position\s*:\s*fixed/i.test(input.html);
   const mobileSymptom = /(手机|移动端|小屏|窄屏|点不|点击.{0,10}(没|没有)(反应|效果)|按钮.{0,10}(没|没有)(反应|效果)|被.{0,6}(挡|遮|覆盖)|遮挡)/.test(input.instruction);
@@ -364,6 +375,15 @@ export async function compileFeedbackCondition(input: CompileInput): Promise<Fee
     : narrowMedia
       ? "\n\n检测提示：当前页面包含窄屏 @media 样式，但不要为了确认手机还是桌面而提问；只有反馈现象明确与手机/窄屏相关时才使用 viewport mobile，否则按默认桌面视口核对。"
       : "";
+  const refineHint = input.refine?.baselineSatisfied
+    ? `\n\n重要：上一版自动核对条件在当前版本上已经全部满足，无法区分“现在有问题”和“修好后的状态”。请重新判断：
+- 如果能够写出在当前版本会失败、修复后会通过的 condition（例如用 expectNoOverflow 检查溢出），返回 mode:"condition"；
+- 如果这是具体的视觉/样式/文案修改，现有条件确实无法区分，返回 mode:"direct" 并给出修改摘要；
+- 不要返回与上一版完全相同的条件，不要再追问用户。`
+    : "";
+  const noClarifyHint = input.allowClarify === false
+    ? "\n\n用户已经补充过信息或描述过问题，本次禁止返回 mode:\"clarify\"，只能返回 mode:\"condition\" 或 mode:\"direct\"。"
+    : "";
   const base: ChatMessage[] = [
     { role: "system", content: CONDITION_SYSTEM },
     {
@@ -372,15 +392,23 @@ export async function compileFeedbackCondition(input: CompileInput): Promise<Fee
 用户本次反馈：${input.instruction}
 
 当前页面 HTML：
-${compactHtml(input.html)}${viewportHint}
+${compactHtml(input.html)}${viewportHint}${refineHint}${noClarifyHint}
 
 只输出 JSON。`,
     },
   ];
   let lastError = "";
+  let gotOutput = false;
   const messages = [...base];
   const avoidableQuestion = (question: string) =>
     /(手机|小屏|桌面|哪些|哪几个|哪一个|具体.{0,6}(内容|条目|文字|奖项|位置))/.test(question);
+  const visualUnverifiable = (question: string) =>
+    /(视觉|样式|排版|溢出|边框|颜色|美观|肉眼|主观|无法.{0,6}(客观)?核对)/.test(question);
+  const directFallback = (): FeedbackConditionResult => ({
+    ok: true,
+    mode: "direct",
+    summary: (input.instruction.trim() || "按用户描述直接修改").slice(0, 300),
+  });
   const maxAttempts = 3;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     let raw = "";
@@ -390,24 +418,23 @@ ${compactHtml(input.html)}${viewportHint}
       if (input.signal?.aborted || (error instanceof Error && error.message === "已停止生成")) throw error;
       lastError = error instanceof Error ? error.message : "模型调用失败";
       if (attempt < maxAttempts - 1) continue;
-      return { ok: false, error: lastError };
+      return { ok: false, mode: "error", error: lastError };
     }
+    if (raw.trim()) gotOutput = true;
     const objects = extractJsonObjects(raw);
     let retryReason = "";
+    let retryMode: "condition" | "direct" = "condition";
     for (const object of objects) {
       if (!object || typeof object !== "object" || Array.isArray(object)) continue;
       const data = object as Record<string, unknown>;
-      if (data.automatable === false) {
-        const question = typeof data.question === "string" && data.question.trim()
-          ? data.question.trim().slice(0, 300)
-          : "无法把这条反馈转成可自动核对的条件，请补充更具体的现象或期望（例如哪个区域、点哪个按钮、应该显示什么）";
-        if (attempt < maxAttempts - 1 && avoidableQuestion(question)) {
-          retryReason = `不要追问设备/视口或具体条目：${question.slice(0, 80)}`;
-          break;
-        }
-        return { ok: false, question };
+      const mode = typeof data.mode === "string" ? data.mode : "";
+      if (mode === "direct") {
+        const summary = typeof data.summary === "string" && data.summary.trim()
+          ? data.summary.trim().slice(0, 300)
+          : (input.instruction.trim() || "按用户描述直接修改").slice(0, 300);
+        return { ok: true, mode: "direct", summary };
       }
-      if (data.automatable === true) {
+      if (mode === "condition" || (!mode && data.automatable === true)) {
         const parsed = normalizeFlows(data.flows);
         if ("error" in parsed) { lastError = parsed.error; continue; }
         if (!parsed.flows.length) { lastError = "至少需要一条反馈条件流程"; continue; }
@@ -427,19 +454,44 @@ ${compactHtml(input.html)}${viewportHint}
           ...(needsMobile ? { viewport: "mobile" as const } : {}),
           source: "requested" as const,
         }));
-        return { ok: true, flows };
+        return { ok: true, mode: "condition", flows };
+      }
+      if (mode === "clarify" || (!mode && data.automatable === false)) {
+        const question = typeof data.question === "string" && data.question.trim()
+          ? data.question.trim().slice(0, 300)
+          : "无法把这条反馈转成可自动核对的条件，请补充更具体的现象或期望（例如哪个区域、点哪个按钮、应该显示什么）";
+        if (input.allowClarify === false) {
+          retryReason = `本次禁止追问用户：${question.slice(0, 80)}`;
+          retryMode = "direct";
+          break;
+        }
+        if (attempt < maxAttempts - 1 && avoidableQuestion(question)) {
+          retryReason = `不要追问设备/视口或具体条目：${question.slice(0, 80)}`;
+          retryMode = "condition";
+          break;
+        }
+        if (attempt < maxAttempts - 1 && visualUnverifiable(question)) {
+          retryReason = `这是具体的视觉/样式反馈，无法写成条件时请返回 mode:"direct"，不要追问用户：${question.slice(0, 80)}`;
+          retryMode = "direct";
+          break;
+        }
+        if (visualUnverifiable(question)) return directFallback();
+        return { ok: false, mode: "clarify", question };
       }
     }
     lastError = retryReason || lastError || "输出不是合法的 JSON 条件";
     if (attempt < maxAttempts - 1) {
       const correction = retryReason
-        ? `${retryReason}。反馈描述的是页面可核对的客观现象，HTML 中有对应元素；请不要再向用户提问设备或具体条目，直接按 HTML 中所有同类元素写出 automatable:true 的完整条件 JSON（可按规则使用 viewport mobile）。`
-        : `输出不合格：${lastError}。请只输出一个合法 JSON 对象（automatable:true + flows，或确实无法核对时 automatable:false + 一个具体问题），不要输出解释或代码块标记。`;
+        ? retryMode === "direct"
+          ? `${retryReason}。请只输出合法 JSON：能客观核对返回 mode:"condition" + flows；具体的视觉/样式/文案修改返回 mode:"direct" + summary；不要再追问用户。`
+          : `${retryReason}。反馈描述的是页面可核对的客观现象，HTML 中有对应元素；请不要再向用户提问设备或具体条目，直接按 HTML 中所有同类元素写出 mode:"condition" + flows（可按规则使用 viewport mobile），确实无法核对时再返回 mode:"direct"。`
+        : `输出不合格：${lastError}。请只输出一个合法 JSON 对象（mode:"condition" + flows，或 mode:"direct" + summary，或确实信息不足时 mode:"clarify" + 一个具体问题），不要输出解释或代码块标记。`;
       messages.push(
         { role: "assistant", content: raw.slice(0, 2000) },
         { role: "user", content: correction },
       );
     }
   }
-  return { ok: false, error: lastError || "反馈条件编译失败" };
+  if (gotOutput) return directFallback();
+  return { ok: false, mode: "error", error: lastError || "反馈条件编译失败" };
 }

@@ -1,6 +1,6 @@
 import { headers } from "next/headers";
 import { compileAcceptance, reviewAcceptance } from "@/lib/agent/acceptance";
-import { buildAttemptLedger, conditionFailureSummary, formatConditionContext } from "@/lib/agent/context";
+import { buildAttemptLedger, conditionFailureSummary, formatConditionContext, formatDirectModificationContext } from "@/lib/agent/context";
 import { diagnoseFailure, repair } from "@/lib/agent/generate";
 import { getOwnerId } from "@/lib/auth";
 import { getProject } from "@/lib/projects";
@@ -106,7 +106,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   if (!project) return Response.json({ error: "项目不存在" }, { status: 404 });
   const condition: FeedbackCondition | null = candidate.condition_id ? (getFeedbackCondition(candidate.condition_id) ?? null) : null;
   const baseReport = candidate.base_version_id ? (getVersionChecks(candidate.base_version_id).report ?? null) : null;
-  const conditionFlows = condition?.flows ?? [];
+  const conditionFlows = condition?.mode === "condition" ? condition.flows : [];
   const annotated = markHistoricalFailures(report, baseReport);
   const relevantFailed = annotated.checks.filter((check) => check.status === "failed" && !check.waived && !check.historical);
   if (!relevantFailed.length) {
@@ -179,13 +179,13 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       .map((item) => item.report as VerificationReport);
     const sameFailure = earlierReports.some((previous) => failureSignature(previous) === failureSignature(report));
     const ledger = buildAttemptLedger(run.project_id, { limit: 3 });
-    const conditionLine = condition
+    const conditionLine = condition && condition.mode === "condition"
       ? `目标条件满足 ${conditionProgress(conditionFlows, report).passed}/${conditionProgress(conditionFlows, report).total} 项（修改前 ${condition.baseline_passed}/${condition.baseline_total}）。`
       : "";
     const tried = ledger
       ? ledger.split("\n").filter((line) => line.startsWith("尝试")).map((line) => line.split("｜").slice(0, 4).join("｜")).slice(-3).join("；")
       : "";
-    const message = `自动验收连续 ${candidate.attempt + 1} 次未通过，已保留当前版本。可点击「人工验证并保存」保留当前候选并手动走查。${sameFailure ? "修复后仍是相同的失败，可能不是应用问题，请手动验证并关闭误报项或继续反馈。" : ""}${conditionLine}${tried ? `已尝试：${tried}。` : ""}${failureSummary}${condition ? "如仍无法确认，请手动验证并关闭误报项，或补充具体现象。" : ""}`.slice(0, 1200);
+    const message = `自动验收连续 ${candidate.attempt + 1} 次未通过，已保留当前版本。可点击「人工验证并保存」保留当前候选并手动走查。${sameFailure ? "修复后仍是相同的失败，可能不是应用问题，请手动验证并关闭误报项或继续反馈。" : ""}${conditionLine}${tried ? `已尝试：${tried}。` : ""}${failureSummary}${condition?.mode === "condition" ? "如仍无法确认，请手动验证并关闭误报项，或补充具体现象。" : ""}`.slice(0, 1200);
     failRun(runId, message);
     return Response.json({ error: message, final: true }, { status: 422 });
   }
@@ -196,16 +196,18 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   return sse(async (emit) => {
     try {
       emit("run", { id: runId });
-      const condProgress = condition ? conditionProgress(conditionFlows, report) : null;
+      const condProgress = condition && condition.mode === "condition" ? conditionProgress(conditionFlows, report) : null;
       const conditionContext = condition
-        ? formatConditionContext({
-          flows: conditionFlows,
-          baselinePassed: condition.baseline_passed,
-          baselineTotal: condition.baseline_total,
-          currentPassed: condProgress?.passed ?? null,
-          currentTotal: condProgress?.total ?? null,
-          failureSummary: conditionFailureSummary(relevantReport, conditionFlows, 700),
-        })
+        ? condition.mode === "direct"
+          ? formatDirectModificationContext(condition.instruction, condition.direct_summary)
+          : formatConditionContext({
+            flows: conditionFlows,
+            baselinePassed: condition.baseline_passed,
+            baselineTotal: condition.baseline_total,
+            currentPassed: condProgress?.passed ?? null,
+            currentTotal: condProgress?.total ?? null,
+            failureSummary: conditionFailureSummary(relevantReport, conditionFlows, 700),
+          })
         : undefined;
       let diagnosis = candidate.diagnosis || undefined;
       if (nextAttempt === 1) {

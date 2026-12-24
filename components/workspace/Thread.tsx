@@ -289,6 +289,7 @@ export default function Thread({
                     currentVersionId={currentVersionId}
                     onViewVersion={onViewVersion}
                     onRequestRollback={onRequestRollback}
+                    onStartManualVerify={onStartManualVerify}
                   />
                 </div>
               }

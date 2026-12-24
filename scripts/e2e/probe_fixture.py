@@ -67,6 +67,19 @@ HIDDEN_SELECT_HTML = """<!DOCTYPE html><html><head><meta charset="utf-8"><title>
 </div></body></html>"""
 
 
+def overflow_html(fixed=False):
+    return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>按钮溢出</title>
+<style>
+*{{box-sizing:border-box}}
+.btn{{padding:7px 12px;font-size:13px;border:1px solid #f0b3b3;border-radius:8px;background:#fff;color:#d92b2b}}
+.qty{{display:flex;align-items:center;gap:6px}}
+.qty button{{width:26px;height:26px;border:1px solid #cfd8e3;border-radius:6px;padding:7px 12px;font-size:13px;line-height:1}}
+{' .qty .btn.danger { width: auto; height: auto; }' if fixed else ''}
+</style></head><body>
+<div class="qty"><button type="button">-</button><span>1</span><button type="button">+</button><button type="button" class="btn danger">删除</button></div>
+</body></html>"""
+
+
 def inject(html):
     result = subprocess.run(NODE, input=html, capture_output=True, text=True, cwd=ROOT, check=True)
     return result.stdout
@@ -146,7 +159,18 @@ def test_fill_type_mismatch_is_verifier(browser):
     assert "匹配 " in result.get("actual", ""), result
 
 
+def test_no_overflow_detects_overflow(browser):
+    steps = [{"act": "expectNoOverflow", "desc": "删除按钮文字不超出边框", "target": {"css": ".qty .btn.danger"}}]
+    failed = run_steps(browser, overflow_html(False), steps)
+    assert failed.get("ok") is False, failed
+    assert failed.get("code") == "assertion", failed
+    assert "超出边界" in failed.get("message", ""), failed
+    passed = run_steps(browser, overflow_html(True), steps)
+    assert passed.get("ok") is True, passed
+
+
 TESTS = [
+    ("no-overflow-assertion", test_no_overflow_detects_overflow),
     ("label-fill-and-select", test_label_fill_and_select),
     ("aria-label-and-option-text", test_aria_label_and_option_text),
     ("hidden-select-not-masked-by-wrapper", test_hidden_select_not_masked_by_wrapper),

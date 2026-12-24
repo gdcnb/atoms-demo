@@ -1,6 +1,6 @@
 import { headers } from "next/headers";
 import { compileAcceptance, removedFlowSummary } from "@/lib/agent/acceptance";
-import { buildAttemptLedger, buildDraftContext, conditionFailureSummary, formatConditionContext } from "@/lib/agent/context";
+import { buildAttemptLedger, buildDraftContext, conditionFailureSummary, formatConditionContext, formatDirectModificationContext } from "@/lib/agent/context";
 import { fix, generate, modify } from "@/lib/agent/generate";
 import { plan, type PlanStep } from "@/lib/agent/plan";
 import { getOwnerId } from "@/lib/auth";
@@ -74,7 +74,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       }
       const conditionId = typeof body?.conditionId === "string" ? body.conditionId : "";
       condition = conditionId ? getFeedbackCondition(conditionId) ?? null : getFeedbackConditionByRun(continueRunId) ?? null;
-      if (!condition || condition.run_id !== continueRunId || !condition.baseline_report) {
+      if (!condition || condition.run_id !== continueRunId || (condition.mode !== "direct" && !condition.baseline_report)) {
         return Response.json({ error: "当前版本的问题尚未确认，请重新发送反馈" }, { status: 409 });
       }
       if (!prompt) prompt = condition.instruction.slice(0, MAX_PROMPT);
@@ -172,15 +172,20 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           succeedRun(runId);
           emit("plan", { steps });
         } else {
-          const conditionFlows = condition?.flows ?? [];
+          const conditionFlows = condition?.mode === "condition" ? condition.flows : [];
           const conditionContext = condition
-            ? formatConditionContext({
-              flows: conditionFlows,
-              baselinePassed: condition.baseline_passed,
-              baselineTotal: condition.baseline_total,
-              failureSummary: conditionFailureSummary(condition.baseline_report, conditionFlows, 700),
-            })
+            ? condition.mode === "direct"
+              ? formatDirectModificationContext(prompt, condition.direct_summary)
+              : formatConditionContext({
+                flows: conditionFlows,
+                baselinePassed: condition.baseline_passed,
+                baselineTotal: condition.baseline_total,
+                failureSummary: conditionFailureSummary(condition.baseline_report, conditionFlows, 700),
+              })
             : undefined;
+          if (condition?.mode === "direct") {
+            emit("step", { text: "无法自动生成核对条件，直接按你的描述修改（保留已有功能回归检查）" });
+          }
           const ledger = kind === "modify" && condition ? buildAttemptLedger(id, { limit: 5 }) : undefined;
           const recentPlan = kind === "modify" ? planText(data) : undefined;
           const produced = kind === "modify"

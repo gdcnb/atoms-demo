@@ -24,7 +24,7 @@ import type {
 } from "./workspace/types";
 import { cn } from "./workspace/utils";
 import { verifyCandidate } from "@/lib/verify/runner";
-import { conditionProgress, hasNewBreakage, hasRegressionFailure, type VerificationCheck, type VerificationReport } from "@/lib/verify/spec";
+import { conditionProgress, hasNewBreakage, hasRegressionFailure, type AcceptanceFlow, type VerificationCheck, type VerificationReport } from "@/lib/verify/spec";
 
 type OnEvent = (event: string, data: Record<string, unknown>) => void;
 
@@ -552,6 +552,8 @@ export default function Workspace() {
       // 没有条件/旧流程时保持原来的保存与回归门禁
       const conditionFlows = candidate.flows.filter((flow) => flow.source === "requested");
       const hasCondition = candidate.kind === "modify" && Boolean(candidate.conditionId) && conditionFlows.length > 0;
+      // 直接修改模式：有 conditionId 但没有 requested 条件流程（样式/视觉等无法自动核对）
+      const isDirect = candidate.kind === "modify" && Boolean(candidate.conditionId) && conditionFlows.length === 0;
       let conditionImproved = false;
       let conditionComplete = false;
       let newBreakage = false;
@@ -560,13 +562,17 @@ export default function Workspace() {
         conditionImproved = progress.passed > (candidate.baselinePassed ?? 0);
         conditionComplete = progress.complete;
         newBreakage = hasNewBreakage(report, candidate.flows, candidate.baseReport ?? null);
+      } else if (isDirect) {
+        newBreakage = hasNewBreakage(report, candidate.flows, candidate.baseReport ?? null);
       }
-      const regressionFailed = !hasCondition && report.verdict === "partial"
+      const regressionFailed = !hasCondition && !isDirect && report.verdict === "partial"
         && (candidate.kind === "modify" || candidate.kind === "fix")
         && hasRegressionFailure(report, candidate.flows);
       const shouldSave = hasCondition
         ? !report.incomplete && !newBreakage && (conditionComplete || conditionImproved)
-        : report.verdict !== "blocked" && !regressionFailed;
+        : isDirect
+          ? !report.incomplete && !newBreakage
+          : report.verdict !== "blocked" && !regressionFailed;
       if (shouldSave) {
         const res = await fetch(`/api/runs/${candidate.runId}/accept`, {
           method: "POST",
@@ -764,7 +770,8 @@ export default function Workspace() {
     return failure;
   }
 
-  // 修改前先编译并验证反馈条件：确认当前版本确实不满足才进入代码生成；否则不改代码、留下具体问题
+  // 修改前先判断反馈类型：可自动核对的条件先在当前版本跑基线；样式/视觉等具体但无法自动核对的
+  // 反馈直接修改；同一版本已追问/条件已满足仍未改代码时不再拦截，自动降级为直接修改。
   async function runModifyWithCondition(id: string, text: string): Promise<string> {
     setBusy(true);
     setChars(0);
@@ -785,7 +792,7 @@ export default function Workspace() {
     setManualSavingId(null);
     setManualSavingRunId(null);
     setActiveKind("modify");
-    setSteps([{ title: "正在确认当前版本的问题", status: "running" }]);
+    setSteps([{ title: "正在判断这条反馈如何修改", status: "running" }]);
     const controller = new AbortController();
     verifyAbort.current = controller;
     try {
@@ -802,7 +809,7 @@ export default function Workspace() {
         refresh();
         return "已停止生成";
       }
-      if (!res.ok || !prep?.flows || !prep?.conditionId) {
+      if (!res.ok || !prep?.conditionId || !Array.isArray(prep.flows)) {
         const message = prep?.error || "无法确认当前版本的问题，请补充更具体的信息";
         await open(id);
         setNotice(message);
@@ -812,89 +819,146 @@ export default function Workspace() {
       }
       activeRunIdRef.current = prep.runId;
       setRunId(prep.runId);
-      setLiveVerification({ status: "running", progress: [], note: "正在确认当前版本是否确实存在问题…" });
-      let abortReject: ((error: Error) => void) | null = null;
-      const aborted = new Promise<never>((_, reject) => { abortReject = reject; });
-      const onAbort = () => abortReject?.(new Error("已停止验收"));
-      controller.signal.addEventListener("abort", onAbort, { once: true });
-      let baseline: VerificationReport;
-      try {
-        baseline = await Promise.race([
-          verifyCandidate({
-            html: prep.checkHtml,
-            flows: prep.flows,
-            projectData: appData.current,
-            focusFlowIds: prep.flows.map((flow: { id: string }) => flow.id),
-            conditionOnly: true,
-            signal: controller.signal,
-            onStop: () => {
-              verifyAbort.current?.abort();
-              void cancelActiveRun(prep.runId);
-            },
-            onProgress: (p) => {
-              const check = checkFromProgress(p);
-              setLiveVerification((prev) => {
-                if (!prev) return { status: "running", progress: [check], note: "正在确认当前版本是否确实存在问题…" };
-                const index = prev.progress.findIndex((x) => x.id === check.id);
-                const progress = index >= 0 ? prev.progress.map((x, i) => (i === index ? check : x)) : [...prev.progress, check];
-                return { ...prev, progress, note: "正在确认当前版本是否确实存在问题…" };
-              });
-            },
-          }),
-          aborted,
-        ]);
-      } catch (e) {
-        controller.signal.removeEventListener("abort", onAbort);
-        if (controller.signal.aborted) {
+      // 复用同一个 run：不重复写入用户消息
+      const startModify = async () => {
+        setLiveVerification(null);
+        verifyAbort.current = null;
+        return run(id, { kind: "modify", prompt: text, continueRunId: prep.runId, conditionId: prep.conditionId }, undefined, { userText: text });
+      };
+      if (prep.mode === "direct" || prep.flows.length === 0) {
+        return await startModify();
+      }
+      let flows = prep.flows as AcceptanceFlow[];
+      let retried = false;
+      for (let round = 0; round < 2; round++) {
+        const roundController = new AbortController();
+        verifyAbort.current = roundController;
+        setLiveVerification({ status: "running", progress: [], note: "正在确认当前版本是否确实存在问题…" });
+        let abortReject: ((error: Error) => void) | null = null;
+        const aborted = new Promise<never>((_, reject) => { abortReject = reject; });
+        const onAbort = () => abortReject?.(new Error("已停止验收"));
+        roundController.signal.addEventListener("abort", onAbort, { once: true });
+        let baseline: VerificationReport;
+        try {
+          baseline = await Promise.race([
+            verifyCandidate({
+              html: prep.checkHtml,
+              flows,
+              projectData: appData.current,
+              focusFlowIds: flows.map((flow) => flow.id),
+              conditionOnly: true,
+              signal: roundController.signal,
+              onStop: () => {
+                verifyAbort.current?.abort();
+                void cancelActiveRun(prep.runId);
+              },
+              onProgress: (p) => {
+                const check = checkFromProgress(p);
+                setLiveVerification((prev) => {
+                  if (!prev) return { status: "running", progress: [check], note: "正在确认当前版本是否确实存在问题…" };
+                  const index = prev.progress.findIndex((x) => x.id === check.id);
+                  const progress = index >= 0 ? prev.progress.map((x, i) => (i === index ? check : x)) : [...prev.progress, check];
+                  return { ...prev, progress, note: "正在确认当前版本是否确实存在问题…" };
+                });
+              },
+            }),
+            aborted,
+          ]);
+        } catch (e) {
+          roundController.signal.removeEventListener("abort", onAbort);
+          if (roundController.signal.aborted) {
+            await cancelActiveRun(prep.runId);
+            await open(id);
+            setBusy(false);
+            refresh();
+            return "已停止生成";
+          }
+          // 自动核对自身异常时也不能把修改卡死：转成直接修改继续
+          const reason = e instanceof Error ? e.message : "确认当前版本问题失败";
+          const fallback = await fetch(`/api/runs/${prep.runId}/condition`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ conditionId: prep.conditionId, fallbackDirect: true, reason }),
+          }).then((r) => r.json()).catch(() => null);
+          if (fallback?.direct) return await startModify();
+          await open(id);
+          setNotice(reason);
+          setBusy(false);
+          refresh();
+          return reason;
+        } finally {
+          roundController.signal.removeEventListener("abort", onAbort);
+        }
+        if (roundController.signal.aborted) {
           await cancelActiveRun(prep.runId);
           await open(id);
           setBusy(false);
           refresh();
           return "已停止生成";
         }
-        const message = e instanceof Error ? e.message : "确认当前版本问题失败";
+        setLiveVerification({
+          status: baseline.verdict === "blocked" ? "failed" : "partial",
+          progress: baseline.checks,
+          report: baseline,
+          note: "正在确认当前版本是否确实存在问题…",
+        });
+        let confirm: Response;
+        let confirmed: Record<string, unknown> | null;
+        try {
+          confirm = await fetch(`/api/runs/${prep.runId}/condition`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ conditionId: prep.conditionId, report: baseline, retried }),
+          });
+          confirmed = await confirm.json().catch(() => null);
+        } catch {
+          if (roundController.signal.aborted) {
+            await cancelActiveRun(prep.runId);
+            await open(id);
+            setBusy(false);
+            refresh();
+            return "已停止生成";
+          }
+          const message = "确认当前版本问题失败";
+          await open(id);
+          setNotice(message);
+          setBusy(false);
+          refresh();
+          return message;
+        }
+        if (roundController.signal.aborted) {
+          await cancelActiveRun(prep.runId);
+          await open(id);
+          setBusy(false);
+          refresh();
+          return "已停止生成";
+        }
+        if (confirm.ok && confirmed?.proceed) {
+          const progress = confirmed.progress as { passed: number; total: number } | undefined;
+          setSteps([{ title: `当前版本确实存在问题（${progress?.passed ?? 0}/${progress?.total ?? "?"} 项满足），开始修改`, status: "running" }]);
+          return await startModify();
+        }
+        if (confirmed?.direct) {
+          return await startModify();
+        }
+        if (confirmed?.retryBaseline && Array.isArray(confirmed.flows) && confirmed.flows.length) {
+          flows = confirmed.flows as AcceptanceFlow[];
+          retried = true;
+          continue;
+        }
+        const message = String(confirmed?.error || confirmed?.message || "当前版本无法确认这条反馈，请补充更具体的信息或人工确认");
         await open(id);
         setNotice(message);
         setBusy(false);
         refresh();
         return message;
-      } finally {
-        controller.signal.removeEventListener("abort", onAbort);
       }
-      if (controller.signal.aborted) {
-        await cancelActiveRun(prep.runId);
-        await open(id);
-        setBusy(false);
-        refresh();
-        return "已停止生成";
-      }
-      setLiveVerification({
-        status: baseline.verdict === "blocked" ? "failed" : "partial",
-        progress: baseline.checks,
-        report: baseline,
-        note: "正在确认当前版本是否确实存在问题…",
-      });
-      const confirm = await fetch(`/api/runs/${prep.runId}/condition`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ conditionId: prep.conditionId, report: baseline }),
-      });
-      const confirmed = await confirm.json().catch(() => null);
-      if (!confirm.ok || !confirmed?.proceed) {
-        const message = confirmed?.error || confirmed?.message || "当前版本无法确认这条反馈，请补充更具体的信息或人工确认";
-        await open(id);
-        setNotice(message);
-        setBusy(false);
-        refresh();
-        return message;
-      }
-      const progress = confirmed.progress as { passed: number; total: number } | undefined;
-      setSteps([{ title: `当前版本确实存在问题（${progress?.passed ?? 0}/${progress?.total ?? "?"} 项满足），开始修改`, status: "running" }]);
-      setLiveVerification(null);
-      verifyAbort.current = null;
-      // 复用同一个 run：不重复写入用户消息，条件基线已确认
-      const failure = await run(id, { kind: "modify", prompt: text, continueRunId: prep.runId, conditionId: prep.conditionId }, undefined, { userText: text });
-      return failure;
+      const message = "当前版本无法确认这条反馈，请重试";
+      await open(id);
+      setNotice(message);
+      setBusy(false);
+      refresh();
+      return message;
     } catch (e) {
       if (controller.signal.aborted) {
         await open(id);

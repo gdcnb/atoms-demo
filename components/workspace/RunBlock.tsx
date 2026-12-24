@@ -267,15 +267,30 @@ export default function RunBlock({
           </span>
           {steps.length > 0 && <span className="shrink-0 text-xs font-normal text-faint">{steps.length} 步</span>}
         </button>
-        <button
-          type="button"
-          onClick={() => setOpen((v) => !v)}
-          aria-label={open ? "收起执行过程" : "展开执行过程"}
-          className="inline-flex shrink-0 items-center gap-0.5 rounded-lg px-1.5 py-1 text-xs text-faint transition hover:bg-subtle hover:text-ink"
-        >
-          {open ? "收起" : "展开"}
-          {open ? <ChevronUp size={13} aria-hidden="true" /> : <ChevronDown size={13} aria-hidden="true" />}
-        </button>
+        <div className="flex shrink-0 items-center gap-1">
+          {running && onStartManualVerify && (
+            <button
+              type="button"
+              onClick={onStartManualVerify}
+              data-manual-verify="1"
+              data-manual-verify-card="1"
+              aria-label="切换到人工验证"
+              title="停止自动验收并保存为人工验证版本，由你手动走查"
+              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-brand/25 bg-white px-2 py-1 text-[11px] font-medium text-brand transition hover:bg-brand-soft"
+            >
+              人工验证
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setOpen((v) => !v)}
+            aria-label={open ? "收起执行过程" : "展开执行过程"}
+            className="inline-flex shrink-0 items-center gap-0.5 rounded-lg px-1.5 py-1 text-xs text-faint transition hover:bg-subtle hover:text-ink"
+          >
+            {open ? "收起" : "展开"}
+            {open ? <ChevronUp size={13} aria-hidden="true" /> : <ChevronDown size={13} aria-hidden="true" />}
+          </button>
+        </div>
       </div>
 
       {open && (
@@ -294,7 +309,6 @@ export default function RunBlock({
           onFixIssues={shownVerification.status !== "passed" ? onFixIssues : undefined}
           onWaiveCheck={onWaiveCheck}
           onManualVerify={onManualVerify}
-          onStartManualVerify={onStartManualVerify}
           waivingId={waivingCheckId}
           onStop={running ? onStop : undefined}
         />

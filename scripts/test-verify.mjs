@@ -131,6 +131,20 @@ test("步骤描述可读", () => {
   assert.equal(describeStep({ act: "click", target: { text: "添加" } }), "点击「添加」");
   assert.equal(describeStep({ act: "reload" }), "刷新页面");
   assert.match(describeStep({ act: "expectText", contains: "已保存" }), /已保存/);
+  assert.match(describeStep({ act: "expectNoOverflow", target: { css: ".qty .btn" }, desc: "删除按钮文字不超出边框" }), /不超出边框/);
+  assert.match(describeStep({ act: "expectNoOverflow", target: { text: "删除" } }), /「删除」.*不超出边框/);
+});
+
+test("expectNoOverflow 步骤校验与保留流程签名", () => {
+  const normalized = normalizeFlows([{
+    id: "overflow",
+    title: "删除按钮不溢出",
+    steps: [{ act: "expectNoOverflow", desc: "删除按钮文字不超出边框", target: { css: ".qty .btn.danger" } }],
+  }]);
+  assert.ok("flows" in normalized, JSON.stringify(normalized));
+  assert.equal(normalized.flows[0].steps[0].act, "expectNoOverflow");
+  const missing = normalizeFlows([{ id: "overflow", title: "缺目标", steps: [{ act: "expectNoOverflow", desc: "x" }] }]);
+  assert.ok("error" in missing);
 });
 
 const orderFlow = () => ({

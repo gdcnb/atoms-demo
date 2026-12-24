@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS feedback_conditions (
   base_version_id TEXT, base_candidate_id TEXT, instruction TEXT NOT NULL,
   flows TEXT NOT NULL DEFAULT '[]', baseline_report TEXT,
   baseline_passed INTEGER NOT NULL DEFAULT 0, baseline_total INTEGER NOT NULL DEFAULT 0,
+  mode TEXT NOT NULL DEFAULT 'condition', direct_summary TEXT,
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS feedback_conditions_run ON feedback_conditions(run_id, created_at);
 `;
@@ -95,6 +96,8 @@ export function getDb() {
     ] as const) ensureColumn(db, "candidates", column, ddl);
     ensureColumn(db, "usage_log", "model", "TEXT");
     ensureColumn(db, "usage_log", "tier", "TEXT");
+    ensureColumn(db, "feedback_conditions", "mode", "TEXT NOT NULL DEFAULT 'condition'");
+    ensureColumn(db, "feedback_conditions", "direct_summary", "TEXT");
     globalForDb.db = db;
   }
   return globalForDb.db;

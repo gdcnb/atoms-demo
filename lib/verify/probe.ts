@@ -374,6 +374,7 @@ const SCRIPT = `(() => {
     if (step.act === "expectCount") return (t || "页面内容") + "符合预期数量";
     if (step.act === "expectValue") return "输入框保留期望的内容「" + shortenText(step.contains, 18) + "」";
     if (step.act === "expectNonEmpty") return (t || "该区域") + "里有实际文字内容";
+    if (step.act === "expectNoOverflow") return (t || "该元素") + "里的文字不超出边框";
     if (step.act === "reload") return "刷新页面";
     return "验收步骤";
   };
@@ -864,7 +865,7 @@ const SCRIPT = `(() => {
     var assertionsTotal = 0;
     for (var ai = 0; ai < steps.length; ai++) {
       var aact = steps[ai] && steps[ai].act;
-      if (aact === "expectVisible" || aact === "expectHidden" || aact === "expectText" || aact === "expectCount" || aact === "expectValue" || aact === "expectNonEmpty") assertionsTotal++;
+      if (aact === "expectVisible" || aact === "expectHidden" || aact === "expectText" || aact === "expectCount" || aact === "expectValue" || aact === "expectNonEmpty" || aact === "expectNoOverflow") assertionsTotal++;
     }
     var assertionsPassed = 0;
     // 断言不改变页面状态：继续执行后面的断言，把同一流程里所有未通过项一次报全，
@@ -922,7 +923,7 @@ const SCRIPT = `(() => {
       var humanName = targetHumanName(target);
       var stepLabel = humanStepLabel(step, humanName);
       var stepFailuresBefore = failures.length;
-      var isAssertionStep = act === "expectVisible" || act === "expectHidden" || act === "expectText" || act === "expectCount" || act === "expectValue" || act === "expectNonEmpty";
+      var isAssertionStep = act === "expectVisible" || act === "expectHidden" || act === "expectText" || act === "expectCount" || act === "expectValue" || act === "expectNonEmpty" || act === "expectNoOverflow";
       try {
         if (errors.length) {
           return stopWith(i, "操作前页面已出现报错", "app-error", "", errors.slice(-3), [{ kind: "page", label: "页面已出现脚本报错" }], stepLabel);
@@ -1102,6 +1103,36 @@ const SCRIPT = `(() => {
               neSpecs,
               stepLabel
             );
+          }
+        } else if (act === "expectNoOverflow") {
+          var nof = await poll(function () {
+            var e = findVisible(target);
+            if (!e) return { ok: false, missing: true };
+            var cw = e.clientWidth, ch = e.clientHeight;
+            var sw = e.scrollWidth, sh = e.scrollHeight;
+            return { ok: sw <= cw + 1 && sh <= ch + 1, missing: false, el: e, cw: cw, ch: ch, sw: sw, sh: sh };
+          }, 6000);
+          if (!nof.ok) {
+            if (nof.missing) {
+              var missNof = suspectTarget(target, rawName);
+              pushFailure(
+                i,
+                "找不到要检查是否溢出的" + (humanName || "元素"),
+                missNof ? "verifier" : "target",
+                matchStats(target) + "；页面文字：" + visibleText().slice(0, 360),
+                similarSpec(target, rawName, false, humanName, readyNote),
+                stepLabel
+              );
+            } else {
+              pushFailure(
+                i,
+                (humanName || "目标元素") + "里的文字或内容超出边界（内容溢出）",
+                "assertion",
+                "可视区域 " + nof.cw + "×" + nof.ch + "px，内容实际需要 " + nof.sw + "×" + nof.sh + "px",
+                [{ el: nof.el, kind: "target", label: "文字超出这个元素的边框" }],
+                stepLabel
+              );
+            }
           }
         } else if (act === "expectValue") {
           var wantVal = norm(step.contains);
