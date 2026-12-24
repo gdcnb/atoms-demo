@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>预算记录</title>
+<style>
+  body{margin:0;padding:16px;font-family:system-ui,-apple-system,"PingFang SC",sans-serif;background:#f5f7fb;color:#222}
+  h1{font-size:20px;margin:0 0 8px}
+  #status{color:#64748b;font-size:14px;margin:0 0 12px}
+  .row{display:flex;gap:8px}
+  input{flex:1;padding:10px;font-size:15px;border:1px solid #ccc;border-radius:8px}
+  button{padding:10px 16px;font-size:15px;border:0;border-radius:8px;background:#0ea5e9;color:#fff}
+  li{padding:6px 0;list-style:none}
+  ul{padding:0;margin:12px 0 0}
+</style>
+</head>
+<body>
+<h1>预算记录</h1>
+<p id="status">加载中…</p>
+<div class="row">
+  <input id="itemInput" placeholder="支出名称">
+  <button id="addItem" type="button">添加一笔</button>
+</div>
+<ul id="itemList"></ul>
+<script>
+  const listEl = document.getElementById("itemList");
+  const statusEl = document.getElementById("status");
+  const inputEl = document.getElementById("itemInput");
+  let items = [];
+
+  function render() {
+    listEl.innerHTML = "";
+    items.forEach((item) => {
+      const li = document.createElement("li");
+      li.textContent = item.name + " ¥" + (item.amount || 0);
+      listEl.appendChild(li);
+    });
+    statusEl.textContent = "共 " + items.length + " 笔";
+  }
+
+  async function load() {
+    const saved = await window.appStorage.get("budget_items");
+    items = saved.map((item) => ({ name: item.name, amount: item.amount || 0 }));
+    render();
+  }
+
+  async function save() {
+    await window.appStorage.set("budget_items", { records: items });
+  }
+
+  document.getElementById("addItem").addEventListener("click", async () => {
+    const value = inputEl.value.trim();
+    if (!value) return;
+    items.push({ name: value, amount: 0 });
+    render();
+    try { await save(); } catch (e) {}
+    inputEl.value = "";
+  });
+
+  load().catch((error) => {
+    statusEl.textContent = "加载失败";
+    throw error;
+  });
+</script>
+</body>
+</html>

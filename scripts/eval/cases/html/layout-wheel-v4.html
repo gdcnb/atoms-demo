@@ -1,0 +1,545 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>幸运大转盘</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: linear-gradient(160deg, #1b1f4b 0%, #2d2a6e 45%, #4a1f6b 100%);
+    color: #fff;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 20px 14px 40px;
+  }
+  h1 {
+    font-size: 22px;
+    margin: 6px 0 2px;
+    letter-spacing: 2px;
+    text-shadow: 0 2px 10px rgba(255, 190, 80, .5);
+  }
+  .sub { font-size: 12px; color: #cfc9ff; margin-bottom: 14px; }
+
+  .wheel-wrap {
+    position: relative;
+    width: min(88vw, 340px);
+    height: min(88vw, 340px);
+    margin: 6px 0 10px;
+  }
+  .wheel-ring {
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    background: radial-gradient(circle at 50% 40%, #ffe27a, #f6a623 55%, #b45a12 100%);
+    box-shadow: 0 0 0 6px #6d3a0d, 0 14px 36px rgba(0,0,0,.5), inset 0 0 18px rgba(0,0,0,.35);
+    padding: 10px;
+    overflow: hidden;
+  }
+  .wheel {
+    width: 100%;
+    height: 100%;
+    border-radius: 50%;
+    position: relative;
+    transform: rotate(0deg);
+    transition: transform 4.6s cubic-bezier(.15,.72,.14,1);
+    will-change: transform;
+    overflow: hidden;
+  }
+  .sector {
+    position: absolute;
+    inset: 0;
+    /* 每块扇区是一个从圆心出发、指向正上方（12点）的三角形，
+       通过 rotate 旋转到对应角度，中心线正好落在扇区中线上 */
+    clip-path: polygon(50% 50%, 0 0, 100% 0);
+    transform-origin: 50% 50%;
+  }
+  .sector .sector-label {
+    position: absolute;
+    left: 50%;
+    top: 7%;
+    width: 44%;
+    transform: translateX(-50%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    font-size: 11px;
+    font-weight: 700;
+    color: #3a1a00;
+    line-height: 1.15;
+    text-shadow: 0 1px 0 rgba(255,255,255,.55);
+    word-break: break-all;
+    overflow-wrap: anywhere;
+    pointer-events: none;
+  }
+  .sector .sector-label span {
+    display: block;
+    width: 100%;
+  }
+=======
+  .sector.light { background: #fff7cc; }
+  .sector.dark { background: #ffe08a; }
+  .hub {
+    position: absolute;
+    top: 50%; left: 50%;
+    width: 22%; height: 22%;
+    transform: translate(-50%, -50%);
+    border-radius: 50%;
+    background: radial-gradient(circle at 40% 35%, #fff, #ffd257 55%, #e08b1c);
+    box-shadow: 0 4px 14px rgba(0,0,0,.45), inset 0 0 0 3px #fff8d6;
+    z-index: 3;
+  }
+  .pointer {
+    position: absolute;
+    top: -4px; left: 50%;
+    transform: translateX(-50%);
+    width: 0; height: 0;
+    border-left: 15px solid transparent;
+    border-right: 15px solid transparent;
+    border-top: 34px solid #ff3d71;
+    filter: drop-shadow(0 3px 6px rgba(0,0,0,.55));
+    z-index: 5;
+  }
+  .pointer::after {
+    content: "";
+    position: absolute;
+    top: -22px; left: -11px;
+    width: 22px; height: 22px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 35% 30%, #fff, #ff3d71 70%);
+    box-shadow: 0 2px 8px rgba(0,0,0,.5);
+  }
+
+  .btn-spin {
+    margin-top: 4px;
+    padding: 14px 46px;
+    font-size: 18px;
+    font-weight: 800;
+    letter-spacing: 3px;
+    color: #6b2b00;
+    border: none;
+    border-radius: 999px;
+    background: linear-gradient(180deg, #ffe476, #ffb41e 60%, #e58b00);
+    box-shadow: 0 6px 0 #a85f00, 0 10px 22px rgba(0,0,0,.4);
+    cursor: pointer;
+    transition: transform .1s, box-shadow .1s, filter .2s;
+  }
+  .btn-spin:active:not(:disabled) { transform: translateY(4px); box-shadow: 0 2px 0 #a85f00, 0 6px 14px rgba(0,0,0,.4); }
+  .btn-spin:disabled { filter: grayscale(.35) brightness(.85); cursor: not-allowed; }
+
+  .result-line {
+    margin-top: 14px;
+    min-height: 22px;
+    font-size: 14px;
+    color: #ffe9a8;
+    text-align: center;
+  }
+
+  .panel {
+    width: min(96vw, 420px);
+    margin-top: 22px;
+    background: rgba(255,255,255,.08);
+    border: 1px solid rgba(255,255,255,.18);
+    border-radius: 16px;
+    padding: 14px;
+    backdrop-filter: blur(6px);
+  }
+  .panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 10px;
+  }
+  .panel-head h2 { font-size: 15px; margin: 0; font-weight: 700; }
+  .count { font-size: 12px; color: #cfc9ff; }
+  .btn-clear {
+    padding: 7px 14px;
+    font-size: 12px;
+    border-radius: 999px;
+    border: 1px solid rgba(255,255,255,.35);
+    background: rgba(255,255,255,.1);
+    color: #fff;
+    cursor: pointer;
+  }
+  .btn-clear:hover { background: rgba(255,255,255,.2); }
+  .btn-clear:disabled { opacity: .45; cursor: not-allowed; }
+
+  .record-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    max-height: 280px;
+    overflow-y: auto;
+  }
+  .record-list li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: rgba(255,255,255,.07);
+    margin-bottom: 8px;
+    font-size: 13px;
+    animation: slideIn .28s ease;
+  }
+  @keyframes slideIn { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+  .rec-prize { font-weight: 700; color: #ffe07a; min-width: 0; word-break: break-all; }
+  .rec-time { font-size: 12px; color: #b9b2e6; white-space: nowrap; }
+  .empty {
+    text-align: center;
+    color: #b9b2e6;
+    font-size: 13px;
+    padding: 22px 0;
+    border: 1px dashed rgba(255,255,255,.22);
+    border-radius: 12px;
+  }
+  .loading { text-align: center; color: #cfc9ff; font-size: 13px; padding: 18px 0; }
+
+  .modal-mask {
+    position: fixed;
+    inset: 0;
+    background: rgba(8, 6, 28, .68);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    z-index: 50;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .22s;
+  }
+  .modal-mask.show { opacity: 1; pointer-events: auto; }
+  .modal {
+    width: min(90vw, 320px);
+    background: linear-gradient(170deg, #2b2a72, #492071);
+    border: 1px solid rgba(255,255,255,.25);
+    border-radius: 18px;
+    padding: 24px 20px 20px;
+    text-align: center;
+    box-shadow: 0 20px 50px rgba(0,0,0,.55);
+    transform: scale(.9);
+    transition: transform .22s;
+  }
+  .modal-mask.show .modal { transform: scale(1); }
+  .modal .emoji { font-size: 44px; }
+  .modal .title { font-size: 15px; color: #cfc9ff; margin-top: 6px; }
+  .modal .prize {
+    font-size: 26px;
+    font-weight: 800;
+    color: #ffd94a;
+    margin: 10px 0 18px;
+    text-shadow: 0 2px 12px rgba(255,190,60,.6);
+    word-break: break-all;
+  }
+  .btn-ok {
+    padding: 11px 34px;
+    font-size: 15px;
+    font-weight: 700;
+    border: none;
+    border-radius: 999px;
+    color: #5a2500;
+    background: linear-gradient(180deg, #ffe476, #ffb41e);
+    box-shadow: 0 4px 0 #a85f00;
+    cursor: pointer;
+  }
+  .btn-ok:active { transform: translateY(3px); box-shadow: 0 1px 0 #a85f00; }
+</style>
+</head>
+<body>
+
+<h1>幸运大转盘</h1>
+<div class="sub">点击按钮，转出你的好运气</div>
+
+<div class="wheel-wrap">
+  <div class="pointer" aria-hidden="true"></div>
+  <div class="wheel-ring">
+    <div class="wheel" id="wheel"></div>
+  </div>
+  <div class="hub" aria-hidden="true"></div>
+</div>
+
+<button class="btn-spin" id="spinBtn">开始抽奖</button>
+<div class="result-line" id="resultLine" aria-live="polite">还没有开始抽奖～</div>
+
+<section class="panel" aria-label="获奖记录">
+  <div class="panel-head">
+    <h2>获奖记录</h2>
+    <span class="count" id="countText"></span>
+    <button class="btn-clear" id="clearBtn" type="button">清空记录</button>
+  </div>
+  <div id="recordArea" aria-busy="true">
+    <div class="loading" id="loadingText">加载中…</div>
+  </div>
+</section>
+
+<div class="modal-mask" id="modalMask" role="dialog" aria-modal="true" aria-labelledby="modalPrize">
+  <div class="modal">
+    <div class="emoji" id="modalEmoji">🎉</div>
+    <div class="title">恭喜你抽中</div>
+    <div class="prize" id="modalPrize">—</div>
+    <button class="btn-ok" id="okBtn" type="button">太棒了</button>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ---------- 奖项配置 ---------- */
+  var PRIZES = [
+    { name: '一等奖\n手机', weight: 1 },
+    { name: '谢谢参与', weight: 20 },
+    { name: '二等奖\n耳机', weight: 4 },
+    { name: '优惠券\n10元', weight: 12 },
+    { name: '谢谢参与', weight: 20 },
+    { name: '三等奖\n水杯', weight: 8 },
+    { name: '再来一次', weight: 16 },
+    { name: '现金红包\n5元', weight: 7 }
+  ];
+
+  /* 数据自检：确保奖项名称与权重有效 */
+  (function normalizePrizes() {
+    for (var i = 0; i < PRIZES.length; i++) {
+      if (!PRIZES[i] || typeof PRIZES[i].name !== 'string' || !PRIZES[i].name.trim()) {
+        PRIZES[i] = { name: '神秘奖项', weight: 1 };
+      }
+      if (typeof PRIZES[i].weight !== 'number' || PRIZES[i].weight <= 0) {
+        PRIZES[i].weight = 1;
+      }
+    }
+  })();
+
+  var N = PRIZES.length;
+  var SEG = 360 / N;
+  var STORAGE_KEY = 'lucky_wheel_records_v1';
+
+  /* ---------- DOM ---------- */
+  var wheelEl = document.getElementById('wheel');
+  var spinBtn = document.getElementById('spinBtn');
+  var resultLine = document.getElementById('resultLine');
+  var recordArea = document.getElementById('recordArea');
+  var countText = document.getElementById('countText');
+  var clearBtn = document.getElementById('clearBtn');
+  var modalMask = document.getElementById('modalMask');
+  var modalPrize = document.getElementById('modalPrize');
+  var okBtn = document.getElementById('okBtn');
+
+  var rotation = 0;
+  var spinning = false;
+  var records = [];
+  var loaded = false;
+
+  /* ---------- 1. 转盘渲染 ---------- */
+  /* 每个扇区对应角度区间 [i*SEG, (i+1)*SEG)，中心为 i*SEG + SEG/2。
+     扇区图形默认指向 12 点方向（中心线在 0°），旋转 i*SEG + SEG/2 即可对齐。 */
+  function buildWheel() {
+    wheelEl.innerHTML = '';
+    for (var i = 0; i < N; i++) {
+      var sector = document.createElement('div');
+      sector.className = 'sector ' + (i % 2 === 0 ? 'light' : 'dark');
+      sector.style.transform = 'rotate(' + (i * SEG + SEG / 2) + 'deg)';
+      var label = document.createElement('div');
+      label.className = 'sector-label';
+      var lines = PRIZES[i].name.split('\n');
+      for (var k = 0; k < lines.length; k++) {
+        var lineEl = document.createElement('span');
+        lineEl.textContent = lines[k];
+        label.appendChild(lineEl);
+      }
+      sector.appendChild(label);
+      wheelEl.appendChild(sector);
+    }
+    fitLabels();
+  }
+
+  /* 根据扇区角度动态调整文字大小与位置，确保文字完整显示在扇区内不被截断 */
+  function fitLabels() {
+    var wheelW = wheelEl.clientWidth || 300;
+    var size = Math.min(12, Math.max(8, SEG * 0.34));
+    var labels = wheelEl.querySelectorAll('.sector-label');
+    for (var i = 0; i < labels.length; i++) {
+      var el = labels[i];
+      /* 扇区越窄，标签宽度与字号相应缩小，保证不超出左右边界 */
+      var maxW = Math.max(24, wheelW * 0.5 * Math.tan(Math.min(SEG, 120) * Math.PI / 360) * 1.35);
+      el.style.maxWidth = maxW + 'px';
+      el.style.fontSize = size.toFixed(1) + 'px';
+    }
+    /* 二次自适应：若文字溢出扇区，逐级缩小字号 */
+    for (var j = 0; j < labels.length; j++) {
+      var le = labels[j];
+      var fs = parseFloat(le.style.fontSize) || size;
+      var guard = 0;
+      while (le.scrollHeight > wheelW * 0.42 && fs > 7 && guard < 12) {
+        fs -= 0.6;
+        le.style.fontSize = fs.toFixed(1) + 'px';
+        guard++;
+      }
+      /* 根据内容行数微调距顶部的距离，使文字落在扇区中段 */
+      var lines = le.children.length || 1;
+      le.style.top = (5 + (1.2 - lines * 0.4) * 1.5) + '%';
+    }
+  }
+
+  /* ---------- 2. 抽奖逻辑 ---------- */
+  function pickIndex() {
+    var total = 0, i;
+    for (i = 0; i < N; i++) total += PRIZES[i].weight;
+    var r = Math.random() * total;
+    for (i = 0; i < N; i++) {
+      r -= PRIZES[i].weight;
+      if (r < 0) return i;
+    }
+    return N - 1;
+  }
+
+  function pad(n) { return n < 10 ? '0' + n : '' + n; }
+  function formatTime(ts) {
+    var d = new Date(ts);
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
+      ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+  }
+
+  function showModal(prizeName) {
+    modalPrize.textContent = prizeName.replace(/\n/g, ' ').trim() || '神秘奖项';
+    document.getElementById('modalEmoji').textContent = /谢谢/.test(prizeName) ? '🍀' : '🎉';
+    modalMask.classList.add('show');
+    okBtn.focus();
+  }
+  function hideModal() { modalMask.classList.remove('show'); }
+
+  function spin() {
+    if (spinning) return;
+    spinning = true;
+    spinBtn.disabled = true;
+    resultLine.textContent = '转盘转动中…';
+
+    /* 指针在正上方 12 点方向。
+       选中扇区中心相对 12 点的顺时针角度为 center。
+       转盘整体需旋转 -center（顺时针为负），让该中心对准指针。 */
+    var idx = pickIndex();
+    var center = idx * SEG + SEG / 2;
+    var offset = (Math.random() - 0.5) * (SEG * 0.55);
+    var desiredMod = ((-center - offset) % 360 + 360) % 360;
+    var currentMod = ((rotation % 360) + 360) % 360;
+    var delta = desiredMod - currentMod;
+    if (delta <= 0) delta += 360;
+    rotation += 360 * 6 + delta;
+    wheelEl.style.transform = 'rotate(' + rotation + 'deg)';
+
+    window.setTimeout(function () {
+      var prizeName = PRIZES[idx].name;
+      var display = prizeName.replace(/\n/g, ' ').trim() || '神秘奖项';
+      resultLine.textContent = '本次结果：' + display;
+      spinning = false;
+      spinBtn.disabled = false;
+      showModal(prizeName);
+      addRecord(prizeName);
+    }, 4750);
+  }
+
+  /* ---------- 3. 记录存储 ---------- */
+  function addRecord(prizeName) {
+    var rec = { prize: prizeName.replace(/\n/g, ' ').trim() || '神秘奖项', time: Date.now() };
+    records.unshift(rec);
+    if (records.length > 100) records = records.slice(0, 100);
+    renderRecords();
+    saveRecords();
+  }
+
+  function saveRecords() {
+    try {
+      window.appStorage.set(STORAGE_KEY, records).catch(function () {});
+    } catch (e) {}
+  }
+
+  /* ---------- 4. 记录面板 ---------- */
+  function renderRecords() {
+    recordArea.removeAttribute('aria-busy');
+    countText.textContent = '共 ' + records.length + ' 条';
+    clearBtn.disabled = records.length === 0;
+
+    if (!records.length) {
+      recordArea.innerHTML = '<div class="empty">还没有获奖记录，快去转一转吧 🎁</div>';
+      return;
+    }
+    var ul = document.createElement('ul');
+    ul.className = 'record-list';
+    records.forEach(function (r) {
+      var li = document.createElement('li');
+      var p = document.createElement('span');
+      p.className = 'rec-prize';
+      p.textContent = (r.prize || '').trim() || '神秘奖项';
+      var t = document.createElement('span');
+      t.className = 'rec-time';
+      t.textContent = formatTime(r.time);
+      li.appendChild(p);
+      li.appendChild(t);
+      ul.appendChild(li);
+    });
+    recordArea.innerHTML = '';
+    recordArea.appendChild(ul);
+  }
+
+  /* ---------- 5. 清空与重置 ---------- */
+  function clearRecords() {
+    records = [];
+    renderRecords();
+    saveRecords();
+    resultLine.textContent = '记录已清空';
+  }
+
+  /* ---------- 初始化 ---------- */
+  buildWheel();
+  countText.textContent = '';
+  clearBtn.disabled = true;
+  renderRecords();
+
+  async function loadRecords() {
+    try {
+      var data = await window.appStorage.get(STORAGE_KEY);
+      records = Array.isArray(data) ? data.filter(function (x) {
+        return x && typeof x.prize === 'string' && typeof x.time === 'number';
+      }) : [];
+    } catch (e) {
+      records = [];
+    } finally {
+      loaded = true;
+      renderRecords();
+    }
+  }
+
+  spinBtn.addEventListener('click', function () {
+    if (!loaded) { resultLine.textContent = '数据加载中，请稍候…'; return; }
+    spin();
+  });
+  clearBtn.addEventListener('click', function () {
+    if (spinning) return;
+    clearRecords();
+  });
+  okBtn.addEventListener('click', hideModal);
+  modalMask.addEventListener('click', function (e) {
+    if (e.target === modalMask) hideModal();
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') hideModal();
+    if (e.key === 'Enter' || e.key === ' ') {
+      if (document.activeElement && document.activeElement.tagName === 'BUTTON') return;
+      if (modalMask.classList.contains('show')) { e.preventDefault(); hideModal(); return; }
+      e.preventDefault();
+      if (loaded && !spinning) spin();
+    }
+  });
+
+  loadRecords();
+})();
+</script>
+</body>
+</html>

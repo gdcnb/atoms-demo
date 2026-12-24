@@ -1,0 +1,320 @@
+{
+  "id": "layout-wheel-v4",
+  "category": "layout",
+  "title": "转盘奖项文字被相邻扇区部分覆盖",
+  "source": "脱敏自历史转盘项目的 v4（仅保留应用 HTML、用户文案与验收流程/结果）",
+  "requirement": "帮我写一个大转盘抽奖游戏，要有抽奖的记录",
+  "userPrompt": "转盘的内容没有在区域内，有些还截断了",
+  "followUpPrompt": "这个问题没有修复，只有一个内容展示中正常的，其它的都有问题",
+  "startingHtml": "html/layout-wheel-v4.html",
+  "startingFlows": [
+    {
+      "id": "wheel-pointer",
+      "title": "转盘展示与居中指针",
+      "criterion": "转盘可旋转且指针居中显示",
+      "source": "existing",
+      "steps": [
+        {
+          "act": "expectVisible",
+          "target": {
+            "css": "#spinBtn"
+          },
+          "desc": "看到开始抽奖按钮"
+        },
+        {
+          "act": "expectVisible",
+          "target": {
+            "text": "手机"
+          },
+          "desc": "看到转盘上的一等奖手机奖品"
+        },
+        {
+          "act": "click",
+          "target": {
+            "css": "#spinBtn"
+          },
+          "desc": "点击开始抽奖按钮"
+        },
+        {
+          "act": "expectVisible",
+          "target": {
+            "css": "#modalMask"
+          },
+          "desc": "看到中奖结果弹窗打开"
+        }
+      ]
+    },
+    {
+      "id": "spin-modal",
+      "title": "点击后随机落点并弹出中奖结果",
+      "criterion": "点击后随机落点并弹出中奖结果",
+      "source": "existing",
+      "steps": [
+        {
+          "act": "click",
+          "target": {
+            "css": "#spinBtn"
+          },
+          "desc": "点击开始抽奖按钮"
+        },
+        {
+          "act": "expectText",
+          "target": {
+            "css": "#modalMask"
+          },
+          "contains": "恭喜你抽中",
+          "desc": "看到恭喜你抽中的标题"
+        },
+        {
+          "act": "expectVisible",
+          "target": {
+            "css": "#modalPrize"
+          },
+          "desc": "看到中奖奖项文字"
+        },
+        {
+          "act": "click",
+          "target": {
+            "css": "#okBtn"
+          },
+          "desc": "点击太棒了按钮关闭弹窗"
+        },
+        {
+          "act": "expectHidden",
+          "target": {
+            "css": "#modalMask"
+          },
+          "desc": "中奖弹窗不再显示"
+        }
+      ]
+    },
+    {
+      "id": "record-save-load",
+      "title": "中奖后自动写入记录并刷新后仍保留",
+      "criterion": "每次中奖自动写入本地记录列表",
+      "source": "existing",
+      "steps": [
+        {
+          "act": "click",
+          "target": {
+            "css": "#spinBtn"
+          },
+          "desc": "点击开始抽奖按钮"
+        },
+        {
+          "act": "expectVisible",
+          "target": {
+            "css": "#modalMask"
+          },
+          "desc": "看到中奖结果弹窗"
+        },
+        {
+          "act": "click",
+          "target": {
+            "css": "#okBtn"
+          },
+          "desc": "点击太棒了按钮关闭弹窗"
+        },
+        {
+          "act": "expectText",
+          "contains": "共 1 条",
+          "desc": "看到获奖记录共 1 条"
+        },
+        {
+          "act": "reload",
+          "desc": "刷新页面重新加载"
+        },
+        {
+          "act": "expectText",
+          "contains": "共 1 条",
+          "desc": "刷新后记录仍显示共 1 条"
+        }
+      ]
+    },
+    {
+      "id": "record-time",
+      "title": "记录面板显示时间和奖项",
+      "criterion": "可查看历史记录时间与奖项",
+      "source": "existing",
+      "steps": [
+        {
+          "act": "click",
+          "target": {
+            "css": "#spinBtn"
+          },
+          "desc": "点击开始抽奖按钮"
+        },
+        {
+          "act": "expectVisible",
+          "target": {
+            "css": "#modalMask"
+          },
+          "desc": "看到中奖结果弹窗"
+        },
+        {
+          "act": "click",
+          "target": {
+            "css": "#okBtn"
+          },
+          "desc": "点击太棒了按钮关闭弹窗"
+        },
+        {
+          "act": "expectVisible",
+          "target": {
+            "css": ".record-list"
+          },
+          "desc": "看到获奖记录列表"
+        },
+        {
+          "act": "expectVisible",
+          "target": {
+            "css": ".rec-prize"
+          },
+          "desc": "看到记录条目中的奖项文字"
+        },
+        {
+          "act": "expectVisible",
+          "target": {
+            "css": ".rec-time"
+          },
+          "desc": "看到记录条目中的时间文字"
+        }
+      ]
+    },
+    {
+      "id": "clear-records",
+      "title": "一键清空记录后列表即时变空",
+      "criterion": "一键清空后列表即时变空",
+      "source": "existing",
+      "steps": [
+        {
+          "act": "click",
+          "target": {
+            "css": "#spinBtn"
+          },
+          "desc": "点击开始抽奖按钮"
+        },
+        {
+          "act": "expectVisible",
+          "target": {
+            "css": "#modalMask"
+          },
+          "desc": "看到中奖结果弹窗"
+        },
+        {
+          "act": "click",
+          "target": {
+            "css": "#okBtn"
+          },
+          "desc": "点击太棒了按钮关闭弹窗"
+        },
+        {
+          "act": "expectText",
+          "contains": "共 1 条",
+          "desc": "看到获奖记录共 1 条"
+        },
+        {
+          "act": "click",
+          "target": {
+            "css": "#clearBtn"
+          },
+          "desc": "点击清空记录按钮"
+        },
+        {
+          "act": "expectText",
+          "contains": "记录已清空",
+          "desc": "看到记录已清空提示"
+        },
+        {
+          "act": "expectText",
+          "contains": "共 0 条",
+          "desc": "看到获奖记录共 0 条"
+        },
+        {
+          "act": "expectText",
+          "contains": "还没有获奖记录，快去转一转吧",
+          "desc": "看到空记录提示"
+        }
+      ]
+    }
+  ],
+  "startingReport": {
+    "ok": true,
+    "verdict": "passed",
+    "durationMs": 36242,
+    "flowsCount": 5,
+    "checks": [
+      {
+        "id": "open",
+        "title": "打开后正常显示",
+        "kind": "generic",
+        "status": "passed",
+        "detail": "标题：幸运大转盘"
+      },
+      {
+        "id": "slow-storage",
+        "title": "存储较慢时仍能显示",
+        "kind": "generic",
+        "status": "passed"
+      },
+      {
+        "id": "storage-error",
+        "title": "存储读写失败时仍能使用",
+        "kind": "generic",
+        "status": "passed"
+      },
+      {
+        "id": "existing-data",
+        "title": "已有数据时正常打开",
+        "kind": "generic",
+        "status": "passed"
+      },
+      {
+        "id": "flow-wheel-pointer",
+        "title": "转盘展示与居中指针",
+        "kind": "flow",
+        "status": "passed",
+        "criterion": "转盘可旋转且指针居中显示",
+        "flowId": "wheel-pointer"
+      },
+      {
+        "id": "flow-spin-modal",
+        "title": "点击后随机落点并弹出中奖结果",
+        "kind": "flow",
+        "status": "passed",
+        "criterion": "点击后随机落点并弹出中奖结果",
+        "flowId": "spin-modal"
+      },
+      {
+        "id": "flow-record-save-load",
+        "title": "中奖后自动写入记录并刷新后仍保留",
+        "kind": "flow",
+        "status": "passed",
+        "criterion": "每次中奖自动写入本地记录列表",
+        "flowId": "record-save-load"
+      },
+      {
+        "id": "flow-record-time",
+        "title": "记录面板显示时间和奖项",
+        "kind": "flow",
+        "status": "passed",
+        "criterion": "可查看历史记录时间与奖项",
+        "flowId": "record-time"
+      },
+      {
+        "id": "flow-clear-records",
+        "title": "一键清空记录后列表即时变空",
+        "kind": "flow",
+        "status": "passed",
+        "criterion": "一键清空后列表即时变空",
+        "flowId": "clear-records"
+      }
+    ]
+  },
+  "passCondition": "转盘上全部 8 个奖项文字都完整可见，任一文字区域不被相邻扇区遮挡或裁切",
+  "oracle": {
+    "type": "elements_visible",
+    "selector": ".sector-label",
+    "minCount": 8
+  }
+}

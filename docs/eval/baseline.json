@@ -1,0 +1,1345 @@
+{
+  "label": "阶段一基线（dev 5c436fc，真实模型 deepseek-flash）",
+  "generatedAt": "2026-12-24T05:46:36.389258+00:00",
+  "mode": "real_model",
+  "model": "deepseek-flash",
+  "escalationModel": null,
+  "runsPerCase": 3,
+  "maxRounds": 2,
+  "git": {
+    "commit": "5c436fc",
+    "branch": "feat/repair-convergence"
+  },
+  "elapsedSec": 1613.7,
+  "notes": {
+    "round": "一轮 = 一次用户反馈触发的完整任务（含内部自动修复候选）",
+    "fixed": "用户可见问题消失：独立浏览器 oracle 检查该轮结束时的当前已保存版本；不是产品验收自评",
+    "candidateFixed": "最新候选内容满足独立 oracle；与是否保存/交付分开记录",
+    "saved": "是否在该轮保存了新版本；保存成功不等于问题修好"
+  },
+  "summary": {
+    "cases": 6,
+    "totalRuns": 18,
+    "fixedRuns": 13,
+    "fixedRate": 0.7222,
+    "candidateFixedRuns": 13,
+    "candidateFixedRate": 0.7222,
+    "savedRuns": 18,
+    "savedRate": 1.0,
+    "fixedWithoutSaveRuns": 0,
+    "fixedWithin1Run": 11,
+    "fixedWithin2Runs": 2,
+    "fixedRateWithin1": 0.6111,
+    "fixedRateWithin2": 0.7222,
+    "avgFixRound": 1.15,
+    "avgDurationMsPerRun": 86613,
+    "avgTokensPerRun": 50200,
+    "totalPromptTokens": 765789,
+    "totalCompletionTokens": 137807,
+    "totalTokens": 903596,
+    "totalCalls": 108,
+    "totalStrongCalls": 0,
+    "errorRuns": 0,
+    "perCase": {
+      "data-loss-legacy": {
+        "category": "data_loss",
+        "title": "升级后旧格式笔记显示空白",
+        "runs": 3,
+        "fixed": 3,
+        "candidateFixed": 3,
+        "saved": 3,
+        "fixedRound1": 3,
+        "fixedRound2": 0,
+        "errors": 0,
+        "avgDurationMs": 9437,
+        "avgTokens": 3561
+      },
+      "interaction-mobile-overlay": {
+        "category": "interaction",
+        "title": "手机端提交按钮被底部浮层遮挡",
+        "runs": 3,
+        "fixed": 3,
+        "candidateFixed": 3,
+        "saved": 3,
+        "fixedRound1": 3,
+        "fixedRound2": 0,
+        "errors": 0,
+        "avgDurationMs": 10626,
+        "avgTokens": 4792
+      },
+      "layout-wheel-labels": {
+        "category": "layout",
+        "title": "转盘奖项文字被扇区遮挡",
+        "runs": 3,
+        "fixed": 1,
+        "candidateFixed": 1,
+        "saved": 3,
+        "fixedRound1": 0,
+        "fixedRound2": 1,
+        "errors": 0,
+        "avgDurationMs": 139419,
+        "avgTokens": 67734
+      },
+      "layout-wheel-v4": {
+        "category": "layout",
+        "title": "转盘奖项文字被相邻扇区部分覆盖",
+        "runs": 3,
+        "fixed": 0,
+        "candidateFixed": 0,
+        "saved": 3,
+        "fixedRound1": 0,
+        "fixedRound2": 0,
+        "errors": 0,
+        "avgDurationMs": 270522,
+        "avgTokens": 114255
+      },
+      "runtime-legacy-data": {
+        "category": "runtime",
+        "title": "读取旧格式预算数据时页面报错",
+        "runs": 3,
+        "fixed": 3,
+        "candidateFixed": 3,
+        "saved": 3,
+        "fixedRound1": 3,
+        "fixedRound2": 0,
+        "errors": 0,
+        "avgDurationMs": 12993,
+        "avgTokens": 6464
+      },
+      "state-checkout-typing": {
+        "category": "calc_state",
+        "title": "结算页输入手机号自动跳回首页",
+        "runs": 3,
+        "fixed": 3,
+        "candidateFixed": 3,
+        "saved": 3,
+        "fixedRound1": 2,
+        "fixedRound2": 1,
+        "errors": 0,
+        "avgDurationMs": 76683,
+        "avgTokens": 104393
+      }
+    }
+  },
+  "results": [
+    {
+      "caseId": "data-loss-legacy",
+      "category": "data_loss",
+      "title": "升级后旧格式笔记显示空白",
+      "run": 1,
+      "fixed": true,
+      "candidateFixed": true,
+      "passRound": 1,
+      "roundsAttempted": 1,
+      "savedVersion": true,
+      "totalDurationMs": 12849,
+      "promptTokens": 2924,
+      "completionTokens": 533,
+      "tokens": 3457,
+      "calls": 2,
+      "models": {
+        "deepseek-flash": 2
+      },
+      "strongCalls": 0,
+      "rounds": [
+        {
+          "round": 1,
+          "prompt": "之前保存的笔记升级后都变成空白了，旧笔记都看不到了",
+          "durationMs": 12849,
+          "runId": "3d265d1a-3256-40bf-b740-b1ee2f88662d",
+          "runStatus": "succeeded",
+          "runError": null,
+          "savedNewVersion": true,
+          "newVersionSeq": [
+            2
+          ],
+          "evaluated": "candidate",
+          "candidateFound": true,
+          "candidateFixed": true,
+          "candidateOracleReason": "",
+          "deliveredFixed": true,
+          "deliveredOracleReason": "",
+          "failedChecks": [
+            {
+              "id": "flow-old-note-after-upgrade",
+              "title": "升级后旧笔记不再变空白",
+              "status": "failed",
+              "code": "assertion",
+              "detail": "第 2 步「刷新后看到旧笔记的文字内容仍在」未通过：没有看到文字「周末买牛奶」（实际看到：我的笔记 保存笔记）"
+            }
+          ],
+          "usage": {
+            "promptTokens": 2924,
+            "completionTokens": 533,
+            "tokens": 3457,
+            "calls": 2,
+            "durationMs": 2190,
+            "models": {
+              "deepseek-flash": 2
+            },
+            "strongCalls": 0
+          }
+        }
+      ],
+      "error": null
+    },
+    {
+      "caseId": "data-loss-legacy",
+      "category": "data_loss",
+      "title": "升级后旧格式笔记显示空白",
+      "run": 2,
+      "fixed": true,
+      "candidateFixed": true,
+      "passRound": 1,
+      "roundsAttempted": 1,
+      "savedVersion": true,
+      "totalDurationMs": 8745,
+      "promptTokens": 3019,
+      "completionTokens": 953,
+      "tokens": 3972,
+      "calls": 2,
+      "models": {
+        "deepseek-flash": 2
+      },
+      "strongCalls": 0,
+      "rounds": [
+        {
+          "round": 1,
+          "prompt": "之前保存的笔记升级后都变成空白了，旧笔记都看不到了",
+          "durationMs": 8745,
+          "runId": "226d9f34-659f-41e9-804c-983e92354d90",
+          "runStatus": "succeeded",
+          "runError": null,
+          "savedNewVersion": true,
+          "newVersionSeq": [
+            2
+          ],
+          "evaluated": "candidate",
+          "candidateFound": true,
+          "candidateFixed": true,
+          "candidateOracleReason": "",
+          "deliveredFixed": true,
+          "deliveredOracleReason": "",
+          "failedChecks": [],
+          "usage": {
+            "promptTokens": 3019,
+            "completionTokens": 953,
+            "tokens": 3972,
+            "calls": 2,
+            "durationMs": 2971,
+            "models": {
+              "deepseek-flash": 2
+            },
+            "strongCalls": 0
+          }
+        }
+      ],
+      "error": null
+    },
+    {
+      "caseId": "data-loss-legacy",
+      "category": "data_loss",
+      "title": "升级后旧格式笔记显示空白",
+      "run": 3,
+      "fixed": true,
+      "candidateFixed": true,
+      "passRound": 1,
+      "roundsAttempted": 1,
+      "savedVersion": true,
+      "totalDurationMs": 6716,
+      "promptTokens": 2906,
+      "completionTokens": 348,
+      "tokens": 3254,
+      "calls": 2,
+      "models": {
+        "deepseek-flash": 2
+      },
+      "strongCalls": 0,
+      "rounds": [
+        {
+          "round": 1,
+          "prompt": "之前保存的笔记升级后都变成空白了，旧笔记都看不到了",
+          "durationMs": 6716,
+          "runId": "010c1f42-ff15-415b-afc0-62e70216ba73",
+          "runStatus": "succeeded",
+          "runError": null,
+          "savedNewVersion": true,
+          "newVersionSeq": [
+            2
+          ],
+          "evaluated": "candidate",
+          "candidateFound": true,
+          "candidateFixed": true,
+          "candidateOracleReason": "",
+          "deliveredFixed": true,
+          "deliveredOracleReason": "",
+          "failedChecks": [],
+          "usage": {
+            "promptTokens": 2906,
+            "completionTokens": 348,
+            "tokens": 3254,
+            "calls": 2,
+            "durationMs": 1696,
+            "models": {
+              "deepseek-flash": 2
+            },
+            "strongCalls": 0
+          }
+        }
+      ],
+      "error": null
+    },
+    {
+      "caseId": "interaction-mobile-overlay",
+      "category": "interaction",
+      "title": "手机端提交按钮被底部浮层遮挡",
+      "run": 1,
+      "fixed": true,
+      "candidateFixed": true,
+      "passRound": 1,
+      "roundsAttempted": 1,
+      "savedVersion": true,
+      "totalDurationMs": 18464,
+      "promptTokens": 6120,
+      "completionTokens": 1104,
+      "tokens": 7224,
+      "calls": 4,
+      "models": {
+        "deepseek-flash": 4
+      },
+      "strongCalls": 0,
+      "rounds": [
+        {
+          "round": 1,
+          "prompt": "点提交按钮没有反应，建议提交不了",
+          "durationMs": 18464,
+          "runId": "fee5a5fe-6f93-4d11-953a-bb1bdc3804ed",
+          "runStatus": "succeeded",
+          "runError": null,
+          "savedNewVersion": true,
+          "newVersionSeq": [
+            2
+          ],
+          "evaluated": "candidate",
+          "candidateFound": true,
+          "candidateFixed": true,
+          "candidateOracleReason": "",
+          "deliveredFixed": true,
+          "deliveredOracleReason": "",
+          "failedChecks": [],
+          "usage": {
+            "promptTokens": 6120,
+            "completionTokens": 1104,
+            "tokens": 7224,
+            "calls": 4,
+            "durationMs": 4355,
+            "models": {
+              "deepseek-flash": 4
+            },
+            "strongCalls": 0
+          }
+        }
+      ],
+      "error": null
+    },
+    {
+      "caseId": "interaction-mobile-overlay",
+      "category": "interaction",
+      "title": "手机端提交按钮被底部浮层遮挡",
+      "run": 2,
+      "fixed": true,
+      "candidateFixed": true,
+      "passRound": 1,
+      "roundsAttempted": 1,
+      "savedVersion": true,
+      "totalDurationMs": 7206,
+      "promptTokens": 2831,
+      "completionTokens": 786,
+      "tokens": 3617,
+      "calls": 2,
+      "models": {
+        "deepseek-flash": 2
+      },
+      "strongCalls": 0,
+      "rounds": [
+        {
+          "round": 1,
+          "prompt": "点提交按钮没有反应，建议提交不了",
+          "durationMs": 7206,
+          "runId": "3ea2f511-bcf6-4cf3-a770-1f70916b3b1c",
+          "runStatus": "succeeded",
+          "runError": null,
+          "savedNewVersion": true,
+          "newVersionSeq": [
+            2
+          ],
+          "evaluated": "candidate",
+          "candidateFound": true,
+          "candidateFixed": true,
+          "candidateOracleReason": "",
+          "deliveredFixed": true,
+          "deliveredOracleReason": "",
+          "failedChecks": [],
+          "usage": {
+            "promptTokens": 2831,
+            "completionTokens": 786,
+            "tokens": 3617,
+            "calls": 2,
+            "durationMs": 3045,
+            "models": {
+              "deepseek-flash": 2
+            },
+            "strongCalls": 0
+          }
+        }
+      ],
+      "error": null
+    },
+    {
+      "caseId": "interaction-mobile-overlay",
+      "category": "interaction",
+      "title": "手机端提交按钮被底部浮层遮挡",
+      "run": 3,
+      "fixed": true,
+      "candidateFixed": true,
+      "passRound": 1,
+      "roundsAttempted": 1,
+      "savedVersion": true,
+      "totalDurationMs": 6209,
+      "promptTokens": 2834,
+      "completionTokens": 702,
+      "tokens": 3536,
+      "calls": 2,
+      "models": {
+        "deepseek-flash": 2
+      },
+      "strongCalls": 0,
+      "rounds": [
+        {
+          "round": 1,
+          "prompt": "点提交按钮没有反应，建议提交不了",
+          "durationMs": 6209,
+          "runId": "805c0659-1c77-459a-975b-8fdd0d9416d8",
+          "runStatus": "succeeded",
+          "runError": null,
+          "savedNewVersion": true,
+          "newVersionSeq": [
+            2
+          ],
+          "evaluated": "candidate",
+          "candidateFound": true,
+          "candidateFixed": true,
+          "candidateOracleReason": "",
+          "deliveredFixed": true,
+          "deliveredOracleReason": "",
+          "failedChecks": [],
+          "usage": {
+            "promptTokens": 2834,
+            "completionTokens": 702,
+            "tokens": 3536,
+            "calls": 2,
+            "durationMs": 2206,
+            "models": {
+              "deepseek-flash": 2
+            },
+            "strongCalls": 0
+          }
+        }
+      ],
+      "error": null
+    },
+    {
+      "caseId": "layout-wheel-labels",
+      "category": "layout",
+      "title": "转盘奖项文字被扇区遮挡",
+      "run": 1,
+      "fixed": false,
+      "candidateFixed": false,
+      "passRound": null,
+      "roundsAttempted": 2,
+      "savedVersion": true,
+      "totalDurationMs": 127256,
+      "promptTokens": 53742,
+      "completionTokens": 8953,
+      "tokens": 62695,
+      "calls": 9,
+      "models": {
+        "deepseek-flash": 9
+      },
+      "strongCalls": 0,
+      "rounds": [
+        {
+          "round": 1,
+          "prompt": "转盘的奖项文字有问题，有些奖项还没有文字展示出来",
+          "durationMs": 92322,
+          "runId": "7cd992b5-162f-404d-b76c-1babdae9e549",
+          "runStatus": "succeeded",
+          "runError": null,
+          "savedNewVersion": true,
+          "newVersionSeq": [
+            2
+          ],
+          "evaluated": "candidate",
+          "candidateFound": true,
+          "candidateFixed": false,
+          "candidateOracleReason": "并非所有目标文字都可见：iPhone: 文字被其他元素覆盖（.sector）；500元: 文字被其他元素覆盖（.sector）；100元: 文字被其他元素覆盖（.sector）；20元: 文字被其他元素覆盖（.sector）；5元: 文字被其他元素覆盖（.sector）；Thank: 文字被其他元素覆盖（.sector）；未知: 文字被其他元素覆盖（.sector）",
+          "deliveredFixed": false,
+          "deliveredOracleReason": "并非所有目标文字都可见：iPhone: 文字被其他元素覆盖（.sector）；500元: 文字被其他元素覆盖（.sector）；100元: 文字被其他元素覆盖（.sector）；20元: 文字被其他元素覆盖（.sector）；5元: 文字被其他元素覆盖（.sector）；Thank: 文字被其他元素覆盖（.sector）；未知: 文字被其他元素覆盖（.sector）",
+          "failedChecks": [],
+          "usage": {
+            "promptTokens": 34985,
+            "completionTokens": 5497,
+            "tokens": 40482,
+            "calls": 6,
+            "durationMs": 14510,
+            "models": {
+              "deepseek-flash": 6
+            },
+            "strongCalls": 0
+          }
+        },
+        {
+          "round": 2,
+          "prompt": "这个问题还没有解决，请继续修复：转盘的奖项文字有问题，有些奖项还没有文字展示出来",
+          "durationMs": 34934,
+          "runId": "88b0ae1f-bdeb-442c-bf5f-f015ec658c8d",
+          "runStatus": "succeeded",
+          "runError": null,
+          "savedNewVersion": true,
+          "newVersionSeq": [
+            3
+          ],
+          "evaluated": "candidate",
+          "candidateFound": true,
+          "candidateFixed": false,
+          "candidateOracleReason": "并非所有目标文字都可见：iPhone: 文字被其他元素覆盖（.sector）；500元: 文字被其他元素覆盖（.sector）；100元: 文字被其他元素覆盖（.sector）；20元: 文字被其他元素覆盖（.sector）；Thank: 文字被其他元素覆盖（.sector）；谢谢: 文字被其他元素覆盖（.sector）",
+          "deliveredFixed": false,
+          "deliveredOracleReason": "并非所有目标文字都可见：iPhone: 文字被其他元素覆盖（.sector）；500元: 文字被其他元素覆盖（.sector）；100元: 文字被其他元素覆盖（.sector）；20元: 文字被其他元素覆盖（.sector）；Thank: 文字被其他元素覆盖（.sector）；谢谢: 文字被其他元素覆盖（.sector）",
+          "failedChecks": [],
+          "usage": {
+            "promptTokens": 18757,
+            "completionTokens": 3456,
+            "tokens": 22213,
+            "calls": 3,
+            "durationMs": 8251,
+            "models": {
+              "deepseek-flash": 3
+            },
+            "strongCalls": 0
+          }
+        }
+      ],
+      "error": null
+    },
+    {
+      "caseId": "layout-wheel-labels",
+      "category": "layout",
+      "title": "转盘奖项文字被扇区遮挡",
+      "run": 2,
+      "fixed": false,
+      "candidateFixed": false,
+      "passRound": null,
+      "roundsAttempted": 2,
+      "savedVersion": true,
+      "totalDurationMs": 125243,
+      "promptTokens": 54932,
+      "completionTokens": 8148,
+      "tokens": 63080,
+      "calls": 9,
+      "models": {
+        "deepseek-flash": 9
+      },
+      "strongCalls": 0,
+      "rounds": [
+        {
+          "round": 1,
+          "prompt": "转盘的奖项文字有问题，有些奖项还没有文字展示出来",
+          "durationMs": 89747,
+          "runId": "06ad8e85-8a33-4f00-aff3-ba2df8a3d944",
+          "runStatus": "succeeded",
+          "runError": null,
+          "savedNewVersion": true,
+          "newVersionSeq": [
+            2
+          ],
+          "evaluated": "candidate",
+          "candidateFound": true,
+          "candidateFixed": false,
+          "candidateOracleReason": "并非所有目标文字都可见：iPhone: 找不到匹配的元素；500元: 找不到匹配的元素；100元: 找不到匹配的元素；20元: 找不到匹配的元素；5元: 找不到匹配的元素；Thank: 找不到匹配的元素；谢谢: 找不到匹配的元素；未知: 找不到匹配的元素",
+          "deliveredFixed": false,
+          "deliveredOracleReason": "并非所有目标文字都可见：iPhone: 找不到匹配的元素；500元: 找不到匹配的元素；100元: 找不到匹配的元素；20元: 找不到匹配的元素；5元: 找不到匹配的元素；Thank: 找不到匹配的元素；谢谢: 找不到匹配的元素；未知: 找不到匹配的元素",
+          "failedChecks": [],
+          "usage": {
+            "promptTokens": 36321,
+            "completionTokens": 4618,
+            "tokens": 40939,
+            "calls": 6,
+            "durationMs": 12393,
+            "models": {
+              "deepseek-flash": 6
+            },
+            "strongCalls": 0
+          }
+        },
+        {
+          "round": 2,
+          "prompt": "这个问题还没有解决，请继续修复：转盘的奖项文字有问题，有些奖项还没有文字展示出来",
+          "durationMs": 35496,
+          "runId": "6a176935-dc90-4135-a8dc-697d38a4f2e5",
+          "runStatus": "succeeded",
+          "runError": null,
+          "savedNewVersion": true,
+          "newVersionSeq": [
+            3
+          ],
+          "evaluated": "candidate",
+          "candidateFound": true,
+          "candidateFixed": false,
+          "candidateOracleReason": "并非所有目标文字都可见：iPhone: 文字被其他元素覆盖（.hub）；500元: 文字被其他元素覆盖（.hub）；100元: 文字被其他元素覆盖（.hub）；20元: 文字被其他元素覆盖（.hub）；5元: 文字被其他元素覆盖（.hub）；Thank: 文字被其他元素覆盖（.hub）；谢谢: 文字被其他元素覆盖（.hub）；未知: 文字被其他元素覆盖（.hub）",
+          "deliveredFixed": false,
+          "deliveredOracleReason": "并非所有目标文字都可见：iPhone: 文字被其他元素覆盖（.hub）；500元: 文字被其他元素覆盖（.hub）；100元: 文字被其他元素覆盖（.hub）；20元: 文字被其他元素覆盖（.hub）；5元: 文字被其他元素覆盖（.hub）；Thank: 文字被其他元素覆盖（.hub）；谢谢: 文字被其他元素覆盖（.hub）；未知: 文字被其他元素覆盖（.hub）",
+          "failedChecks": [],
+          "usage": {
+            "promptTokens": 18611,
+            "completionTokens": 3530,
+            "tokens": 22141,
+            "calls": 3,
+            "durationMs": 8865,
+            "models": {
+              "deepseek-flash": 3
+            },
+            "strongCalls": 0
+          }
+        }
+      ],
+      "error": null
+    },
+    {
+      "caseId": "layout-wheel-labels",
+      "category": "layout",
+      "title": "转盘奖项文字被扇区遮挡",
+      "run": 3,
+      "fixed": true,
+      "candidateFixed": true,
+      "passRound": 2,
+      "roundsAttempted": 2,
+      "savedVersion": true,
+      "totalDurationMs": 165757,
+      "promptTokens": 65106,
+      "completionTokens": 12320,
+      "tokens": 77426,
+      "calls": 11,
+      "models": {
+        "deepseek-flash": 11
+      },
+      "strongCalls": 0,
+      "rounds": [
+        {
+          "round": 1,
+          "prompt": "转盘的奖项文字有问题，有些奖项还没有文字展示出来",
+          "durationMs": 73843,
+          "runId": "241c5db2-2aab-443b-b38d-7806377773ac",
+          "runStatus": "succeeded",
+          "runError": null,
+          "savedNewVersion": true,
+          "newVersionSeq": [
+            2
+          ],
+          "evaluated": "candidate",
+          "candidateFound": true,
+          "candidateFixed": false,
+          "candidateOracleReason": "并非所有目标文字都可见：iPhone: 文字被其他元素覆盖（.sector）；500元: 文字被其他元素覆盖（.sector）；100元: 文字被其他元素覆盖（.sector）；20元: 文字被其他元素覆盖（.sector）；5元: 文字被其他元素覆盖（.sector）；Thank: 文字被其他元素覆盖（.sector）；未知: 文字被其他元素覆盖（.sector）",
+          "deliveredFixed": false,
+          "deliveredOracleReason": "并非所有目标文字都可见：iPhone: 文字被其他元素覆盖（.sector）；500元: 文字被其他元素覆盖（.sector）；100元: 文字被其他元素覆盖（.sector）；20元: 文字被其他元素覆盖（.sector）；5元: 文字被其他元素覆盖（.sector）；Thank: 文字被其他元素覆盖（.sector）；未知: 文字被其他元素覆盖（.sector）",
+          "failedChecks": [],
+          "usage": {
+            "promptTokens": 23638,
+            "completionTokens": 3572,
+            "tokens": 27210,
+            "calls": 4,
+            "durationMs": 9175,
+            "models": {
+              "deepseek-flash": 4
+            },
+            "strongCalls": 0
+          }
+        },
+        {
+          "round": 2,
+          "prompt": "这个问题还没有解决，请继续修复：转盘的奖项文字有问题，有些奖项还没有文字展示出来",
+          "durationMs": 91914,
+          "runId": "45b9ad8d-bf28-4571-8f02-74c9c93007e1",
+          "runStatus": "succeeded",
+          "runError": null,
+          "savedNewVersion": true,
+          "newVersionSeq": [
+            3
+          ],
+          "evaluated": "candidate",
+          "candidateFound": true,
+          "candidateFixed": true,
+          "candidateOracleReason": "",
+          "deliveredFixed": true,
+          "deliveredOracleReason": "",
+          "failedChecks": [],
+          "usage": {
+            "promptTokens": 41468,
+            "completionTokens": 8748,
+            "tokens": 50216,
+            "calls": 7,
+            "durationMs": 21342,
+            "models": {
+              "deepseek-flash": 7
+            },
+            "strongCalls": 0
+          }
+        }
+      ],
+      "error": null
+    },
+    {
+      "caseId": "layout-wheel-v4",
+      "category": "layout",
+      "title": "转盘奖项文字被相邻扇区部分覆盖",
+      "run": 1,
+      "fixed": false,
+      "candidateFixed": false,
+      "passRound": null,
+      "roundsAttempted": 2,
+      "savedVersion": true,
+      "totalDurationMs": 338077,
+      "promptTokens": 107226,
+      "completionTokens": 25805,
+      "tokens": 133031,
+      "calls": 14,
+      "models": {
+        "deepseek-flash": 14
+      },
+      "strongCalls": 0,
+      "rounds": [
+        {
+          "round": 1,
+          "prompt": "转盘的内容没有在区域内，有些还截断了",
+          "durationMs": 160989,
+          "runId": "53dfe3b1-5697-4f22-8a9c-bd3213e66b49",
+          "runStatus": "failed",
+          "runError": "自动验收连续 3 次未通过，已保留当前版本。自动验收未通过：\n1. 转盘奖项完整显示在转盘区域内：第 9 步「看到转盘顶部居中指针」未通过：目标内容已经渲染，但被其他内容遮挡或裁切，页面上看不到（匹配 1 个，可见 1 个；元素位置已渲染，但被其他内容遮挡或裁切）",
+          "savedNewVersion": false,
+          "newVersionSeq": [],
+          "evaluated": "candidate",
+          "candidateFound": true,
+          "candidateFixed": false,
+          "candidateOracleReason": "并非所有目标元素都完整可见：一等奖 手机: 文字被其他元素覆盖（.sector）；谢谢参与: 文字被其他元素覆盖（.sector）；二等奖 耳机: 文字被其他元素覆盖（.sector）；优惠券 10元: 文字被其他元素覆盖（.sector）；谢谢参与: 文字被其他元素覆盖（.sector）；三等奖 水杯: 文字被其他元素覆盖（.sector）",
+          "deliveredFixed": false,
+          "deliveredOracleReason": "并非所有目标元素都完整可见：一等奖 手机: 文字被其他元素覆盖（.sector）；谢谢参与: 文字被其他元素覆盖（.sector）；二等奖 耳机: 文字被其他元素覆盖（.sector）；优惠券 10元: 文字被其他元素覆盖（.sector）；谢谢参与: 文字被其他元素覆盖（.sector）；三等奖 水杯: 文字被其他元素覆盖（.sector）",
+          "failedChecks": [
+            {
+              "id": "flow-wheel-labels-fit",
+              "title": "转盘奖项完整显示在转盘区域内",
+              "status": "failed",
+              "code": "layout",
+              "detail": "第 9 步「看到转盘顶部居中指针」未通过：目标内容已经渲染，但被其他内容遮挡或裁切，页面上看不到（匹配 1 个，可见 1 个；元素位置已渲染，但被其他内容遮挡或裁切）"
+            }
+          ],
+          "usage": {
+            "promptTokens": 55358,
+            "completionTokens": 11085,
+            "tokens": 66443,
+            "calls": 7,
+            "durationMs": 26592,
+            "models": {
+              "deepseek-flash": 7
+            },
+            "strongCalls": 0
+          }
+        },
+        {
+          "round": 2,
+          "prompt": "这个问题没有修复，只有一个内容展示中正常的，其它的都有问题",
+          "durationMs": 177088,
+          "runId": "13bea3a8-14ee-4b1b-8ab6-0875ac51becd",
+          "runStatus": "succeeded",
+          "runError": null,
+          "savedNewVersion": true,
+          "newVersionSeq": [
+            2
+          ],
+          "evaluated": "candidate",
+          "candidateFound": true,
+          "candidateFixed": false,
+          "candidateOracleReason": "并非所有目标元素都完整可见：谢谢参与: 文字被其他元素覆盖（.sector）；二等奖 耳机: 文字被其他元素覆盖（.sector）；优惠券 10元: 文字被其他元素覆盖（.sector）；谢谢参与: 文字被其他元素覆盖（.sector）；三等奖 水杯: 文字被其他元素覆盖（.sector）；再来一次: 文字被其他元素覆盖（.sector）",
+          "deliveredFixed": false,
+          "deliveredOracleReason": "并非所有目标元素都完整可见：谢谢参与: 文字被其他元素覆盖（.sector）；二等奖 耳机: 文字被其他元素覆盖（.sector）；优惠券 10元: 文字被其他元素覆盖（.sector）；谢谢参与: 文字被其他元素覆盖（.sector）；三等奖 水杯: 文字被其他元素覆盖（.sector）；再来一次: 文字被其他元素覆盖（.sector）",
+          "failedChecks": [],
+          "usage": {
+            "promptTokens": 51868,
+            "completionTokens": 14720,
+            "tokens": 66588,
+            "calls": 7,
+            "durationMs": 38894,
+            "models": {
+              "deepseek-flash": 7
+            },
+            "strongCalls": 0
+          }
+        }
+      ],
+      "error": null
+    },
+    {
+      "caseId": "layout-wheel-v4",
+      "category": "layout",
+      "title": "转盘奖项文字被相邻扇区部分覆盖",
+      "run": 2,
+      "fixed": false,
+      "candidateFixed": false,
+      "passRound": null,
+      "roundsAttempted": 2,
+      "savedVersion": true,
+      "totalDurationMs": 278484,
+      "promptTokens": 109006,
+      "completionTokens": 28346,
+      "tokens": 137352,
+      "calls": 14,
+      "models": {
+        "deepseek-flash": 14
+      },
+      "strongCalls": 0,
+      "rounds": [
+        {
+          "round": 1,
+          "prompt": "转盘的内容没有在区域内，有些还截断了",
+          "durationMs": 118522,
+          "runId": "39204082-af65-426a-ab99-2524b8f13ecc",
+          "runStatus": "succeeded",
+          "runError": null,
+          "savedNewVersion": true,
+          "newVersionSeq": [
+            2
+          ],
+          "evaluated": "candidate",
+          "candidateFound": true,
+          "candidateFixed": false,
+          "candidateOracleReason": "并非所有目标元素都完整可见：一等奖 手机: 文字被其他元素覆盖（span）；谢谢参与: 文字被其他元素覆盖（span）；二等奖 耳机: 文字被其他元素覆盖（span）；优惠券 10元: 文字被其他元素覆盖（span）；谢谢参与: 文字被其他元素覆盖（span）；三等奖 水杯: 文字被其他元素覆盖（span）",
+          "deliveredFixed": false,
+          "deliveredOracleReason": "并非所有目标元素都完整可见：一等奖 手机: 文字被其他元素覆盖（span）；谢谢参与: 文字被其他元素覆盖（span）；二等奖 耳机: 文字被其他元素覆盖（span）；优惠券 10元: 文字被其他元素覆盖（span）；谢谢参与: 文字被其他元素覆盖（span）；三等奖 水杯: 文字被其他元素覆盖（span）",
+          "failedChecks": [],
+          "usage": {
+            "promptTokens": 45585,
+            "completionTokens": 12654,
+            "tokens": 58239,
+            "calls": 6,
+            "durationMs": 29548,
+            "models": {
+              "deepseek-flash": 6
+            },
+            "strongCalls": 0
+          }
+        },
+        {
+          "round": 2,
+          "prompt": "这个问题没有修复，只有一个内容展示中正常的，其它的都有问题",
+          "durationMs": 159962,
+          "runId": "e05625d4-b468-4f9e-84f9-1784fe335794",
+          "runStatus": "failed",
+          "runError": "自动验收连续 3 次未通过，已保留当前版本。自动验收未通过：\n1. 转盘奖项文字完整显示在转盘区域内：第 1 步「看到转盘上的手机奖品文字」未通过：「一等奖」已经渲染，但被其他内容遮挡或裁切，页面上看不到；第 2 步「看到转盘上的耳机奖品文字」未通过：「二等奖」已经渲染，但被其他内容遮挡或裁切，页面上看不到；第 3 步「看到转盘上的优惠券奖品文字」未通过：「优惠券」已经渲染，但被其他内容遮挡或裁切，页面上看不到；第 4 步「看到转盘上的水杯奖品文字」未通过：「三等奖」已经渲染，但被其他内容遮挡或裁切，页面上看不到；第 5 步「看到转盘上的再来一次奖品文字」未通过：「再来一次」已经渲染，但被其他内容遮挡或裁切，页面上看不到；第 6 步「看到转盘上的现金红包奖品文字」未通过：「现金红包」已经渲染，但被其他内容遮挡或裁切，页面上看不到（匹配 6 个，可见 6 个；元素位置已渲染，但被其他内容遮挡或裁切）",
+          "savedNewVersion": false,
+          "newVersionSeq": [],
+          "evaluated": "candidate",
+          "candidateFound": true,
+          "candidateFixed": false,
+          "candidateOracleReason": "并非所有目标元素都完整可见：一等奖 手机: 文字被其他元素覆盖（.hub）；谢谢参与: 文字被其他元素覆盖（.hub）；二等奖 耳机: 文字被其他元素覆盖（.hub）；优惠券 10元: 文字被其他元素覆盖（.hub）；谢谢参与: 文字被其他元素覆盖（.hub）；三等奖 水杯: 文字被其他元素覆盖（.hub）",
+          "deliveredFixed": false,
+          "deliveredOracleReason": "并非所有目标元素都完整可见：一等奖 手机: 文字被其他元素覆盖（span）；谢谢参与: 文字被其他元素覆盖（span）；二等奖 耳机: 文字被其他元素覆盖（span）；优惠券 10元: 文字被其他元素覆盖（span）；谢谢参与: 文字被其他元素覆盖（span）；三等奖 水杯: 文字被其他元素覆盖（span）",
+          "failedChecks": [
+            {
+              "id": "flow-wheel-labels-inside",
+              "title": "转盘奖项文字完整显示在转盘区域内",
+              "status": "failed",
+              "code": "layout",
+              "detail": "第 1 步「看到转盘上的手机奖品文字」未通过：「一等奖」已经渲染，但被其他内容遮挡或裁切，页面上看不到；第 2 步「看到转盘上的耳机奖品文字」未通过：「二等奖」已经渲染，但被其他内容遮挡或裁切，页面上看不到；第 3 步「看到转盘上的优惠券奖品文字」未通过：「优惠券」已经渲染，但被其他内容遮挡或裁切，页面上看不到；第 4 步「看到转盘上的水杯奖品文字」未通过：「三等奖」已经渲染，但被其他内容遮挡或裁切，页面上看不到；第 5 步「看到转盘上的再来一次奖品文字」未通过：「再来一次」已经渲染，但被其他内容遮挡或裁切，页面上看不到；第 6 步「看到转盘上的现金红包奖品文字」未通过：「现金红包」已经渲染，"
+            }
+          ],
+          "usage": {
+            "promptTokens": 63421,
+            "completionTokens": 15692,
+            "tokens": 79113,
+            "calls": 8,
+            "durationMs": 36952,
+            "models": {
+              "deepseek-flash": 8
+            },
+            "strongCalls": 0
+          }
+        }
+      ],
+      "error": null
+    },
+    {
+      "caseId": "layout-wheel-v4",
+      "category": "layout",
+      "title": "转盘奖项文字被相邻扇区部分覆盖",
+      "run": 3,
+      "fixed": false,
+      "candidateFixed": false,
+      "passRound": null,
+      "roundsAttempted": 2,
+      "savedVersion": true,
+      "totalDurationMs": 195004,
+      "promptTokens": 58883,
+      "completionTokens": 13498,
+      "tokens": 72381,
+      "calls": 8,
+      "models": {
+        "deepseek-flash": 8
+      },
+      "strongCalls": 0,
+      "rounds": [
+        {
+          "round": 1,
+          "prompt": "转盘的内容没有在区域内，有些还截断了",
+          "durationMs": 93514,
+          "runId": "a271fd8b-f6d3-40c1-8b34-9ff48ce5f1ab",
+          "runStatus": "failed",
+          "runError": "自动验收连续 2 次未通过，修复后仍是相同的失败，可能不是应用问题，请手动验证并关闭误报项或继续反馈。自动验收未通过：\n1. 转盘展示与居中指针：第 2 步「看到转盘上的一等奖手机奖品」未通过：「手机」已经渲染，但被其他内容遮挡或裁切，页面上看不到（匹配 6 个，可见 6 个；元素位置已渲染，但被其他内容遮挡或裁切（上方被「现金红包 5元」覆盖））\n2. 转盘奖项文字完整显示在转盘区域内：第 1 步「看到转盘上的一等奖手机文字」未通过：「手机」已经渲染，但被其他内容遮挡或裁切，页面上看不到；第 2 步「看到转盘上的二等奖耳机文字」未通过：「耳机」已经渲染，但被其他内容遮挡或裁切，页面上看不到（匹配 6 个，可见 6 个；元素位置已渲染，但被其他内容遮挡或裁切（上方被「现金红包 5元」覆盖））",
+          "savedNewVersion": false,
+          "newVersionSeq": [],
+          "evaluated": "candidate",
+          "candidateFound": true,
+          "candidateFixed": false,
+          "candidateOracleReason": "并非所有目标元素都完整可见：一等奖 手机: 文字被其他元素覆盖（.sector）；谢谢参与: 文字被其他元素覆盖（.sector）；二等奖 耳机: 文字被其他元素覆盖（.sector）；优惠券 10元: 文字被其他元素覆盖（.sector）；谢谢参与: 文字被其他元素覆盖（.sector）；三等奖 水杯: 文字被其他元素覆盖（.sector）",
+          "deliveredFixed": false,
+          "deliveredOracleReason": "并非所有目标元素都完整可见：一等奖 手机: 文字被其他元素覆盖（.sector）；谢谢参与: 文字被其他元素覆盖（.sector）；二等奖 耳机: 文字被其他元素覆盖（.sector）；优惠券 10元: 文字被其他元素覆盖（.sector）；谢谢参与: 文字被其他元素覆盖（.sector）；三等奖 水杯: 文字被其他元素覆盖（.sector）",
+          "failedChecks": [
+            {
+              "id": "flow-wheel-pointer",
+              "title": "转盘展示与居中指针",
+              "status": "failed",
+              "code": "layout",
+              "detail": "第 2 步「看到转盘上的一等奖手机奖品」未通过：「手机」已经渲染，但被其他内容遮挡或裁切，页面上看不到（匹配 6 个，可见 6 个；元素位置已渲染，但被其他内容遮挡或裁切（上方被「现金红包 5元」覆盖））"
+            },
+            {
+              "id": "flow-wheel-labels-inside",
+              "title": "转盘奖项文字完整显示在转盘区域内",
+              "status": "failed",
+              "code": "layout",
+              "detail": "第 1 步「看到转盘上的一等奖手机文字」未通过：「手机」已经渲染，但被其他内容遮挡或裁切，页面上看不到；第 2 步「看到转盘上的二等奖耳机文字」未通过：「耳机」已经渲染，但被其他内容遮挡或裁切，页面上看不到（匹配 6 个，可见 6 个；元素位置已渲染，但被其他内容遮挡或裁切（上方被「现金红包 5元」覆盖））"
+            }
+          ],
+          "usage": {
+            "promptTokens": 29202,
+            "completionTokens": 6654,
+            "tokens": 35856,
+            "calls": 4,
+            "durationMs": 16134,
+            "models": {
+              "deepseek-flash": 4
+            },
+            "strongCalls": 0
+          }
+        },
+        {
+          "round": 2,
+          "prompt": "这个问题没有修复，只有一个内容展示中正常的，其它的都有问题",
+          "durationMs": 101490,
+          "runId": "2c71140e-5187-4471-8db3-eff12b051987",
+          "runStatus": "succeeded",
+          "runError": null,
+          "savedNewVersion": true,
+          "newVersionSeq": [
+            2
+          ],
+          "evaluated": "candidate",
+          "candidateFound": true,
+          "candidateFixed": false,
+          "candidateOracleReason": "并非所有目标元素都完整可见：一等奖 手机: 文字被其他元素覆盖（.sector）；谢谢参与: 文字被其他元素覆盖（.sector）；二等奖 耳机: 文字被其他元素覆盖（.sector）；优惠券 10元: 文字被其他元素覆盖（.sector）；谢谢参与: 文字被其他元素覆盖（.sector）；三等奖 水杯: 文字被其他元素覆盖（.sector）",
+          "deliveredFixed": false,
+          "deliveredOracleReason": "并非所有目标元素都完整可见：一等奖 手机: 文字被其他元素覆盖（.sector）；谢谢参与: 文字被其他元素覆盖（.sector）；二等奖 耳机: 文字被其他元素覆盖（.sector）；优惠券 10元: 文字被其他元素覆盖（.sector）；谢谢参与: 文字被其他元素覆盖（.sector）；三等奖 水杯: 文字被其他元素覆盖（.sector）",
+          "failedChecks": [],
+          "usage": {
+            "promptTokens": 29681,
+            "completionTokens": 6844,
+            "tokens": 36525,
+            "calls": 4,
+            "durationMs": 19223,
+            "models": {
+              "deepseek-flash": 4
+            },
+            "strongCalls": 0
+          }
+        }
+      ],
+      "error": null
+    },
+    {
+      "caseId": "runtime-legacy-data",
+      "category": "runtime",
+      "title": "读取旧格式预算数据时页面报错",
+      "run": 1,
+      "fixed": true,
+      "candidateFixed": true,
+      "passRound": 1,
+      "roundsAttempted": 1,
+      "savedVersion": true,
+      "totalDurationMs": 16397,
+      "promptTokens": 7061,
+      "completionTokens": 1166,
+      "tokens": 8227,
+      "calls": 4,
+      "models": {
+        "deepseek-flash": 4
+      },
+      "strongCalls": 0,
+      "rounds": [
+        {
+          "round": 1,
+          "prompt": "打开页面就报错，之前保存的预算记录都看不到了，新增也加不上",
+          "durationMs": 16397,
+          "runId": "04e3cce0-50da-443b-9a60-6e4d348c64aa",
+          "runStatus": "succeeded",
+          "runError": null,
+          "savedNewVersion": true,
+          "newVersionSeq": [
+            2
+          ],
+          "evaluated": "candidate",
+          "candidateFound": true,
+          "candidateFixed": true,
+          "candidateOracleReason": "",
+          "deliveredFixed": true,
+          "deliveredOracleReason": "",
+          "failedChecks": [],
+          "usage": {
+            "promptTokens": 7061,
+            "completionTokens": 1166,
+            "tokens": 8227,
+            "calls": 4,
+            "durationMs": 4816,
+            "models": {
+              "deepseek-flash": 4
+            },
+            "strongCalls": 0
+          }
+        }
+      ],
+      "error": null
+    },
+    {
+      "caseId": "runtime-legacy-data",
+      "category": "runtime",
+      "title": "读取旧格式预算数据时页面报错",
+      "run": 2,
+      "fixed": true,
+      "candidateFixed": true,
+      "passRound": 1,
+      "roundsAttempted": 1,
+      "savedVersion": true,
+      "totalDurationMs": 8756,
+      "promptTokens": 3062,
+      "completionTokens": 545,
+      "tokens": 3607,
+      "calls": 2,
+      "models": {
+        "deepseek-flash": 2
+      },
+      "strongCalls": 0,
+      "rounds": [
+        {
+          "round": 1,
+          "prompt": "打开页面就报错，之前保存的预算记录都看不到了，新增也加不上",
+          "durationMs": 8756,
+          "runId": "625c9ae5-5dcb-4062-903d-4138fca3ee4c",
+          "runStatus": "succeeded",
+          "runError": null,
+          "savedNewVersion": true,
+          "newVersionSeq": [
+            2
+          ],
+          "evaluated": "candidate",
+          "candidateFound": true,
+          "candidateFixed": true,
+          "candidateOracleReason": "",
+          "deliveredFixed": true,
+          "deliveredOracleReason": "",
+          "failedChecks": [],
+          "usage": {
+            "promptTokens": 3062,
+            "completionTokens": 545,
+            "tokens": 3607,
+            "calls": 2,
+            "durationMs": 3213,
+            "models": {
+              "deepseek-flash": 2
+            },
+            "strongCalls": 0
+          }
+        }
+      ],
+      "error": null
+    },
+    {
+      "caseId": "runtime-legacy-data",
+      "category": "runtime",
+      "title": "读取旧格式预算数据时页面报错",
+      "run": 3,
+      "fixed": true,
+      "candidateFixed": true,
+      "passRound": 1,
+      "roundsAttempted": 1,
+      "savedVersion": true,
+      "totalDurationMs": 13826,
+      "promptTokens": 6639,
+      "completionTokens": 919,
+      "tokens": 7558,
+      "calls": 4,
+      "models": {
+        "deepseek-flash": 4
+      },
+      "strongCalls": 0,
+      "rounds": [
+        {
+          "round": 1,
+          "prompt": "打开页面就报错，之前保存的预算记录都看不到了，新增也加不上",
+          "durationMs": 13826,
+          "runId": "6e913071-ef94-4808-9a71-5b7fcfa68cab",
+          "runStatus": "succeeded",
+          "runError": null,
+          "savedNewVersion": true,
+          "newVersionSeq": [
+            2
+          ],
+          "evaluated": "candidate",
+          "candidateFound": true,
+          "candidateFixed": true,
+          "candidateOracleReason": "",
+          "deliveredFixed": true,
+          "deliveredOracleReason": "",
+          "failedChecks": [],
+          "usage": {
+            "promptTokens": 6639,
+            "completionTokens": 919,
+            "tokens": 7558,
+            "calls": 4,
+            "durationMs": 4246,
+            "models": {
+              "deepseek-flash": 4
+            },
+            "strongCalls": 0
+          }
+        }
+      ],
+      "error": null
+    },
+    {
+      "caseId": "state-checkout-typing",
+      "category": "calc_state",
+      "title": "结算页输入手机号自动跳回首页",
+      "run": 1,
+      "fixed": true,
+      "candidateFixed": true,
+      "passRound": 2,
+      "roundsAttempted": 2,
+      "savedVersion": true,
+      "totalDurationMs": 144654,
+      "promptTokens": 209978,
+      "completionTokens": 16803,
+      "tokens": 226781,
+      "calls": 14,
+      "models": {
+        "deepseek-flash": 14
+      },
+      "strongCalls": 0,
+      "rounds": [
+        {
+          "round": 1,
+          "prompt": "结算页面 输入手机号时页面自动切回首页了，修复这个问题",
+          "durationMs": 113349,
+          "runId": "b0b9a93c-abad-4f40-a741-f96b08f5479f",
+          "runStatus": "failed",
+          "runError": "自动验收连续 3 次未通过，修复后仍是相同的失败，可能不是应用问题，请手动验证并关闭误报项或继续反馈。自动验收未通过：\n1. 结算页输入手机号不跳回首页：第 7 步「结算页手机号框显示已输入的号码」未通过：没有看到文字「13800138000」（实际看到：AuraLens 首页 全部商品 智能音频 AR 显示 运动拍摄 结算 🛒 购物车 1 结算 收货信息 收货人 手机号 收货地址 支付方式 💳 银行卡支付 🅰️ 支付宝 💬 微信支付 订单商品 AuraLens Air 智能音频眼镜 × 1 ¥899 运费 免运费 应付 ¥899 确认支付 ¥899 支付即表示同意《AuraLens 服务条款》，支持 7 天无理由退换 已加入购物车：AuraLens Air 智能音频眼镜）",
+          "savedNewVersion": false,
+          "newVersionSeq": [],
+          "evaluated": "candidate",
+          "candidateFound": true,
+          "candidateFixed": true,
+          "candidateOracleReason": "",
+          "deliveredFixed": false,
+          "deliveredOracleReason": "交互检查未通过: Page.wait_for_selector: Timeout 5000ms exceeded.\nCall log:\n  - waiting for locator(\"#fPhone\") to be visible\n    15 × locator resolved to hidden <input type=\"tel\" id=\"fPhone\" maxlength=\"11\" inputmode=\"numeric\" placeholder=\"11 位手机号\"/>\n",
+          "failedChecks": [
+            {
+              "id": "flow-checkout-phone-stay",
+              "title": "结算页输入手机号不跳回首页",
+              "status": "failed",
+              "code": "assertion",
+              "detail": "第 7 步「结算页手机号框显示已输入的号码」未通过：没有看到文字「13800138000」（实际看到：AuraLens 首页 全部商品 智能音频 AR 显示 运动拍摄 结算 🛒 购物车 1 结算 收货信息 收货人 手机号 收货地址 支付方式 💳 银行卡支付 🅰️ 支付宝 💬 微信支付 订单商品 AuraLens Air 智能音频眼镜 × 1 ¥899 运费 免运费 应付 ¥899 确认支付 ¥899 支付即表示同意《AuraLens 服务条款》，支持 7 天无理由退换 已加入购物车：AuraLens Air 智能音频眼镜）"
+            }
+          ],
+          "usage": {
+            "promptTokens": 182005,
+            "completionTokens": 14994,
+            "tokens": 196999,
+            "calls": 12,
+            "durationMs": 40410,
+            "models": {
+              "deepseek-flash": 12
+            },
+            "strongCalls": 0
+          }
+        },
+        {
+          "round": 2,
+          "prompt": "这个问题还没有解决，请继续修复：结算页面 输入手机号时页面自动切回首页了，修复这个问题",
+          "durationMs": 31305,
+          "runId": "31b02f97-48f4-41af-b915-84aecc4175cf",
+          "runStatus": "succeeded",
+          "runError": null,
+          "savedNewVersion": true,
+          "newVersionSeq": [
+            2
+          ],
+          "evaluated": "candidate",
+          "candidateFound": true,
+          "candidateFixed": true,
+          "candidateOracleReason": "",
+          "deliveredFixed": true,
+          "deliveredOracleReason": "",
+          "failedChecks": [
+            {
+              "id": "flow-checkout-phone-stay",
+              "title": "结算页输入手机号不跳回首页",
+              "status": "failed",
+              "code": "assertion",
+              "detail": "第 7 步「手机号输入框仍显示已输入的号码」未通过：没有看到文字「13800138000」（页面文字：AuraLens 首页 全部商品 智能音频 AR 显示 运动拍摄 结算 🛒 购物车 1 结算 收货信息 收货人 手机号 收货地址 支付方式 💳 银行卡支付 🅰️ 支付宝 💬 微信支付 订单商品 AuraLens Air 智能音频眼镜 × 1 ¥899 运费 免运费 应付 ¥899 确认支付 ¥899 支付即表示同意《AuraLens 服务条款》，支持 7 天无理由退换 已加入购物车：AuraLens Air 智能音频眼镜）"
+            }
+          ],
+          "usage": {
+            "promptTokens": 27973,
+            "completionTokens": 1809,
+            "tokens": 29782,
+            "calls": 2,
+            "durationMs": 6040,
+            "models": {
+              "deepseek-flash": 2
+            },
+            "strongCalls": 0
+          }
+        }
+      ],
+      "error": null
+    },
+    {
+      "caseId": "state-checkout-typing",
+      "category": "calc_state",
+      "title": "结算页输入手机号自动跳回首页",
+      "run": 2,
+      "fixed": true,
+      "candidateFixed": true,
+      "passRound": 1,
+      "roundsAttempted": 1,
+      "savedVersion": true,
+      "totalDurationMs": 57225,
+      "promptTokens": 41624,
+      "completionTokens": 15251,
+      "tokens": 56875,
+      "calls": 3,
+      "models": {
+        "deepseek-flash": 3
+      },
+      "strongCalls": 0,
+      "rounds": [
+        {
+          "round": 1,
+          "prompt": "结算页面 输入手机号时页面自动切回首页了，修复这个问题",
+          "durationMs": 57225,
+          "runId": "12afc0f0-61f4-4d5a-a902-b44b185bfab8",
+          "runStatus": "succeeded",
+          "runError": null,
+          "savedNewVersion": true,
+          "newVersionSeq": [
+            2
+          ],
+          "evaluated": "candidate",
+          "candidateFound": true,
+          "candidateFixed": true,
+          "candidateOracleReason": "",
+          "deliveredFixed": true,
+          "deliveredOracleReason": "",
+          "failedChecks": [
+            {
+              "id": "flow-checkout-phone-stay",
+              "title": "结算页输入手机号页面不跳回首页",
+              "status": "failed",
+              "code": "assertion",
+              "detail": "第 7 步「手机号输入框仍显示已填号码」未通过：没有看到文字「13800138000」（实际看到：AuraLens 首页 全部商品 智能音频 AR 显示 运动拍摄 结算 🛒 购物车 1 结算 收货信息 收货人 手机号 收货地址 支付方式 💳 银行卡支付 🅰️ 支付宝 💬 微信支付 订单商品 AuraLens Air 智能音频眼镜 × 1 ¥899 运费 免运费 应付 ¥899 确认支付 ¥899 支付即表示同意《AuraLens 服务条款》，支持 7 天无理由退换 已加入购物车：AuraLens Air 智能音频眼镜）"
+            }
+          ],
+          "usage": {
+            "promptTokens": 41624,
+            "completionTokens": 15251,
+            "tokens": 56875,
+            "calls": 3,
+            "durationMs": 32205,
+            "models": {
+              "deepseek-flash": 3
+            },
+            "strongCalls": 0
+          }
+        }
+      ],
+      "error": null
+    },
+    {
+      "caseId": "state-checkout-typing",
+      "category": "calc_state",
+      "title": "结算页输入手机号自动跳回首页",
+      "run": 3,
+      "fixed": true,
+      "candidateFixed": true,
+      "passRound": 1,
+      "roundsAttempted": 1,
+      "savedVersion": true,
+      "totalDurationMs": 28170,
+      "promptTokens": 27896,
+      "completionTokens": 1627,
+      "tokens": 29523,
+      "calls": 2,
+      "models": {
+        "deepseek-flash": 2
+      },
+      "strongCalls": 0,
+      "rounds": [
+        {
+          "round": 1,
+          "prompt": "结算页面 输入手机号时页面自动切回首页了，修复这个问题",
+          "durationMs": 28170,
+          "runId": "bc234f2c-7f9b-4d7d-8914-d9991bef38e5",
+          "runStatus": "succeeded",
+          "runError": null,
+          "savedNewVersion": true,
+          "newVersionSeq": [
+            2
+          ],
+          "evaluated": "candidate",
+          "candidateFound": true,
+          "candidateFixed": true,
+          "candidateOracleReason": "",
+          "deliveredFixed": true,
+          "deliveredOracleReason": "",
+          "failedChecks": [],
+          "usage": {
+            "promptTokens": 27896,
+            "completionTokens": 1627,
+            "tokens": 29523,
+            "calls": 2,
+            "durationMs": 9074,
+            "models": {
+              "deepseek-flash": 2
+            },
+            "strongCalls": 0
+          }
+        }
+      ],
+      "error": null
+    }
+  ]
+}

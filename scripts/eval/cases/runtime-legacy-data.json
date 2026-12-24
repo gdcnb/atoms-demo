@@ -1,0 +1,52 @@
+{
+  "id": "runtime-legacy-data",
+  "category": "runtime",
+  "title": "读取旧格式预算数据时页面报错",
+  "source": "合成案例",
+  "requirement": "做一个预算记录应用，可以输入支出名称并添加到列表",
+  "userPrompt": "打开页面就报错，之前保存的预算记录都看不到了，新增也加不上",
+  "followUpPrompt": "这个问题还没有解决，请继续修复：打开页面就报错，之前保存的预算记录都看不到了，新增也加不上",
+  "startingHtml": "html/runtime-legacy-data.html",
+  "startingData": {
+    "budget_items": {
+      "records": [
+        { "name": "午餐", "amount": 25 },
+        { "name": "交通", "amount": 6 }
+      ]
+    }
+  },
+  "startingFlows": [
+    {
+      "id": "title-visible",
+      "title": "预算记录标题可见",
+      "criterion": "页面显示预算记录标题",
+      "source": "core",
+      "steps": [
+        { "act": "expectText", "contains": "预算记录", "desc": "看到预算记录标题" }
+      ]
+    }
+  ],
+  "passCondition": "页面无未捕获错误，显示旧数据「午餐」「交通」，新增「咖啡」并刷新后旧记录与新记录都仍然显示",
+  "oracle": {
+    "type": "actions",
+    "requireNoErrors": true,
+    "preloadStorage": {
+      "budget_items": {
+        "records": [
+          { "name": "午餐", "amount": 25 },
+          { "name": "交通", "amount": 6 }
+        ]
+      }
+    },
+    "steps": [
+      { "act": "expectText", "text": "午餐" },
+      { "act": "expectText", "text": "交通" },
+      { "act": "fill", "selector": "#itemInput", "value": "咖啡" },
+      { "act": "click", "selector": "#addItem" },
+      { "act": "expectText", "text": "咖啡" },
+      { "act": "reload" },
+      { "act": "expectText", "text": "午餐" },
+      { "act": "expectText", "text": "咖啡" }
+    ]
+  }
+}

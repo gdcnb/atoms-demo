@@ -1,0 +1,357 @@
+{
+  "id": "state-checkout-typing",
+  "category": "calc_state",
+  "title": "结算页输入手机号自动跳回首页",
+  "source": "脱敏自历史电商项目的 v1（仅保留应用 HTML、用户文案与验收流程/结果）",
+  "requirement": "做一个AI眼镜的电商独立站",
+  "userPrompt": "结算页面 输入手机号时页面自动切回首页了，修复这个问题",
+  "followUpPrompt": "这个问题还没有解决，请继续修复：结算页面 输入手机号时页面自动切回首页了，修复这个问题",
+  "startingHtml": "html/state-checkout-typing.html",
+  "startingFlows": [
+    {
+      "id": "sku-structure",
+      "title": "核心商品结构可浏览",
+      "criterion": "明确品类与选品结构｜验收标准：核心SKU不少于5个",
+      "steps": [
+        {
+          "act": "click",
+          "target": {
+            "text": "立即选购"
+          }
+        },
+        {
+          "act": "expectText",
+          "contains": "共 6 款商品"
+        },
+        {
+          "act": "expectText",
+          "contains": "AuraLens Air 智能音频眼镜"
+        },
+        {
+          "act": "expectText",
+          "contains": "AuraLens Sport Lite 轻运动眼镜"
+        }
+      ],
+      "source": "core"
+    },
+    {
+      "id": "nav-category",
+      "title": "首页与分类页可正常跳转",
+      "criterion": "搭建站点框架与导航｜验收标准：首页与分类页可正常跳转",
+      "steps": [
+        {
+          "act": "click",
+          "target": {
+            "text": "全部商品"
+          }
+        },
+        {
+          "act": "expectText",
+          "contains": "全部商品"
+        },
+        {
+          "act": "expectText",
+          "contains": "共 6 款商品"
+        },
+        {
+          "act": "click",
+          "target": {
+            "text": "首页"
+          }
+        },
+        {
+          "act": "expectText",
+          "contains": "看得见未来的智能眼镜"
+        }
+      ],
+      "source": "core"
+    },
+    {
+      "id": "spec-addcart",
+      "title": "可切换商品配置并加入购物车",
+      "criterion": "实现商品详情与规格选择｜验收标准：可切换配置并加购",
+      "steps": [
+        {
+          "act": "click",
+          "target": {
+            "text": "全部商品"
+          }
+        },
+        {
+          "act": "click",
+          "target": {
+            "text": "查看详情",
+            "nth": 0
+          }
+        },
+        {
+          "act": "expectText",
+          "contains": "AuraLens Air 智能音频眼镜"
+        },
+        {
+          "act": "click",
+          "target": {
+            "text": "防蓝光镜片"
+          }
+        },
+        {
+          "act": "expectText",
+          "contains": "已选：防蓝光镜片"
+        },
+        {
+          "act": "click",
+          "target": {
+            "text": "加入购物车"
+          }
+        },
+        {
+          "act": "click",
+          "target": {
+            "text": "🛒 购物车"
+          }
+        },
+        {
+          "act": "expectText",
+          "contains": "防蓝光镜片"
+        }
+      ],
+      "source": "core"
+    },
+    {
+      "id": "checkout-pay",
+      "title": "下单支付闭环跑通",
+      "criterion": "接入购物车与支付流程｜验收标准：下单支付闭环跑通",
+      "steps": [
+        {
+          "act": "click",
+          "target": {
+            "text": "立即选购"
+          }
+        },
+        {
+          "act": "click",
+          "target": {
+            "text": "加入购物车",
+            "nth": 0
+          }
+        },
+        {
+          "act": "click",
+          "target": {
+            "text": "🛒 购物车"
+          }
+        },
+        {
+          "act": "click",
+          "target": {
+            "text": "去结算"
+          }
+        },
+        {
+          "act": "fill",
+          "target": {
+            "placeholder": "请输入姓名"
+          },
+          "value": "张三"
+        },
+        {
+          "act": "fill",
+          "target": {
+            "placeholder": "11 位手机号"
+          },
+          "value": "13800138000"
+        },
+        {
+          "act": "fill",
+          "target": {
+            "placeholder": "省 / 市 / 区 / 详细地址"
+          },
+          "value": "上海市浦东新区世纪大道100号"
+        },
+        {
+          "act": "click",
+          "target": {
+            "text": "支付宝"
+          }
+        },
+        {
+          "act": "click",
+          "target": {
+            "text": "确认支付"
+          }
+        },
+        {
+          "act": "expectText",
+          "contains": "下单成功"
+        },
+        {
+          "act": "expectText",
+          "contains": "支付宝"
+        },
+        {
+          "act": "expectText",
+          "contains": "张三"
+        }
+      ],
+      "source": "core"
+    },
+    {
+      "id": "mobile-access",
+      "title": "手机端布局可访问且购物车可用",
+      "criterion": "完成移动端适配与上线检测｜验收标准：手机端无错位可访问",
+      "steps": [
+        {
+          "act": "expectVisible",
+          "target": {
+            "text": "🛒 购物车"
+          }
+        },
+        {
+          "act": "expectText",
+          "contains": "看得见未来的智能眼镜"
+        },
+        {
+          "act": "click",
+          "target": {
+            "text": "立即选购"
+          }
+        },
+        {
+          "act": "expectText",
+          "contains": "共 6 款商品"
+        },
+        {
+          "act": "click",
+          "target": {
+            "text": "商品"
+          }
+        },
+        {
+          "act": "expectText",
+          "contains": "AuraLens Air 智能音频眼镜"
+        }
+      ],
+      "source": "core"
+    }
+  ],
+  "startingReport": {
+    "ok": false,
+    "verdict": "partial",
+    "durationMs": 9944,
+    "flowsCount": 5,
+    "checks": [
+      {
+        "id": "open",
+        "title": "打开后正常显示",
+        "kind": "generic",
+        "status": "passed",
+        "detail": "标题：AuraLens 智能眼镜 · 独立站"
+      },
+      {
+        "id": "slow-storage",
+        "title": "存储较慢时仍能显示",
+        "kind": "generic",
+        "status": "passed"
+      },
+      {
+        "id": "storage-error",
+        "title": "存储读写失败时仍能使用",
+        "kind": "generic",
+        "status": "passed"
+      },
+      {
+        "id": "existing-data",
+        "title": "已有数据时正常打开",
+        "kind": "generic",
+        "status": "skipped",
+        "detail": "项目还没有已保存的数据"
+      },
+      {
+        "id": "flow-sku-structure",
+        "title": "核心商品结构可浏览",
+        "kind": "flow",
+        "status": "passed",
+        "criterion": "明确品类与选品结构｜验收标准：核心SKU不少于5个",
+        "flowId": "sku-structure"
+      },
+      {
+        "id": "flow-nav-category",
+        "title": "首页与分类页可正常跳转",
+        "kind": "flow",
+        "status": "passed",
+        "criterion": "搭建站点框架与导航｜验收标准：首页与分类页可正常跳转",
+        "flowId": "nav-category"
+      },
+      {
+        "id": "flow-spec-addcart",
+        "title": "可切换商品配置并加入购物车",
+        "kind": "flow",
+        "status": "failed",
+        "criterion": "实现商品详情与规格选择｜验收标准：可切换配置并加购",
+        "flowId": "spec-addcart",
+        "detail": "第 2 步「点击「查看详情」」未通过：找不到可点击的元素「查看详情」（页面上的控件：button:首页、button:全部商品、button:智能音频、button:AR 显示、button:运动拍摄、button:结算、button:🛒 购物车 0、button:全部商品、button:智能音频眼镜、button:AR 显示眼镜、button:运动拍摄眼镜、button:查看详情）",
+        "code": "target"
+      },
+      {
+        "id": "flow-checkout-pay",
+        "title": "下单支付闭环跑通",
+        "kind": "flow",
+        "status": "failed",
+        "criterion": "接入购物车与支付流程｜验收标准：下单支付闭环跑通",
+        "flowId": "checkout-pay",
+        "detail": "第 2 步「点击「加入购物车」」未通过：找不到可点击的元素「加入购物车」（页面上的控件：button:首页、button:全部商品、button:智能音频、button:AR 显示、button:运动拍摄、button:结算、button:🛒 购物车 0、button:全部商品、button:智能音频眼镜、button:AR 显示眼镜、button:运动拍摄眼镜、button:查看详情）",
+        "code": "target"
+      },
+      {
+        "id": "flow-mobile-access",
+        "title": "手机端布局可访问且购物车可用",
+        "kind": "flow",
+        "status": "passed",
+        "criterion": "完成移动端适配与上线检测｜验收标准：手机端无错位可访问",
+        "flowId": "mobile-access"
+      }
+    ]
+  },
+  "passCondition": "在结算页用键盘输入完整手机号 13800138000 后仍停留在结算页，输入框保留完整手机号且无未捕获错误",
+  "oracle": {
+    "type": "actions",
+    "requireNoErrors": true,
+    "steps": [
+      {
+        "act": "click",
+        "selector": "#desktopNav button[data-go=\"category\"]"
+      },
+      {
+        "act": "click",
+        "selector": "[data-quickadd]:visible"
+      },
+      {
+        "act": "click",
+        "selector": "#desktopNav button[data-go=\"checkout\"]"
+      },
+      {
+        "act": "wait",
+        "ms": 300
+      },
+      {
+        "act": "click",
+        "selector": "#fPhone"
+      },
+      {
+        "act": "type",
+        "selector": "#fPhone",
+        "value": "13800138000",
+        "delay": 25
+      },
+      {
+        "act": "expectVisible",
+        "selector": "#fPhone"
+      },
+      {
+        "act": "expectValue",
+        "selector": "#fPhone",
+        "expected": "13800138000"
+      }
+    ]
+  }
+}

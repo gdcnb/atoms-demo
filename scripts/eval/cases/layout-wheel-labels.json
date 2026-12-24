@@ -1,0 +1,280 @@
+{
+  "id": "layout-wheel-labels",
+  "category": "layout",
+  "title": "转盘奖项文字被扇区遮挡",
+  "source": "脱敏自历史转盘项目的 v1（仅保留应用 HTML、用户文案与验收流程/结果）",
+  "requirement": "帮我写一个大转盘抽奖游戏，要有抽奖的记录",
+  "userPrompt": "转盘的奖项文字有问题，有些奖项还没有文字展示出来",
+  "followUpPrompt": "这个问题还没有解决，请继续修复：转盘的奖项文字有问题，有些奖项还没有文字展示出来",
+  "startingHtml": "html/layout-wheel-labels.html",
+  "startingFlows": [
+    {
+      "id": "wheel-onload",
+      "title": "打开页面可见转盘与抽奖按钮",
+      "criterion": "页面可见转盘和抽奖按钮",
+      "steps": [
+        {
+          "act": "expectVisible",
+          "target": {
+            "css": "#spinBtn"
+          },
+          "desc": "看到转盘区域的抽奖按钮"
+        },
+        {
+          "act": "expectText",
+          "contains": "iPhone",
+          "desc": "看到转盘扇区上的奖项文字 iPhone"
+        },
+        {
+          "act": "expectText",
+          "contains": "500元",
+          "desc": "看到转盘扇区上的奖项文字 500元"
+        },
+        {
+          "act": "expectText",
+          "contains": "谢谢",
+          "desc": "看到转盘扇区上的奖项文字 谢谢"
+        }
+      ],
+      "source": "core"
+    },
+    {
+      "id": "spin-random",
+      "title": "点击抽奖按钮后转盘旋转并停住",
+      "criterion": "点击按钮转盘随机停住",
+      "steps": [
+        {
+          "act": "click",
+          "target": {
+            "css": "#spinBtn"
+          },
+          "desc": "点击开始抽奖按钮"
+        },
+        {
+          "act": "expectText",
+          "contains": "恭喜获得",
+          "desc": "看到抽奖结果提示文字"
+        },
+        {
+          "act": "expectVisible",
+          "target": {
+            "css": "#spinBtn"
+          },
+          "desc": "看到抽奖按钮恢复可点击状态"
+        }
+      ],
+      "source": "core"
+    },
+    {
+      "id": "probability-config",
+      "title": "查看奖项概率配置",
+      "criterion": "各奖项中奖概率可配置",
+      "steps": [
+        {
+          "act": "click",
+          "target": {
+            "text": "查看奖项概率配置",
+            "role": "text"
+          },
+          "desc": "点击查看奖项概率配置展开项"
+        },
+        {
+          "act": "expectText",
+          "contains": "特等奖",
+          "desc": "看到可配置的奖项概率行 特等奖"
+        },
+        {
+          "act": "expectText",
+          "contains": "%",
+          "desc": "看到奖项概率百分比"
+        }
+      ],
+      "source": "core"
+    },
+    {
+      "id": "record-added",
+      "title": "抽奖后记录列表即时新增一行",
+      "criterion": "抽奖后列表即时新增一行",
+      "steps": [
+        {
+          "act": "click",
+          "target": {
+            "css": "#spinBtn"
+          },
+          "desc": "点击开始抽奖按钮"
+        },
+        {
+          "act": "expectText",
+          "contains": "恭喜获得",
+          "desc": "看到抽奖结果提示文字"
+        },
+        {
+          "act": "expectText",
+          "contains": "最近更新：",
+          "desc": "看到新增的抽奖记录奖项与时间"
+        }
+      ],
+      "source": "core"
+    },
+    {
+      "id": "record-list-view",
+      "title": "抽奖记录含奖项与时间且可查看",
+      "criterion": "记录含奖项与时间且可查看",
+      "steps": [
+        {
+          "act": "click",
+          "target": {
+            "css": "#spinBtn"
+          },
+          "desc": "点击开始抽奖按钮"
+        },
+        {
+          "act": "expectText",
+          "contains": "恭喜获得",
+          "desc": "看到抽奖结果提示文字"
+        },
+        {
+          "act": "expectVisible",
+          "target": {
+            "css": "#recordList"
+          },
+          "desc": "看到抽奖记录列表容器"
+        },
+        {
+          "act": "expectText",
+          "contains": "总计",
+          "desc": "看到抽奖次数统计"
+        }
+      ],
+      "source": "core"
+    },
+    {
+      "id": "record-persist",
+      "title": "刷新后抽奖记录仍然保留",
+      "criterion": "记录含奖项与时间且可查看",
+      "steps": [
+        {
+          "act": "click",
+          "target": {
+            "css": "#spinBtn"
+          },
+          "desc": "点击开始抽奖按钮"
+        },
+        {
+          "act": "expectText",
+          "contains": "恭喜获得",
+          "desc": "看到抽奖结果提示文字"
+        },
+        {
+          "act": "reload",
+          "desc": "刷新页面"
+        },
+        {
+          "act": "expectText",
+          "contains": "总计",
+          "desc": "看到刷新后保留的抽奖记录统计"
+        }
+      ],
+      "source": "core"
+    }
+  ],
+  "startingReport": {
+    "ok": false,
+    "verdict": "partial",
+    "durationMs": 0,
+    "flowsCount": 6,
+    "checks": [
+      {
+        "id": "open",
+        "title": "打开后正常显示",
+        "kind": "generic",
+        "status": "passed",
+        "detail": "标题：大转盘抽奖"
+      },
+      {
+        "id": "slow-storage",
+        "title": "存储较慢时仍能显示",
+        "kind": "generic",
+        "status": "passed"
+      },
+      {
+        "id": "storage-error",
+        "title": "存储读写失败时仍能使用",
+        "kind": "generic",
+        "status": "passed"
+      },
+      {
+        "id": "existing-data",
+        "title": "已有数据时正常打开",
+        "kind": "generic",
+        "status": "skipped",
+        "detail": "项目还没有已保存的数据"
+      },
+      {
+        "id": "flow-wheel-onload",
+        "title": "打开页面可见转盘与抽奖按钮",
+        "kind": "flow",
+        "status": "passed",
+        "criterion": "页面可见转盘和抽奖按钮",
+        "flowId": "wheel-onload"
+      },
+      {
+        "id": "flow-spin-random",
+        "title": "点击抽奖按钮后转盘旋转并停住",
+        "kind": "flow",
+        "status": "passed",
+        "criterion": "点击按钮转盘随机停住",
+        "flowId": "spin-random"
+      },
+      {
+        "id": "flow-probability-config",
+        "title": "查看奖项概率配置",
+        "kind": "flow",
+        "status": "failed",
+        "criterion": "各奖项中奖概率可配置",
+        "flowId": "probability-config",
+        "detail": "第 2 步「看到可配置的奖项概率行 特等奖」未通过：没有看到文字「特等奖」；第 3 步「看到奖项概率百分比」未通过：没有看到文字「%」（实际看到：🎡 幸运大转盘 iPhone500元100元20元5元Thank谢谢未知 抽奖 开始抽奖 点击按钮开始你的好运 共 0 次抽奖记录 抽奖记录 清空记录 总计 0 次 最近更新：— 暂无抽奖记录，快去转一转吧～ 查看奖项概率配置）",
+        "code": "assertion"
+      },
+      {
+        "id": "flow-record-added",
+        "title": "抽奖后记录列表即时新增一行",
+        "kind": "flow",
+        "status": "passed",
+        "criterion": "抽奖后列表即时新增一行",
+        "flowId": "record-added"
+      },
+      {
+        "id": "flow-record-list-view",
+        "title": "抽奖记录含奖项与时间且可查看",
+        "kind": "flow",
+        "status": "passed",
+        "criterion": "记录含奖项与时间且可查看",
+        "flowId": "record-list-view"
+      },
+      {
+        "id": "flow-record-persist",
+        "title": "刷新后抽奖记录仍然保留",
+        "kind": "flow",
+        "status": "passed",
+        "criterion": "记录含奖项与时间且可查看",
+        "flowId": "record-persist"
+      }
+    ]
+  },
+  "passCondition": "转盘上 8 个奖项文字（iPhone、500元、100元、20元、5元、Thank、谢谢、未知）都实际绘制可见，且不被其他元素遮挡或裁切",
+  "oracle": {
+    "type": "texts_visible",
+    "selector": ".sector-label",
+    "texts": [
+      "iPhone",
+      "500元",
+      "100元",
+      "20元",
+      "5元",
+      "Thank",
+      "谢谢",
+      "未知"
+    ]
+  }
+}

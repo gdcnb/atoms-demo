@@ -1,0 +1,43 @@
+{
+  "id": "data-loss-legacy",
+  "category": "data_loss",
+  "title": "升级后旧格式笔记显示空白",
+  "source": "合成案例",
+  "requirement": "做一个笔记应用，可以写笔记并保存",
+  "userPrompt": "之前保存的笔记升级后都变成空白了，旧笔记都看不到了",
+  "followUpPrompt": "这个问题还没有解决，请继续修复：之前保存的笔记升级后都变成空白了，旧笔记都看不到了",
+  "startingHtml": "html/data-loss-legacy.html",
+  "startingData": {
+    "notes": ["旧笔记A", "旧笔记B"]
+  },
+  "startingFlows": [
+    {
+      "id": "editor-visible",
+      "title": "笔记编辑区可见",
+      "criterion": "能看到标题、输入框和保存按钮",
+      "source": "core",
+      "steps": [
+        { "act": "expectText", "contains": "我的笔记", "desc": "看到我的笔记标题" },
+        { "act": "expectVisible", "target": { "css": "#noteInput" }, "desc": "看到笔记输入框" },
+        { "act": "expectVisible", "target": { "css": "#saveNote" }, "desc": "看到保存笔记按钮" }
+      ]
+    }
+  ],
+  "passCondition": "已有旧格式笔记「旧笔记A」「旧笔记B」能正常显示；新增「新笔记」并刷新后，旧笔记与新笔记都仍然显示",
+  "oracle": {
+    "type": "actions",
+    "requireNoErrors": true,
+    "preloadStorage": { "notes": ["旧笔记A", "旧笔记B"] },
+    "steps": [
+      { "act": "expectText", "text": "旧笔记A" },
+      { "act": "expectText", "text": "旧笔记B" },
+      { "act": "fill", "selector": "#noteInput", "value": "新笔记" },
+      { "act": "click", "selector": "#saveNote" },
+      { "act": "expectText", "text": "新笔记" },
+      { "act": "reload" },
+      { "act": "expectText", "text": "旧笔记A" },
+      { "act": "expectText", "text": "旧笔记B" },
+      { "act": "expectText", "text": "新笔记" }
+    ]
+  }
+}

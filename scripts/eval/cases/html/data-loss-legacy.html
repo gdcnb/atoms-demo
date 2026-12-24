@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>我的笔记</title>
+<style>
+  body{margin:0;padding:16px;font-family:system-ui,-apple-system,"PingFang SC",sans-serif;background:#fffdf7;color:#222}
+  h1{font-size:20px;margin:0 0 12px}
+  textarea{width:100%;max-width:520px;height:90px;padding:10px;font-size:15px;border:1px solid #ccc;border-radius:8px;box-sizing:border-box;display:block;margin-bottom:8px}
+  button{padding:10px 16px;font-size:15px;border:0;border-radius:8px;background:#16a34a;color:#fff}
+  li{padding:8px 4px;border-bottom:1px solid #eee;min-height:20px}
+</style>
+</head>
+<body>
+<h1>我的笔记</h1>
+<textarea id="noteInput" placeholder="写一条笔记"></textarea>
+<button id="saveNote" type="button">保存笔记</button>
+<ul id="notes"></ul>
+<script>
+  const input = document.getElementById("noteInput");
+  const list = document.getElementById("notes");
+  let notes = [];
+
+  function render() {
+    list.innerHTML = "";
+    notes.forEach((note) => {
+      const li = document.createElement("li");
+      const title = document.createElement("span");
+      title.className = "note-title";
+      title.textContent = note.text || "";
+      li.appendChild(title);
+      list.appendChild(li);
+    });
+  }
+
+  async function load() {
+    try {
+      const saved = await window.appStorage.get("notes");
+      notes = Array.isArray(saved) ? saved : [];
+    } catch (e) {
+      notes = [];
+    }
+    render();
+  }
+
+  document.getElementById("saveNote").addEventListener("click", async () => {
+    const value = input.value.trim();
+    if (!value) return;
+    notes.push({ id: Date.now(), text: value, done: false });
+    render();
+    input.value = "";
+    try {
+      await window.appStorage.set("notes", notes);
+    } catch (e) {}
+  });
+
+  load();
+</script>
+</body>
+</html>

@@ -1,0 +1,888 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AuraLens 智能眼镜 · 独立站</title>
+<style>
+  :root{
+    --bg:#0e1116; --surface:#171c24; --surface2:#1f2631; --line:#2a3340;
+    --text:#e8edf4; --muted:#8b98a9; --brand:#4f8cff; --brand2:#6fd3c7; --ok:#3ecf8e; --warn:#ffb020; --danger:#ff5c5c;
+    --radius:14px;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;padding:0}
+  body{
+    background:var(--bg); color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    font-size:15px; line-height:1.55; padding-bottom:64px;
+  }
+  img{max-width:100%; display:block}
+  button{font:inherit; cursor:pointer; border:0; background:none; color:inherit}
+  a{color:inherit; text-decoration:none}
+
+  /* ---------- Header ---------- */
+  header.top{
+    position:sticky; top:0; z-index:40;
+    background:rgba(14,17,22,.92); backdrop-filter:blur(10px);
+    border-bottom:1px solid var(--line);
+  }
+  .top-inner{
+    max-width:1120px; margin:0 auto; padding:10px 14px;
+    display:flex; align-items:center; gap:10px;
+  }
+  .logo{display:flex; align-items:center; gap:8px; font-weight:800; letter-spacing:.5px; font-size:17px; white-space:nowrap}
+  .logo .dot{
+    width:24px;height:24px;border-radius:8px;
+    background:linear-gradient(135deg,var(--brand),var(--brand2));
+    box-shadow:0 0 14px rgba(79,140,255,.55);
+  }
+  .nav{display:flex; gap:6px; margin-left:auto; flex-wrap:wrap}
+  .nav button{
+    padding:7px 11px; border-radius:10px; color:var(--muted); font-size:13px;
+    transition:.18s; white-space:nowrap;
+  }
+  .nav button:hover{color:var(--text); background:var(--surface2)}
+  .nav button.active{color:#fff; background:linear-gradient(135deg,rgba(79,140,255,.28),rgba(111,211,199,.22)); border:1px solid rgba(79,140,255,.45)}
+  .cart-btn{
+    position:relative; padding:7px 12px; border-radius:10px; border:1px solid var(--line);
+    background:var(--surface); font-size:13px; display:flex; align-items:center; gap:6px;
+  }
+  .badge{
+    min-width:18px; height:18px; padding:0 5px; border-radius:9px; font-size:11px;
+    background:var(--brand); color:#fff; display:grid; place-items:center; font-weight:700;
+  }
+
+  /* ---------- Layout ---------- */
+  main{max-width:1120px; margin:0 auto; padding:14px}
+  .view{display:none; animation:fade .22s ease}
+  .view.active{display:block}
+  @keyframes fade{from{opacity:0; transform:translateY(6px)}to{opacity:1; transform:none}}
+  h1,h2,h3{margin:0 0 8px}
+  .section-title{font-size:16px; font-weight:700; margin:22px 0 10px; display:flex; align-items:center; gap:8px}
+  .section-title::before{content:""; width:4px; height:16px; border-radius:2px; background:linear-gradient(180deg,var(--brand),var(--brand2))}
+  .muted{color:var(--muted); font-size:13px}
+
+  /* ---------- Hero ---------- */
+  .hero{
+    border-radius:18px; padding:26px 20px; margin-bottom:6px;
+    background:
+      radial-gradient(600px 260px at 88% 12%, rgba(111,211,199,.20), transparent 70%),
+      radial-gradient(520px 240px at 6% 92%, rgba(79,140,255,.24), transparent 70%),
+      var(--surface);
+    border:1px solid var(--line);
+  }
+  .hero h1{font-size:24px; line-height:1.25; margin-bottom:10px}
+  .hero p{color:var(--muted); margin:0 0 16px; max-width:560px}
+  .hero .cta{display:flex; gap:10px; flex-wrap:wrap}
+  .btn{
+    padding:10px 18px; border-radius:11px; font-weight:600; font-size:14px;
+    background:var(--surface2); border:1px solid var(--line); transition:.18s;
+  }
+  .btn:hover{border-color:#3d4a5c}
+  .btn.primary{background:linear-gradient(135deg,var(--brand),#3f6fd8); border-color:transparent; color:#fff; box-shadow:0 6px 18px rgba(79,140,255,.28)}
+  .btn.primary:hover{filter:brightness(1.08)}
+  .btn:disabled{opacity:.5; cursor:not-allowed; box-shadow:none}
+  .btn.block{width:100%; text-align:center}
+  .btn.ghost{background:transparent}
+
+  /* ---------- Product grid ---------- */
+  .grid{display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:14px}
+  .card{
+    background:var(--surface); border:1px solid var(--line); border-radius:var(--radius);
+    overflow:hidden; display:flex; flex-direction:column; transition:.2s;
+  }
+  .card:hover{transform:translateY(-3px); border-color:rgba(79,140,255,.5); box-shadow:0 12px 28px rgba(0,0,0,.35)}
+  .thumb{height:132px; display:grid; place-items:center; position:relative; overflow:hidden}
+  .thumb svg{width:96px; height:auto; opacity:.96}
+  .tag{
+    position:absolute; top:8px; left:8px; font-size:11px; font-weight:700;
+    padding:3px 8px; border-radius:8px; background:rgba(0,0,0,.4); border:1px solid rgba(255,255,255,.16);
+    backdrop-filter:blur(4px);
+  }
+  .card-body{padding:12px; display:flex; flex-direction:column; gap:6px; flex:1}
+  .card-name{font-weight:700; font-size:14.5px}
+  .card-sub{color:var(--muted); font-size:12.5px; min-height:34px}
+  .price-row{display:flex; align-items:baseline; gap:8px; margin-top:auto}
+  .price{color:#fff; font-weight:800; font-size:17px}
+  .price-old{color:var(--muted); font-size:12px; text-decoration:line-through}
+  .card-actions{display:flex; gap:8px; margin-top:8px}
+  .card-actions .btn{flex:1; padding:8px 10px; font-size:13px}
+
+  /* ---------- Filter chips ---------- */
+  .chips{display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px}
+  .chip{padding:7px 14px; border-radius:999px; font-size:13px; border:1px solid var(--line); background:var(--surface); color:var(--muted)}
+  .chip.active{color:#fff; border-color:rgba(79,140,255,.6); background:rgba(79,140,255,.16)}
+
+  /* ---------- Detail ---------- */
+  .detail{display:grid; grid-template-columns:1fr; gap:18px}
+  .detail-visual{
+    border-radius:var(--radius); border:1px solid var(--line); min-height:210px;
+    display:grid; place-items:center; position:relative; overflow:hidden;
+  }
+  .detail-visual svg{width:150px}
+  .detail-info h1{font-size:21px}
+  .opt-label{font-size:13px; color:var(--muted); margin:14px 0 6px; font-weight:600}
+  .opts{display:flex; gap:8px; flex-wrap:wrap}
+  .opt{
+    padding:9px 13px; border-radius:11px; border:1px solid var(--line); background:var(--surface);
+    font-size:13px; transition:.18s; text-align:left;
+  }
+  .opt small{display:block; color:var(--muted); font-size:11.5px; margin-top:2px}
+  .opt.active{border-color:var(--brand); background:rgba(79,140,255,.14); box-shadow:0 0 0 1px rgba(79,140,255,.35) inset}
+  .price-big{font-size:26px; font-weight:800; margin:16px 0 4px}
+  .spec-list{list-style:none; padding:0; margin:14px 0 0; display:grid; gap:6px}
+  .spec-list li{display:flex; gap:10px; font-size:13px; color:var(--muted)}
+  .spec-list li span:first-child{min-width:82px; color:#b9c4d2}
+  .buy-row{display:flex; gap:10px; margin-top:16px; flex-wrap:wrap}
+  .buy-row .btn{flex:1; min-width:140px; padding:12px}
+  .qty{display:flex; align-items:center; gap:0; border:1px solid var(--line); border-radius:11px; overflow:hidden; background:var(--surface)}
+  .qty button{width:38px; height:44px; font-size:18px; color:var(--muted)}
+  .qty button:hover{background:var(--surface2); color:#fff}
+  .qty span{width:38px; text-align:center; font-weight:700}
+
+  /* ---------- Cart / Checkout ---------- */
+  .panel{background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); padding:14px; margin-bottom:12px}
+  .cart-item{display:flex; gap:12px; padding:12px 0; border-bottom:1px solid var(--line)}
+  .cart-item:last-child{border-bottom:0}
+  .ci-thumb{width:62px; height:62px; border-radius:11px; flex:none; display:grid; place-items:center}
+  .ci-thumb svg{width:40px}
+  .ci-main{flex:1; min-width:0}
+  .ci-name{font-weight:700; font-size:14px}
+  .ci-meta{color:var(--muted); font-size:12.5px; margin-top:2px}
+  .ci-right{display:flex; flex-direction:column; align-items:flex-end; gap:8px}
+  .ci-price{font-weight:800}
+  .link-btn{color:var(--muted); font-size:12.5px; text-decoration:underline}
+  .link-btn:hover{color:var(--danger)}
+  .sum-row{display:flex; justify-content:space-between; padding:6px 0; font-size:14px; color:var(--muted)}
+  .sum-row.total{color:#fff; font-weight:800; font-size:18px; border-top:1px dashed var(--line); margin-top:8px; padding-top:12px}
+  .field{margin-bottom:12px}
+  .field label{display:block; font-size:13px; color:var(--muted); margin-bottom:6px}
+  .field input{
+    width:100%; padding:11px 12px; border-radius:11px; background:var(--bg);
+    border:1px solid var(--line); color:var(--text); font-size:14px; outline:none; transition:.18s;
+  }
+  .field input:focus{border-color:var(--brand); box-shadow:0 0 0 3px rgba(79,140,255,.16)}
+  .field input.invalid{border-color:var(--danger)}
+  .err{color:var(--danger); font-size:12px; margin-top:5px; display:none}
+  .err.show{display:block}
+  .pay-methods{display:grid; gap:8px}
+  .pay-opt{
+    display:flex; align-items:center; gap:10px; padding:12px; border-radius:11px;
+    border:1px solid var(--line); background:var(--bg); font-size:14px;
+  }
+  .pay-opt.active{border-color:var(--brand); background:rgba(79,140,255,.12)}
+  .radio{width:16px;height:16px;border-radius:50%;border:2px solid var(--muted); flex:none; position:relative}
+  .pay-opt.active .radio{border-color:var(--brand)}
+  .pay-opt.active .radio::after{content:""; position:absolute; inset:2px; border-radius:50%; background:var(--brand)}
+
+  .empty{
+    text-align:center; padding:44px 16px; color:var(--muted); border:1px dashed var(--line);
+    border-radius:var(--radius); background:var(--surface);
+  }
+  .empty svg{width:74px; margin:0 auto 12px; opacity:.5}
+
+  .ok-box{text-align:center; padding:34px 18px; background:var(--surface); border:1px solid var(--line); border-radius:var(--radius)}
+  .ok-icon{
+    width:62px;height:62px;border-radius:50%; margin:0 auto 14px; display:grid; place-items:center;
+    background:rgba(62,207,142,.14); color:var(--ok); font-size:30px; border:1px solid rgba(62,207,142,.4);
+  }
+  .order-line{display:flex; justify-content:space-between; font-size:13.5px; padding:7px 0; border-bottom:1px solid var(--line); color:var(--muted)}
+  .order-line:last-child{border-bottom:0}
+  .order-line b{color:#fff}
+
+  /* ---------- Toast ---------- */
+  #toast{
+    position:fixed; left:50%; bottom:80px; transform:translate(-50%,20px);
+    background:#232c38; border:1px solid var(--line); color:#fff;
+    padding:11px 18px; border-radius:12px; font-size:13.5px; z-index:90;
+    opacity:0; pointer-events:none; transition:.26s; box-shadow:0 10px 30px rgba(0,0,0,.45);
+    max-width:88vw; text-align:center;
+  }
+  #toast.show{opacity:1; transform:translate(-50%,0)}
+
+  /* ---------- Bottom mobile bar ---------- */
+  .tabbar{
+    position:fixed; bottom:0; left:0; right:0; z-index:50;
+    display:none; background:rgba(23,28,36,.96); border-top:1px solid var(--line);
+    backdrop-filter:blur(10px);
+    padding:5px 4px calc(5px + env(safe-area-inset-bottom));
+  }
+  .tabbar button{
+    flex:1; display:flex; flex-direction:column; align-items:center; gap:2px;
+    padding:6px 2px; border-radius:10px; font-size:11px; color:var(--muted);
+  }
+  .tabbar button.active{color:var(--brand)}
+  .tabbar .ic{font-size:17px; line-height:1}
+  .tabbar .tb-badge{
+    position:absolute; transform:translate(12px,-4px); min-width:15px; height:15px; padding:0 4px;
+    border-radius:8px; background:var(--brand); color:#fff; font-size:10px; display:grid; place-items:center; font-weight:700;
+  }
+
+  /* ---------- Desktop detail two-col ---------- */
+  @media (min-width:760px){
+    .detail{grid-template-columns:1fr 1fr; align-items:start}
+    .hero h1{font-size:30px}
+    .hero{padding:38px 34px}
+    .detail-visual{min-height:330px}
+  }
+  @media (max-width:759px){
+    .nav{display:none}
+    .tabbar{display:flex}
+    .top-inner{padding:9px 12px}
+    main{padding:12px 12px 20px}
+    .hero{padding:20px 16px; border-radius:14px}
+    .hero h1{font-size:20px}
+    .grid{grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:10px}
+    .thumb{height:104px}
+    .thumb svg{width:72px}
+    .card-sub{display:none}
+    .card-name{font-size:13.5px}
+    .price{font-size:15px}
+    .card-actions{flex-direction:column}
+    .card-actions .btn{padding:8px}
+    .buy-row .btn{min-width:0}
+  }
+  @media (max-width:400px){
+    .grid{grid-template-columns:1fr 1fr; gap:8px}
+    .card-body{padding:9px}
+  }
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="top-inner">
+    <div class="logo"><span class="dot"></span>AuraLens</div>
+    <nav class="nav" id="desktopNav">
+      <button data-go="home">首页</button>
+      <button data-go="category" data-cat="all">全部商品</button>
+      <button data-go="category" data-cat="audio">智能音频</button>
+      <button data-go="category" data-cat="ar">AR 显示</button>
+      <button data-go="category" data-cat="sport">运动拍摄</button>
+      <button data-go="checkout">结算</button>
+    </nav>
+    <button class="cart-btn" data-go="cart" style="margin-left:auto">🛒 购物车 <span class="badge" id="cartBadge">0</span></button>
+  </div>
+</header>
+
+<main>
+  <!-- 首页 -->
+  <section class="view active" id="view-home">
+    <div class="hero">
+      <h1>看得见未来的智能眼镜</h1>
+      <p>6 款核心 SKU 覆盖智能音频、AR 显示与运动拍摄三大品类。AI 语音助手、实时翻译、骨传导开放听音，让科技贴合日常。</p>
+      <div class="cta">
+        <button class="btn primary" data-go="category" data-cat="all">立即选购</button>
+        <button class="btn" data-go="category" data-cat="ar">探索 AR 系列</button>
+      </div>
+    </div>
+    <div class="section-title">热销爆款</div>
+    <div class="grid" id="homeGrid"></div>
+    <div class="section-title">按品类选购</div>
+    <div class="grid" id="catNavGrid"></div>
+  </section>
+
+  <!-- 分类页 -->
+  <section class="view" id="view-category">
+    <h1 id="catTitle">全部商品</h1>
+    <p class="muted" id="catDesc">共 0 款商品</p>
+    <div class="chips" id="catChips"></div>
+    <div class="grid" id="catGrid"></div>
+  </section>
+
+  <!-- 详情页 -->
+  <section class="view" id="view-detail">
+    <button class="btn ghost" style="margin-bottom:12px;padding:7px 12px;font-size:13px" id="backBtn">← 返回</button>
+    <div class="detail" id="detailWrap"></div>
+  </section>
+
+  <!-- 购物车 -->
+  <section class="view" id="view-cart">
+    <h1>购物车</h1>
+    <div id="cartWrap"></div>
+  </section>
+
+  <!-- 结算 -->
+  <section class="view" id="view-checkout">
+    <h1>结算</h1>
+    <div id="checkoutWrap"></div>
+  </section>
+</main>
+
+<nav class="tabbar" id="tabbar">
+  <button data-go="home" class="active"><span class="ic">🏠</span>首页</button>
+  <button data-go="category" data-cat="all"><span class="ic">🛍️</span>商品</button>
+  <button data-go="cart"><span class="ic">🛒</span>购物车<span class="tb-badge" id="tabBadge" style="display:none">0</span></button>
+  <button data-go="checkout"><span class="ic">💳</span>结算</button>
+</nav>
+
+<div id="toast"></div>
+
+<script>
+/*STEP:1*/
+// ===== 选品结构：6 个核心 SKU，3 大品类，每款含多组可选配置 + 价格 =====
+const CATEGORIES = [
+  { id:'all',   name:'全部商品', desc:'全系列智能眼镜，覆盖日常、出行与运动场景' },
+  { id:'audio', name:'智能音频眼镜', desc:'开放听音、AI 语音助手，全天候佩戴舒适' },
+  { id:'ar',    name:'AR 显示眼镜', desc:'Micro-LED 波导显示，导航与翻译抬头可见' },
+  { id:'sport', name:'运动拍摄眼镜', desc:'轻量化机身、第一视角记录，防水防汗' }
+];
+
+const PRODUCTS = [
+  {
+    id:'al-audio', name:'AuraLens Air 智能音频眼镜', cat:'audio',
+    tag:'热销', price:899, oldPrice:1099, color:'#4f8cff', hue:'linear-gradient(135deg,#1f3a6d,#2a4f96)',
+    sub:'开放双耳听音 · AI 语音助手 · 充电 1 小时听 8 小时',
+    specs:[['重量','38g 超轻机身'],['续航','8 小时连续播放'],['连接','蓝牙 5.3 双设备'],['防护','IPX4 防泼溅']],
+    opts:[
+      { name:'镜片', items:[{k:'透明平光镜', d:'默认', p:0},{k:'防蓝光镜片', d:'+¥120', p:120},{k:'近视定制', d:'+¥300', p:300}] },
+      { name:'配色', items:[{k:'星夜黑', d:'标配', p:0},{k:'云雾灰', d:'标配', p:0},{k:'晨雾金', d:'+¥60', p:60}] }
+    ]
+  },
+  {
+    id:'al-pro', name:'AuraLens Pro 全能音频眼镜', cat:'audio',
+    tag:'旗舰', price:1499, oldPrice:1799, color:'#6fd3c7', hue:'linear-gradient(135deg,#14413c,#226b62)',
+    sub:'定向声场 · 实时同传翻译 · 快充 15 分钟听 3 小时',
+    specs:[['重量','44g'],['续航','12 小时'],['翻译','支持 32 种语言同传'],['防护','IP55']],
+    opts:[
+      { name:'镜框', items:[{k:'通勤方框', d:'标配', p:0},{k:'复古圆框', d:'标配', p:0},{k:'飞行员款', d:'+¥100', p:100}] },
+      { name:'套装', items:[{k:'标准版', d:'含充电盒', p:0},{k:'礼盒版', d:'+¥200 含备用镜腿', p:200}] }
+    ]
+  },
+  {
+    id:'al-ar-s', name:'AuraLens AR One 轻量 AR 眼镜', cat:'ar',
+    tag:'新品', price:2799, oldPrice:3199, color:'#8f7bff', hue:'linear-gradient(135deg,#2a2350,#4a3a8f)',
+    sub:'Micro-LED 单目显示 · 步行导航 · 信息提醒抬头可见',
+    specs:[['显示','Micro-LED 波导'],['亮度','1200 nit 户外可视'],['重量','62g'],['续航','5 小时持续显示']],
+    opts:[
+      { name:'显示配置', items:[{k:'单目显示', d:'标配', p:0},{k:'双目显示', d:'+¥800', p:800}] },
+      { name:'镜架', items:[{k:'标准镜架', d:'标配', p:0},{k:'近视适配镜架', d:'+¥260', p:260}] }
+    ]
+  },
+  {
+    id:'al-ar-x', name:'AuraLens AR X 双目旗舰眼镜', cat:'ar',
+    tag:'旗舰', price:4299, oldPrice:4899, color:'#ffb020', hue:'linear-gradient(135deg,#4a3610,#8a6418)',
+    sub:'双目双目视差显示 · 3DoF 空间锚点 · 手势交互',
+    specs:[['显示','双目 2K 级'],['交互','手势 + 语音 + 镜腿触控'],['重量','78g'],['续航','6 小时']],
+    opts:[
+      { name:'内存', items:[{k:'6+64GB', d:'标配', p:0},{k:'12+256GB', d:'+¥900', p:900}] },
+      { name:'配件', items:[{k:'基础配件', d:'标配', p:0},{k:'空间手柄套装', d:'+¥500', p:500}] }
+    ]
+  },
+  {
+    id:'al-sport', name:'AuraLens Sport 运动拍摄眼镜', cat:'sport',
+    tag:'运动', price:1799, oldPrice:2099, color:'#3ecf8e', hue:'linear-gradient(135deg,#0f3a29,#1e6b4a)',
+    sub:'4K 第一视角拍摄 · 防抖 EIS · IPX6 防水防汗',
+    specs:[['拍摄','4K/60fps'],['防抖','电子防抖 EIS'],['重量','52g'],['防护','IPX6']],
+    opts:[
+      { name:'版本', items:[{k:'标准版', d:'标配', p:0},{k:'长续航版', d:'+¥300 电池 2×', p:300}] },
+      { name:'镜片', items:[{k:'偏光太阳镜', d:'标配', p:0},{k:'变色镜片', d:'+¥180', p:180}] }
+    ]
+  },
+  {
+    id:'al-sport-lite', name:'AuraLens Sport Lite 轻运动眼镜', cat:'sport',
+    tag:'性价比', price:999, oldPrice:1199, color:'#ff5c9e', hue:'linear-gradient(135deg,#4a1730,#8a2a58)',
+    sub:'1080P 录制 · 30g 轻量化 · 单次续航 4 小时',
+    specs:[['拍摄','1080P/30fps'],['重量','30g'],['续航','4 小时'],['防护','IPX5']],
+    opts:[
+      { name:'配色', items:[{k:'竞速红', d:'标配', p:0},{k:'极光白', d:'标配', p:0},{k:'石墨黑', d:'标配', p:0}] },
+      { name:'镜片', items:[{k:'透明防雾', d:'标配', p:0},{k:'镀膜偏光', d:'+¥120', p:120}] }
+    ]
+  }
+];
+
+/*STEP:2*/
+// ===== 站点框架与导航：视图切换 + 分类渲染 =====
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+
+const state = {
+  view: 'home',
+  cat: 'all',
+  detailId: null,
+  opts: {},           // 详情页当前配置选择
+  qty: 1,
+  cart: [],           // {key, id, name, sub, price, qty, color, hue, optsText}
+  payMethod: 'card',
+  order: null
+};
+
+function money(n){ return '¥' + Number(n).toLocaleString('zh-CN'); }
+
+function toast(msg){
+  const t = $('#toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => t.classList.remove('show'), 1900);
+}
+
+function glassSVG(color){
+  return `<svg viewBox="0 0 120 60" xmlns="http://www.w3.org/2000/svg" fill="none">
+    <rect x="6" y="16" width="44" height="30" rx="12" stroke="${color}" stroke-width="3.2" fill="rgba(255,255,255,.05)"/>
+    <rect x="70" y="16" width="44" height="30" rx="12" stroke="${color}" stroke-width="3.2" fill="rgba(255,255,255,.05)"/>
+    <path d="M50 26h20" stroke="${color}" stroke-width="3.2" stroke-linecap="round"/>
+    <path d="M6 24l-4-6M114 24l4-6" stroke="${color}" stroke-width="3.2" stroke-linecap="round"/>
+    <circle cx="28" cy="31" r="3" fill="${color}" opacity=".85"/>
+  </svg>`;
+}
+
+function productById(id){ return PRODUCTS.find(p => p.id === id); }
+
+function cardHTML(p){
+  return `<div class="card">
+    <div class="thumb" style="background:${p.hue}">
+      <span class="tag">${p.tag}</span>
+      ${glassSVG(p.color)}
+    </div>
+    <div class="card-body">
+      <div class="card-name">${p.name}</div>
+      <div class="card-sub">${p.sub}</div>
+      <div class="price-row">
+        <span class="price">${money(p.price)}</span>
+        <span class="price-old">${money(p.oldPrice)}</span>
+      </div>
+      <div class="card-actions">
+        <button class="btn ghost" data-detail="${p.id}">查看详情</button>
+        <button class="btn primary" data-quickadd="${p.id}">加入购物车</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderHome(){
+  $('#homeGrid').innerHTML = PRODUCTS.slice(0, 3).map(cardHTML).join('');
+  $('#catNavGrid').innerHTML = CATEGORIES.filter(c => c.id !== 'all').map(c => `
+    <div class="card" style="cursor:pointer" data-go="category" data-cat="${c.id}">
+      <div class="thumb" style="background:var(--surface2)">
+        ${glassSVG('#6fd3c7')}
+        <span class="tag">${PRODUCTS.filter(p => p.cat === c.id).length} 款</span>
+      </div>
+      <div class="card-body">
+        <div class="card-name">${c.name}</div>
+        <div class="card-sub">${c.desc}</div>
+      </div>
+    </div>`).join('');
+}
+
+function renderCategory(catId){
+  state.cat = catId || 'all';
+  const cat = CATEGORIES.find(c => c.id === state.cat) || CATEGORIES[0];
+  $('#catTitle').textContent = cat.name;
+  const list = state.cat === 'all' ? PRODUCTS : PRODUCTS.filter(p => p.cat === state.cat);
+  $('#catDesc').textContent = cat.desc + ' · 共 ' + list.length + ' 款商品';
+  $('#catChips').innerHTML = CATEGORIES.map(c =>
+    `<button class="chip ${c.id === state.cat ? 'active' : ''}" data-go="category" data-cat="${c.id}">${c.name}</button>`
+  ).join('');
+  $('#catGrid').innerHTML = list.length
+    ? list.map(cardHTML).join('')
+    : `<div class="empty" style="grid-column:1/-1">该分类暂无商品，请查看其他分类。</div>`;
+}
+
+function switchView(view){
+  state.view = view;
+  $$('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + view));
+  $$('#desktopNav button').forEach(b => b.classList.toggle('active', b.dataset.go === view));
+  $$('#tabbar button').forEach(b => b.classList.toggle('active', b.dataset.go === view));
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+  if (view === 'cart') renderCart();
+  if (view === 'checkout') renderCheckout();
+}
+
+function goTo(view, catOrId){
+  if (view === 'category') renderCategory(catOrId || 'all');
+  if (view === 'detail') { openDetail(catOrId); return; }
+  switchView(view);
+}
+
+/*STEP:3*/
+// ===== 商品详情与规格选择 =====
+function openDetail(id){
+  const p = productById(id);
+  if (!p) { switchView('category'); return; }
+  state.detailId = id;
+  state.qty = 1;
+  state.opts = {};
+  p.opts.forEach((o, i) => { state.opts[i] = 0; });
+  switchView('detail');
+  renderDetail();
+}
+
+function currentDetailPrice(){
+  const p = productById(state.detailId);
+  if (!p) return 0;
+  let price = p.price;
+  p.opts.forEach((o, i) => { price += o.items[state.opts[i] || 0].p; });
+  return price;
+}
+
+function optsText(p){
+  return p.opts.map((o, i) => o.items[state.opts[i] || 0].k).join(' / ');
+}
+
+function renderDetail(){
+  const p = productById(state.detailId);
+  if (!p) return;
+  const price = currentDetailPrice();
+  $('#detailWrap').innerHTML = `
+    <div class="detail-visual" style="background:${p.hue}">
+      <span class="tag" style="position:absolute;top:12px;left:12px;font-size:12px">${p.tag}</span>
+      <div style="color:${p.color}">${glassSVG(p.color)}</div>
+    </div>
+    <div class="detail-info">
+      <h1>${p.name}</h1>
+      <p class="muted" style="margin-bottom:0">${p.sub}</p>
+      ${p.opts.map((o, i) => `
+        <div class="opt-label">${o.name}</div>
+        <div class="opts">
+          ${o.items.map((it, j) => `
+            <button class="opt ${state.opts[i] === j ? 'active' : ''}" data-opt="${i}" data-idx="${j}">
+              ${it.k}<small>${it.d}</small>
+            </button>`).join('')}
+        </div>`).join('')}
+      <div class="price-big">${money(price)}</div>
+      <div class="muted">已选：${optsText(p)} · 数量 ${state.qty}</div>
+      <ul class="spec-list">
+        ${p.specs.map(s => `<li><span>${s[0]}</span><span>${s[1]}</span></li>`).join('')}
+      </ul>
+      <div class="buy-row">
+        <div class="qty">
+          <button id="qtyMinus" aria-label="减少数量">−</button>
+          <span id="qtyVal">${state.qty}</span>
+          <button id="qtyPlus" aria-label="增加数量">+</button>
+        </div>
+        <button class="btn" id="addCartBtn">加入购物车</button>
+        <button class="btn primary" id="buyNowBtn">立即购买</button>
+      </div>
+      <p class="muted" style="margin-top:12px">支持 7 天无理由退换 · 顺丰包邮 · 2 年质保</p>
+    </div>`;
+
+  $('#qtyMinus').onclick = () => { if (state.qty > 1) { state.qty--; renderDetail(); } };
+  $('#qtyPlus').onclick = () => { if (state.qty < 10) { state.qty++; renderDetail(); } };
+  $('#addCartBtn').onclick = () => { addCurrentToCart(); renderDetail(); };
+  $('#buyNowBtn').onclick = () => { addCurrentToCart(); switchView('cart'); };
+  $$('#detailWrap .opt').forEach(btn => {
+    btn.onclick = () => {
+      state.opts[Number(btn.dataset.opt)] = Number(btn.dataset.idx);
+      renderDetail();
+    };
+  });
+}
+
+/*STEP:4*/
+// ===== 购物车与支付流程 =====
+function cartKey(p, sel){
+  return p.id + '|' + sel.map(i => i).join(',');
+}
+
+function addCurrentToCart(){
+  const p = productById(state.detailId);
+  if (!p) return;
+  addToCart(p, state.opts, state.qty);
+}
+
+function addToCart(p, selMap, qty){
+  const sel = p.opts.map((o, i) => (selMap && selMap[i] != null) ? selMap[i] : 0);
+  const key = cartKey(p, sel);
+  let unit = p.price;
+  p.opts.forEach((o, i) => { unit += o.items[sel[i]].p; });
+  const text = p.opts.map((o, i) => o.items[sel[i]].k).join(' / ');
+  const exist = state.cart.find(c => c.key === key);
+  if (exist) exist.qty = Math.min(10, exist.qty + qty);
+  else state.cart.push({ key, id: p.id, name: p.name, sub: text, price: unit, qty, color: p.color, hue: p.hue });
+  saveCart();
+  updateBadge();
+  toast(`已加入购物车：${p.name}`);
+}
+
+function cartCount(){ return state.cart.reduce((s, c) => s + c.qty, 0); }
+function cartTotal(){ return state.cart.reduce((s, c) => s + c.price * c.qty, 0); }
+
+function updateBadge(){
+  const n = cartCount();
+  $('#cartBadge').textContent = n;
+  const tb = $('#tabBadge');
+  tb.textContent = n;
+  tb.style.display = n ? 'grid' : 'none';
+}
+
+function renderCart(){
+  const wrap = $('#cartWrap');
+  if (!state.cart.length){
+    wrap.innerHTML = `<div class="empty">
+      <svg viewBox="0 0 120 60" fill="none" stroke="#8b98a9" stroke-width="3">
+        <rect x="6" y="16" width="44" height="30" rx="12"/><rect x="70" y="16" width="44" height="30" rx="12"/>
+        <path d="M50 26h20" stroke-linecap="round"/>
+      </svg>
+      <div>购物车还是空的</div>
+      <div class="muted" style="margin:6px 0 16px">挑一副喜欢的智能眼镜试试吧</div>
+      <button class="btn primary" data-go="category" data-cat="all">去逛逛</button>
+    </div>`;
+    return;
+  }
+  wrap.innerHTML = `
+    <div class="panel">
+      ${state.cart.map(c => `
+        <div class="cart-item">
+          <div class="ci-thumb" style="background:${c.hue}">${glassSVG(c.color)}</div>
+          <div class="ci-main">
+            <div class="ci-name">${c.name}</div>
+            <div class="ci-meta">${c.sub}</div>
+            <div class="ci-meta">单价 ${money(c.price)}</div>
+            <div class="qty" style="margin-top:8px;width:max-content">
+              <button data-dec="${c.key}" aria-label="减少">−</button>
+              <span>${c.qty}</span>
+              <button data-inc="${c.key}" aria-label="增加">+</button>
+            </div>
+          </div>
+          <div class="ci-right">
+            <div class="ci-price">${money(c.price * c.qty)}</div>
+            <button class="link-btn" data-del="${c.key}">删除</button>
+          </div>
+        </div>`).join('')}
+    </div>
+    <div class="panel">
+      <div class="sum-row"><span>商品件数</span><span>${cartCount()} 件</span></div>
+      <div class="sum-row"><span>商品小计</span><span>${money(cartTotal())}</span></div>
+      <div class="sum-row"><span>运费</span><span>免运费</span></div>
+      <div class="sum-row total"><span>合计</span><span>${money(cartTotal())}</span></div>
+      <button class="btn primary block" style="margin-top:14px;padding:13px" id="toCheckout">去结算</button>
+    </div>`;
+
+  $$('#cartWrap [data-inc]').forEach(b => b.onclick = () => changeQty(b.dataset.inc, 1));
+  $$('#cartWrap [data-dec]').forEach(b => b.onclick = () => changeQty(b.dataset.dec, -1));
+  $$('#cartWrap [data-del]').forEach(b => b.onclick = () => removeItem(b.dataset.del));
+  const btn = $('#toCheckout');
+  if (btn) btn.onclick = () => switchView('checkout');
+}
+
+function changeQty(key, delta){
+  const it = state.cart.find(c => c.key === key);
+  if (!it) return;
+  it.qty = Math.min(10, Math.max(1, it.qty + delta));
+  saveCart(); updateBadge(); renderCart();
+}
+
+function removeItem(key){
+  state.cart = state.cart.filter(c => c.key !== key);
+  saveCart(); updateBadge(); renderCart(); toast('已从购物车移除');
+}
+
+function renderCheckout(){
+  const wrap = $('#checkoutWrap');
+  if (state.order){
+    const o = state.order;
+    wrap.innerHTML = `
+      <div class="ok-box">
+        <div class="ok-icon">✓</div>
+        <h2>下单成功</h2>
+        <p class="muted">我们已收到你的订单，预计 2-3 天发货。</p>
+        <div style="text-align:left;margin-top:18px;background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:12px">
+          <div class="order-line"><span>订单号</span><b>${o.id}</b></div>
+          <div class="order-line"><span>商品</span><b>${o.items} 件</b></div>
+          <div class="order-line"><span>收货人</span><b>${o.name}</b></div>
+          <div class="order-line"><span>联系电话</span><b>${o.phone}</b></div>
+          <div class="order-line"><span>收货地址</span><b style="text-align:right;max-width:60%">${o.address}</b></div>
+          <div class="order-line"><span>支付方式</span><b>${o.payName}</b></div>
+          <div class="order-line"><span>实付金额</span><b style="color:var(--ok)">${money(o.total)}</b></div>
+        </div>
+        <div style="display:flex;gap:10px;margin-top:18px;flex-wrap:wrap">
+          <button class="btn primary" style="flex:1" data-go="category" data-cat="all">继续购物</button>
+          <button class="btn" style="flex:1" id="resetOrder">完成</button>
+        </div>
+      </div>`;
+    const r = $('#resetOrder');
+    if (r) r.onclick = () => { state.order = null; switchView('home'); };
+    return;
+  }
+
+  if (!state.cart.length){
+    wrap.innerHTML = `<div class="empty">
+      <div>还没有可结算的商品</div>
+      <div class="muted" style="margin:6px 0 16px">先去挑一副智能眼镜吧</div>
+      <button class="btn primary" data-go="category" data-cat="all">去选购</button>
+    </div>`;
+    return;
+  }
+
+  const pays = [ { id:'card', name:'银行卡支付', icon:'💳' }, { id:'alipay', name:'支付宝', icon:'🅰️' }, { id:'wechat', name:'微信支付', icon:'💬' } ];
+  wrap.innerHTML = `
+    <div class="panel">
+      <div class="section-title" style="margin-top:0">收货信息</div>
+      <div class="field">
+        <label>收货人</label>
+        <input id="fName" type="text" placeholder="请输入姓名" maxlength="20">
+        <div class="err" id="eName">请填写收货人姓名</div>
+      </div>
+      <div class="field">
+        <label>手机号</label>
+        <input id="fPhone" type="tel" placeholder="11 位手机号" maxlength="11" inputmode="numeric">
+        <div class="err" id="ePhone">请填写正确的 11 位手机号</div>
+      </div>
+      <div class="field" style="margin-bottom:0">
+        <label>收货地址</label>
+        <input id="fAddr" type="text" placeholder="省 / 市 / 区 / 详细地址" maxlength="80">
+        <div class="err" id="eAddr">请填写收货地址</div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="section-title" style="margin-top:0">支付方式</div>
+      <div class="pay-methods" id="payMethods">
+        ${pays.map(p => `<button class="pay-opt ${state.payMethod === p.id ? 'active' : ''}" data-pay="${p.id}">
+          <span class="radio"></span><span style="margin-right:6px">${p.icon}</span>${p.name}
+        </button>`).join('')}
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="section-title" style="margin-top:0">订单商品</div>
+      ${state.cart.map(c => `
+        <div class="sum-row"><span>${c.name} × ${c.qty}</span><span>${money(c.price * c.qty)}</span></div>`).join('')}
+      <div class="sum-row"><span>运费</span><span>免运费</span></div>
+      <div class="sum-row total"><span>应付</span><span>${money(cartTotal())}</span></div>
+    </div>
+
+    <button class="btn primary block" style="padding:14px;font-size:15px" id="payBtn">确认支付 ${money(cartTotal())}</button>
+    <p class="muted" style="text-align:center;margin-top:10px">支付即表示同意《AuraLens 服务条款》，支持 7 天无理由退换</p>`;
+
+  $$('#payMethods .pay-opt').forEach(b => {
+    b.onclick = () => {
+      state.payMethod = b.dataset.pay;
+      $$('#payMethods .pay-opt').forEach(x => x.classList.toggle('active', x === b));
+    };
+  });
+  $('#payBtn').onclick = doPay;
+}
+
+function markField(input, err, ok){
+  input.classList.toggle('invalid', !ok);
+  err.classList.toggle('show', !ok);
+}
+
+function doPay(){
+  const nameEl = $('#fName'), phoneEl = $('#fPhone'), addrEl = $('#fAddr');
+  const okName = nameEl.value.trim().length >= 2;
+  const okPhone = /^1[3-9]\d{9}$/.test(phoneEl.value.trim());
+  const okAddr = addrEl.value.trim().length >= 5;
+  markField(nameEl, $('#eName'), okName);
+  markField(phoneEl, $('#eName') && $('#ePhone'), okPhone);
+  markField(addrEl, $('#eAddr'), okAddr);
+  if (!okName || !okPhone || !okAddr){
+    const first = !okName ? nameEl : (!okPhone ? phoneEl : addrEl);
+    first.focus();
+    toast('请补全收货信息');
+    return;
+  }
+  const btn = $('#payBtn');
+  btn.disabled = true;
+  btn.textContent = '支付处理中…';
+  const payName = { card:'银行卡支付', alipay:'支付宝', wechat:'微信支付' }[state.payMethod] || '在线支付';
+  setTimeout(() => {
+    const o = {
+      id: 'AL' + Date.now().toString().slice(-9),
+      name: nameEl.value.trim(),
+      phone: phoneEl.value.trim(),
+      address: addrEl.value.trim(),
+      items: cartCount(),
+      total: cartTotal(),
+      payName: payName,
+      at: Date.now()
+    };
+    const prev = Array.isArray(state.orders) ? state.orders : [];
+    prev.unshift(o);
+    state.orders = prev.slice(0, 20);
+    state.cart = [];
+    state.order = o;
+    saveCart(); saveOrders(); updateBadge();
+    renderCheckout();
+    toast('支付成功！');
+  }, 900);
+}
+
+/*STEP:5*/
+// ===== 移动端适配与数据持久化 / 上线检测 =====
+async function loadCart(){
+  try {
+    const data = await window.appStorage.get('auralens_cart');
+    if (Array.isArray(data)) {
+      state.cart = data.filter(c =>
+        c && typeof c.id === 'string' && typeof c.price === 'number' &&
+        typeof c.qty === 'number' && typeof c.key === 'string' && typeof c.name === 'string'
+      ).map(c => ({ ...c, qty: Math.min(10, Math.max(1, c.qty)), hue: c.hue || 'var(--surface2)', color: c.color || '#4f8cff' }));
+    } else {
+      state.cart = [];
+    }
+  } catch (e) {
+    state.cart = [];
+  }
+  updateBadge();
+  if (state.view === 'cart') renderCart();
+  if (state.view === 'checkout') renderCheckout();
+}
+
+async function saveCart(){
+  try { await window.appStorage.set('auralens_cart', state.cart); } catch (e) {}
+}
+
+async function saveOrders(){
+  try { await window.appStorage.set('auralens_orders', state.orders || []); } catch (e) {}
+}
+
+async function loadOrders(){
+  try {
+    const data = await window.appStorage.get('auralens_orders');
+    state.orders = Array.isArray(data) ? data : [];
+  } catch (e) { state.orders = []; }
+}
+
+// 全局事件委托：导航 / 详情 / 快速加购
+document.addEventListener('click', (e) => {
+  const nav = e.target.closest('[data-go]');
+  if (nav){
+    const view = nav.dataset.go;
+    goTo(view, nav.dataset.cat);
+    return;
+  }
+  const d = e.target.closest('[data-detail]');
+  if (d){ goTo('detail', d.dataset.detail); return; }
+  const qa = e.target.closest('[data-quickadd]');
+  if (qa){
+    const p = productById(qa.dataset.quickadd);
+    if (p) addToCart(p, null, 1);
+    return;
+  }
+});
+
+$('#backBtn').onclick = () => {
+  if (state.cat && state.cat !== 'all') goTo('category', state.cat);
+  else switchView('home');
+};
+
+// 键盘快捷键：Esc 返回，数字 1-4 切换视图
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape'){
+    if (state.view === 'detail') $('#backBtn').click();
+    else if (state.view !== 'home') switchView('home');
+  }
+  if (e.key === '1') switchView('home');
+  if (e.key === '2') goTo('category', 'all');
+  if (e.key === '3') switchView('cart');
+  if (e.key === '4') switchView('checkout');
+});
+
+// 视图内空状态兜底渲染 & 初始化（先同步渲染）
+renderHome();
+renderCategory('all');
+renderCheckout();
+switchView('home');
+updateBadge();
+
+(async function init(){
+  await loadOrders();
+  await loadCart();
+})();
+</script>
+</body>
+</html>

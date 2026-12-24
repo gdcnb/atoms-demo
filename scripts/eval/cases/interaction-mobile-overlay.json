@@ -1,0 +1,58 @@
+{
+  "id": "interaction-mobile-overlay",
+  "category": "interaction",
+  "title": "手机端提交按钮被底部浮层遮挡",
+  "source": "合成案例",
+  "requirement": "做一个意见反馈页面，可以输入建议并提交",
+  "userPrompt": "点提交按钮没有反应，建议提交不了",
+  "followUpPrompt": "这个问题还没有解决，请继续修复：点提交按钮没有反应，建议提交不了",
+  "startingHtml": "html/interaction-mobile-overlay.html",
+  "startingFlows": [
+    {
+      "id": "form-visible",
+      "title": "反馈输入区可见",
+      "criterion": "能看到建议输入框和提交按钮",
+      "source": "core",
+      "steps": [
+        {
+          "act": "expectVisible",
+          "target": {
+            "css": "#msg"
+          },
+          "desc": "看到输入建议的输入框"
+        },
+        {
+          "act": "expectVisible",
+          "target": {
+            "css": "#submit"
+          },
+          "desc": "看到提交按钮"
+        }
+      ]
+    }
+  ],
+  "passCondition": "在手机尺寸视口（390×844）输入「测试建议」并点击提交后，页面显示「已提交：测试建议」",
+  "oracle": {
+    "type": "actions",
+    "requireNoErrors": true,
+    "viewport": {
+      "width": 390,
+      "height": 844
+    },
+    "steps": [
+      {
+        "act": "fill",
+        "selector": "#msg",
+        "value": "测试建议"
+      },
+      {
+        "act": "click",
+        "selector": "#submit"
+      },
+      {
+        "act": "expectText",
+        "text": "已提交：测试建议"
+      }
+    ]
+  }
+}
