@@ -46,6 +46,14 @@ test("truncated / no-html / too-large 无法归属 → null（整体重试）", 
   assert.equal(attributeProblems([{ code: "too-large", text: "过大" }], ledgerPlan), null);
 });
 
+test("placeholder-script 是整份文档问题 → null（不误归到含「数据」的步骤）", () => {
+  const plan = [
+    { title: "搭建三列看板布局", criteria: "可见三列" },
+    { title: "实现卡片数据模型与渲染", criteria: "每列正确展示对应卡片" },
+  ];
+  assert.equal(attributeProblems([{ code: "placeholder-script", text: "脚本中有占位省略注释" }], plan), null);
+});
+
 test("没有计划 → null", () => {
   assert.equal(attributeProblems([{ code: "browser-storage", text: "x" }], undefined), null);
   assert.equal(attributeProblems([{ code: "browser-storage", text: "x" }], []), null);

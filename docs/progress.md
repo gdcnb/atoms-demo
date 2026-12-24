@@ -15,6 +15,20 @@
 
 落后时依次砍：录屏、一键修复、计划确认。限流和数据桥接不能砍。
 
+## 占位脚本校验误查看板 todo 键与整体重试（dev，2026-12-24，项目 f22edf65 生成失败复盘）
+- 现象：项目 f22edf65「做一个任务看板，卡片可在三列之间拖动」两次初始化生成均在步骤 2「实现卡片数据模型与渲染」报「脚本为空、只有注释或包含占位省略」，每次经历首次生成 → 补丁 → 全量重试，共 6 次模型调用、47,438 tokens 全部失败
+- 根因：
+  1. `lib/agent/validate.ts` 占位正则 `TODO\s*[:：]` 不区分大小写且扫描整段脚本，命中了正常列映射代码 `var COLUMN_LABEL = { todo:'待办', doing:'进行中', done:'已完成' }` 的对象键 `todo:`；复现输出脚本 10,779 字符、可执行代码 10,726 字符，唯一命中即 `todo:`，属于静态校验误报
+  2. `lib/agent/attribution.ts` 的 `placeholder-script` 关键词含「数据」，把整份文档级问题错误归属到含「数据」的步骤 2；重试文案只有笼统的「脚本为空、只有注释或包含占位省略」，补丁与全量重试不知道命中片段，重新生成仍自然使用 `todo:` 键
+- 修复：
+  - `lib/agent/validate.ts`：新增轻量脚本扫描（跳过字符串/模板字面量/正则字面量，区分注释和可执行代码），占位短语只在注释中匹配（`TODO` 不再命中对象键、字符串和界面文案）；空脚本按去掉注释后的可执行代码判断；问题文案区分「脚本中有占位省略注释（命中片段）」与「脚本为空或只有注释」
+  - `lib/agent/attribution.ts`：`placeholder-script` 归属规则改为空数组，与 `syntax`/`truncated` 一样按整份文档整体重试，不再误标某个计划步骤
+  - 测试：`scripts/test-validate.mjs` 新增看板 `{ todo: '待办' }`、字符串/模板字面量/UI 文案不误报和注释内 TODO/待实现/此处省略仍拦截用例，原占位用例校验命中片段与空脚本区分文案；`scripts/test-attribution.mjs` 新增 `placeholder-script` 不归属单一步骤用例
+- 验证：
+  - `pnpm test:unit`（单测 + 5 个 probe fixture）、`pnpm lint`、`npx tsc --noEmit` 全过
+  - 用同提示词复现的 16,816 字符看板输出重放新 `findProblems` 返回 0 个问题（修复前唯一问题为 `placeholder-script`）
+  - 受影响 e2e 全过：flows 2、steps 7、verify 22、phase2 10，共 41 个场景（`phase2.placeholder-script` 3.6s）；未跑 publish/versions/a11y 套件
+
 ## 图书管理案例：前置阻塞、加载不可用、人工验证与占位脚本治理（feat/repair-convergence，2026-12-24）
 - 案例根因：项目 65f0b166 的候选 HTML 脚本只有占位注释（`/* ... 后续均由分步注释分段 ... */`），列表容器一直 `aria-busy="true"` 显示「加载中…」，新增图书点击无效；原编译的 6 条流程每条都重复“创建图书”前置，`add-book` 失败后编辑/删除/搜索/全量流程级联报错并等待超时；自检只有「终止验收」，无法先保存版本人工走查；中途停止后候选 `report` 为空。
 - 修复：

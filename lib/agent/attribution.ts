@@ -21,7 +21,7 @@ const RULES: Record<ProblemCode, string[]> = {
   "external-resource": ["图片", "图标", "字体", "图表", "素材", "资源", "样式", "页面", "界面", "商品", "内容"],
   "browser-storage": ["存储", "保存", "记录", "数据", "持久化", "本地"],
   "dead-link": ["导航", "链接", "页面", "入口", "菜单", "栏目"],
-  "placeholder-script": ["交互", "功能", "保存", "添加", "新增", "按钮", "表单", "列表", "数据"],
+  "placeholder-script": [], // 整份文档级问题（脚本为空/占位注释），归属不到单一步骤
   "patch-failed": [],
   syntax: [],
 };
