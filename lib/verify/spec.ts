@@ -13,16 +13,18 @@ export type Locator = {
   nth?: number;
 };
 
+type StepDesc = { desc?: string };
+
 export type VerifyStep =
-  | { act: "fill"; target: Locator; value: string }
-  | { act: "click"; target: Locator }
-  | { act: "press"; key: string; target?: Locator }
-  | { act: "select"; target: Locator; value: string }
-  | { act: "expectVisible"; target: Locator }
-  | { act: "expectHidden"; target: Locator }
-  | { act: "expectText"; target?: Locator; contains: string }
-  | { act: "expectCount"; target: Locator; equals?: number; min?: number; max?: number }
-  | { act: "reload" };
+  | ({ act: "fill"; target: Locator; value: string } & StepDesc)
+  | ({ act: "click"; target: Locator } & StepDesc)
+  | ({ act: "press"; key: string; target?: Locator } & StepDesc)
+  | ({ act: "select"; target: Locator; value: string } & StepDesc)
+  | ({ act: "expectVisible"; target: Locator } & StepDesc)
+  | ({ act: "expectHidden"; target: Locator } & StepDesc)
+  | ({ act: "expectText"; target?: Locator; contains: string } & StepDesc)
+  | ({ act: "expectCount"; target: Locator; equals?: number; min?: number; max?: number } & StepDesc)
+  | ({ act: "reload" } & StepDesc);
 
 export type FlowSource = "core" | "existing" | "added";
 
@@ -135,41 +137,51 @@ export function normalizeLocator(value: unknown): Locator | null {
   return Object.keys(locator).length ? locator : null;
 }
 
+const cleanStepDesc = (value: unknown): string | undefined => {
+  if (typeof value !== "string") return undefined;
+  const desc = value.replace(/\s+/g, " ").trim();
+  if (!desc || desc.length > 60) return undefined;
+  if (/#[A-Za-z0-9_-]+|\.[A-Za-z][\w-]*|\[[^\]]+\]|=>|`|\b(?:css|selector)\b/i.test(desc)) return undefined;
+  return desc;
+};
+
 export function normalizeStep(value: unknown): VerifyStep | null {
   if (!value || typeof value !== "object") return null;
   const source = value as Record<string, unknown>;
   const act = source.act;
+  const desc = cleanStepDesc(source.desc);
+  const withDesc = <T extends VerifyStep>(step: T): T => (desc ? { ...step, desc } : step);
   switch (act) {
     case "fill": {
       const target = normalizeLocator(source.target);
       if (!target || typeof source.value !== "string" || source.value.length > 500) return null;
-      return { act, target, value: source.value };
+      return withDesc({ act, target, value: source.value } as VerifyStep);
     }
     case "click": {
       const target = normalizeLocator(source.target);
-      return target ? { act, target } : null;
+      return target ? withDesc({ act, target } as VerifyStep) : null;
     }
     case "press": {
       const key = text(source.key, 20);
       const target = source.target == null ? undefined : normalizeLocator(source.target);
       if (!key || (source.target != null && !target)) return null;
-      return target ? { act, key, target } : { act, key };
+      return target ? withDesc({ act, key, target } as VerifyStep) : withDesc({ act, key } as VerifyStep);
     }
     case "select": {
       const target = normalizeLocator(source.target);
       const val = text(source.value, 200);
-      return target && val ? { act, target, value: val } : null;
+      return target && val ? withDesc({ act, target, value: val } as VerifyStep) : null;
     }
     case "expectVisible":
     case "expectHidden": {
       const target = normalizeLocator(source.target);
-      return target ? { act, target } : null;
+      return target ? withDesc({ act, target } as VerifyStep) : null;
     }
     case "expectText": {
       const contains = text(source.contains, 200);
       const target = source.target == null ? undefined : normalizeLocator(source.target);
       if (!contains || (source.target != null && !target)) return null;
-      return target ? { act, target, contains } : { act, contains };
+      return target ? withDesc({ act, target, contains } as VerifyStep) : withDesc({ act, contains } as VerifyStep);
     }
     case "expectCount": {
       const target = normalizeLocator(source.target);
@@ -182,10 +194,10 @@ export function normalizeStep(value: unknown): VerifyStep | null {
         next[key] = source[key] as number;
         any = true;
       }
-      return any ? next : null;
+      return any ? withDesc(next) : null;
     }
     case "reload":
-      return { act: "reload" };
+      return withDesc({ act: "reload" } as VerifyStep);
     default:
       return null;
   }
@@ -334,9 +346,13 @@ function validateCompileResult(
       if (flowSignature(next) !== flowSignature(prev)) {
         return { error: `流程 ${prev.id} 的预期结果被改动；需求改变时请移除旧流程并新增新 id 的流程` };
       }
-      // 标题和标准沿用旧值，保证同一 id 的含义不变
+      // 标题和标准沿用旧值，保证同一 id 的含义不变；旧流程缺少人类可读描述时可由新输出补全
       next.title = prev.title;
       next.criterion = prev.criterion;
+      next.steps = next.steps.map((step, index) => {
+        const desc = prev.steps[index]?.desc ?? step.desc;
+        return desc ? { ...step, desc } : step;
+      });
       continue;
     }
     if (options.mode === "fix") return { error: `修复时不能删除已有流程 ${prev.id}` };
@@ -388,9 +404,10 @@ export function parseReviewOutput(raw: string, previous: AcceptanceFlow[]): { fl
       next.title = prev.title;
       next.criterion = prev.criterion;
       let j = 0;
-      const required = prev.steps.map(coreStepKey);
       for (const step of next.steps) {
-        if (j < required.length && coreStepKey(step) === required[j]) {
+        if (j < prev.steps.length && coreStepKey(step) === coreStepKey(prev.steps[j])) {
+          const desc = prev.steps[j].desc ?? step.desc;
+          if (desc) step.desc = desc;
           j++;
           continue;
         }
@@ -402,7 +419,7 @@ export function parseReviewOutput(raw: string, previous: AcceptanceFlow[]): { fl
         }
       }
       if (!ok) break;
-      if (j !== required.length) {
+      if (j !== prev.steps.length) {
         lastError = `流程 ${prev.id} 的原操作/断言必须按原顺序保留，不能删除或改写`;
         ok = false;
         break;
@@ -411,6 +428,52 @@ export function parseReviewOutput(raw: string, previous: AcceptanceFlow[]): { fl
     if (ok) return { flows };
   }
   return { error: lastError };
+}
+
+// 编译期校验 CSS 定位器：id/class 必须在 HTML（含脚本模板与 CSS）里真实出现过，
+// 避免模型编造 #rec 这类不存在的选择器，把应用正常误判成缺陷。
+export function cssSelectorIssues(flows: AcceptanceFlow[], html: string): string[] {
+  const ids = new Set<string>();
+  const classes = new Set<string>();
+  const addIds = (re: RegExp) => { let m: RegExpExecArray | null; while ((m = re.exec(html))) ids.add(m[1]); };
+  const addClasses = (re: RegExp) => {
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(html))) {
+      for (const token of m[1].split(/\s+/)) if (token) classes.add(token);
+    }
+  };
+  addIds(/\bid\s*=\s*["']([^"']+)["']/gi);
+  addIds(/getElementById\(\s*["']([^"']+)["']\s*\)/g);
+  addIds(/\$\(\s*["']([A-Za-z][\w-]*)["']\s*\)/g);
+  addIds(/querySelector(?:All)?\(\s*["']#([\w-]+)/g);
+  addClasses(/\bclass\s*=\s*["']([^"']+)["']/gi);
+  addClasses(/\bclassName\s*=\s*["']([^"']+)["']/gi);
+  addClasses(/\bclassList\.(?:add|remove|toggle)\(\s*["']([^"']+)["']/g);
+  addClasses(/\.([A-Za-z_][\w-]*)/g);
+
+  const issues: string[] = [];
+  for (const flow of flows) {
+    for (const step of flow.steps) {
+      if (!("target" in step) || !step.target) continue;
+      const target = step.target;
+      if (!target.css || target.text || target.label || target.placeholder || target.testId || target.role) continue;
+      const selector = target.css.replace(/\[[^\]]*\]/g, "");
+      const missing: string[] = [];
+      let m: RegExpExecArray | null;
+      const idRe = /#([A-Za-z0-9_-]+)/g;
+      while ((m = idRe.exec(selector))) {
+        if (!ids.has(m[1])) missing.push(`#${m[1]}`);
+      }
+      const clsRe = /\.([A-Za-z_][\w-]*)/g;
+      while ((m = clsRe.exec(selector))) {
+        if (!classes.has(m[1])) missing.push(`.${m[1]}`);
+      }
+      if (missing.length) {
+        issues.push(`流程「${flow.title}」的定位器 ${target.css} 中 ${missing.join("、")} 在页面里不存在`);
+      }
+    }
+  }
+  return issues;
 }
 
 // 三级结论：硬检查（通用运行检查）全过且至少一条流程通过才可用；
@@ -592,23 +655,50 @@ export function reportFailureSummary(report: VerificationReport, maxLength = 120
   return (`自动验收未通过：\n${lines.join("\n")}`).slice(0, maxLength);
 }
 
+const ROLE_LABELS: Record<string, string> = {
+  button: "按钮", link: "链接", textbox: "输入框", checkbox: "复选框", combobox: "下拉框",
+  option: "选项", heading: "标题", listitem: "列表项", tab: "标签页", radio: "单选框", switch: "开关",
+};
+
+// 给用户看的对象名只使用可读文案；CSS 选择器/testId 留在内部定位，不直接展示给用户
 const locatorText = (locator?: Locator) => {
-  if (!locator) return "页面";
-  return locator.text || locator.label || locator.placeholder || locator.testId || locator.css || locator.role || "元素";
+  if (!locator) return "";
+  if (locator.text) return locator.text;
+  if (locator.label) return locator.label;
+  if (locator.placeholder) return `输入框「${locator.placeholder}」`;
+  if (locator.role) return ROLE_LABELS[locator.role] || "页面元素";
+  return "";
 };
 
 export function describeStep(step: VerifyStep): string {
+  if (step.desc) return step.desc;
   switch (step.act) {
-    case "fill": return `在「${locatorText(step.target)}」输入「${step.value}」`;
-    case "click": return `点击「${locatorText(step.target)}」`;
+    case "fill": {
+      const target = locatorText(step.target);
+      return target ? `在「${target}」输入「${step.value}」` : `输入「${step.value}」`;
+    }
+    case "click": {
+      const target = locatorText(step.target);
+      return target ? `点击「${target}」` : "点击页面上的元素";
+    }
     case "press": return `按 ${step.key}`;
-    case "select": return `在「${locatorText(step.target)}」选择「${step.value}」`;
-    case "expectVisible": return `看到「${locatorText(step.target)}」`;
-    case "expectHidden": return `「${locatorText(step.target)}」不再显示`;
+    case "select": {
+      const target = locatorText(step.target);
+      return target ? `在「${target}」选择「${step.value}」` : `选择「${step.value}」`;
+    }
+    case "expectVisible": {
+      const target = locatorText(step.target);
+      return target ? `看到「${target}」` : "看到预期的页面内容";
+    }
+    case "expectHidden": {
+      const target = locatorText(step.target);
+      return target ? `「${target}」不再显示` : "预期内容不再显示";
+    }
     case "expectText": return `看到文字「${step.contains}」`;
     case "expectCount": {
       const want = step.equals !== undefined ? `等于 ${step.equals}` : step.min !== undefined ? `至少 ${step.min}` : `最多 ${step.max}`;
-      return `「${locatorText(step.target)}」数量${want}`;
+      const target = locatorText(step.target);
+      return target ? `「${target}」数量${want}` : `页面内容数量${want}`;
     }
     case "reload": return "刷新页面";
   }

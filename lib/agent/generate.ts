@@ -13,6 +13,7 @@ const RULES = `1. 只输出一个完整的 HTML 文档，以 <!DOCTYPE html> 开
 5. 单文件应用没有多页面：<a> 的 href 禁止指向站内路径（如 /about.html、./x），页面切换用视图切换或页内锚点（#id），占位交互用按钮；确实需要外链时用 href="https://…" target="_blank" rel="noopener noreferrer"。
 稳定性要求：
 - 先同步渲染出完整界面，再异步读取数据。读取放在 async 函数里并用 try/catch，禁止在脚本顶层直接 await。
+- 异步加载数据时给出可观察的加载态（如容器 aria-busy="true" 或页面上的「加载中…」文案），加载完成或失败后及时切换为内容并清除加载态，不要永久停留在加载中。
 - 读到 null 或格式不符时用默认值，例如 const list = Array.isArray(data) ? data : []。
 - 禁止 eval、new Function。脚本放在 body 末尾，访问的元素必须存在于 HTML 中。
 - 输出前自查：打开即可见内容，每个按钮和键盘操作都有对应实现。`;

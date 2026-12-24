@@ -25,6 +25,35 @@ const SCRIPT = `(() => {
   window.confirm = function (m) { modals.push("confirm:" + String(m || "").slice(0, 80)); return true; };
   window.prompt = function (m) { modals.push("prompt:" + String(m || "").slice(0, 80)); return ""; };
 
+  // 统计在途网络请求（若应用使用 fetch/XHR）；当前单文件应用的“接口”主要是 appStorage 桥接
+  var pendingNetwork = 0;
+  try {
+    if (typeof window.fetch === "function") {
+      var nativeFetch = window.fetch;
+      window.fetch = function () {
+        pendingNetwork++;
+        var result;
+        try { result = nativeFetch.apply(this, arguments); }
+        catch (e) { pendingNetwork--; throw e; }
+        return Promise.resolve(result).then(function (res) { pendingNetwork--; return res; }, function (err) { pendingNetwork--; throw err; });
+      };
+    }
+  } catch (e) {}
+  try {
+    if (window.XMLHttpRequest && window.XMLHttpRequest.prototype && window.XMLHttpRequest.prototype.send) {
+      var nativeXhrSend = window.XMLHttpRequest.prototype.send;
+      window.XMLHttpRequest.prototype.send = function () {
+        var xhr = this;
+        var done = false;
+        var finish = function () { if (done) return; done = true; pendingNetwork--; };
+        pendingNetwork++;
+        try { xhr.addEventListener("loadend", finish); } catch (e) {}
+        try { return nativeXhrSend.apply(this, arguments); }
+        catch (err) { finish(); throw err; }
+      };
+    }
+  } catch (e) {}
+
   // ---- appStorage：与预览相同的消息协议，由父页面提供内存存储 ----
   var pending = new Map();
   var seq = 0;
@@ -210,6 +239,79 @@ const SCRIPT = `(() => {
     target = target || {};
     return target.text || target.label || target.placeholder || target.testId || target.css || target.role || "元素";
   };
+  var ROLE_NAMES = { button: "按钮", link: "链接", textbox: "输入框", checkbox: "复选框", combobox: "下拉框", option: "选项", heading: "标题", listitem: "列表项", tab: "标签页", radio: "单选框", switch: "开关" };
+  var shortenText = function (s, max) {
+    var v = norm(s);
+    return v.length > max ? v.slice(0, max) + "…" : v;
+  };
+  // 从 DOM 推导给用户看的自然名称（按钮/弹窗/输入框等），不暴露 #id/.class
+  var humanElementName = function (el) {
+    if (!el || !el.tagName) return "";
+    var tag = el.tagName;
+    if (tag === "BODY" || tag === "HTML") return "";
+    var role = (el.getAttribute("role") || "").toLowerCase();
+    var rawClass = typeof el.className === "string" ? el.className : (el.getAttribute("class") || "");
+    var clsId = (rawClass + " " + (el.id || "")).toLowerCase();
+    var aria = attrText(el, "aria-label") || attrText(el, "title");
+    if (/(^|\\s)(mask|modal|dialog|overlay|popup|drawer|toast)(\\s|$)/.test(clsId.replace(/[-_]/g, " ")) || role === "dialog" || role === "alertdialog") {
+      if (aria && aria.length <= 24) return "「" + aria + "」弹窗";
+      var heading = el.querySelector("h1,h2,h3,h4,h5,h6,[role=heading],.title,.modal-title");
+      var htext = heading ? norm(heading.innerText || heading.textContent || "") : "";
+      if (htext && htext.length <= 24) return "「" + htext + "」弹窗";
+      return "弹窗";
+    }
+    if (tag === "BUTTON" || role === "button") {
+      var bt = norm(el.innerText || el.textContent || el.value || aria);
+      return bt ? "「" + shortenText(bt, 18) + "」按钮" : "按钮";
+    }
+    if (tag === "A" || role === "link") {
+      var at = norm(el.innerText || el.textContent || aria);
+      return at ? "「" + shortenText(at, 18) + "」链接" : "链接";
+    }
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
+      var lab = aria || attrText(el, "placeholder") || (el.labels && el.labels[0] ? norm(el.labels[0].innerText || el.labels[0].textContent || "") : "");
+      if (tag === "SELECT") return lab ? "「" + shortenText(lab, 18) + "」下拉框" : "下拉框";
+      if (tag === "TEXTAREA") return lab ? "「" + shortenText(lab, 18) + "」输入框" : "多行输入框";
+      return lab ? "「" + shortenText(lab, 18) + "」输入框" : "输入框";
+    }
+    if (tag === "CANVAS") return "画布";
+    if (tag === "IMG") return aria ? "「" + shortenText(aria, 18) + "」图片" : "图片";
+    if (aria && aria.length <= 24) return "「" + aria + "」";
+    var txt = norm(el.innerText || el.textContent || "");
+    if (txt && txt.length <= 20) return "「" + txt + "」";
+    return "";
+  };
+  var targetHumanName = function (target) {
+    target = target || {};
+    var els = [];
+    try { els = findAll(target); } catch (e) { els = []; }
+    var visible = [];
+    for (var i = 0; i < els.length; i++) if (isVisible(els[i])) visible.push(els[i]);
+    var pick = visible[0] || els[0] || null;
+    if (pick) {
+      var derived = humanElementName(pick);
+      if (derived) return derived;
+    }
+    if (target.text) return "「" + shortenText(target.text, 18) + "」";
+    if (target.label) return "「" + shortenText(target.label, 18) + "」";
+    if (target.placeholder) return "「" + shortenText(target.placeholder, 18) + "」输入框";
+    if (target.role) return ROLE_NAMES[target.role] || "页面元素";
+    return "";
+  };
+  var humanStepLabel = function (step, humanName) {
+    if (step.desc) return step.desc;
+    var t = humanName || "";
+    if (step.act === "fill") return (t ? "在" + t : "") + "输入「" + step.value + "」";
+    if (step.act === "click") return "点击" + (t || "页面上的元素");
+    if (step.act === "press") return "按 " + step.key;
+    if (step.act === "select") return (t ? "在" + t : "") + "选择「" + step.value + "」";
+    if (step.act === "expectVisible") return "看到" + (t || "预期的页面内容");
+    if (step.act === "expectHidden") return (t || "预期内容") + "不再显示";
+    if (step.act === "expectText") return "看到文字「" + step.contains + "」";
+    if (step.act === "expectCount") return (t || "页面内容") + "符合预期数量";
+    if (step.act === "reload") return "刷新页面";
+    return "验收步骤";
+  };
   var normKey = function (s) {
     return norm(s).toLowerCase().replace(/[\\s"'“”‘’·,，。.!！?？:：;；、（）()\\[\\]【】「」『』\\-_/\\\\]/g, "");
   };
@@ -286,12 +388,12 @@ const SCRIPT = `(() => {
     var q = norm(name).toLowerCase();
     return !!q && visibleText().toLowerCase().indexOf(q) >= 0;
   };
-  var similarSpec = function (target, name, controlOnly) {
+  var similarSpec = function (target, name, controlOnly, humanName, readyNote) {
     var hit = findSimilarControl(target, name) || (controlOnly ? null : findSimilarText(name));
     if (hit) {
       return [{ el: hit.el, kind: "similar", ...(hit.control ? {} : { text: hit.text }), label: "页面相近" + (hit.control ? "控件" : "文案") + "「" + hit.text.slice(0, 24) + "」" }];
     }
-    return [{ kind: "page", label: "未找到「" + String(name).slice(0, 24) + "」" }];
+    return [{ kind: "page", label: (readyNote ? readyNote + "；" : "") + "未显示" + (humanName || "页面上的预期内容") }];
   };
   var visibleText = function () {
     var body = document.body;
@@ -437,6 +539,68 @@ const SCRIPT = `(() => {
     });
   };
 
+  var LOADING_TEXT_RE = /^(正在加载|加载中|载入中|请稍候|请稍等|处理中|转动中|抽奖中|loading中|loading[.…]+$)/i;
+  var hasFiniteRunningAnimation = function () {
+    try {
+      if (!document.getAnimations) return false;
+      var anims = document.getAnimations();
+      for (var i = 0; i < anims.length; i++) {
+        var a = anims[i];
+        if (!a || a.playState !== "running") continue;
+        var timing = null;
+        try { timing = a.effect && a.effect.getComputedTiming ? a.effect.getComputedTiming() : null; } catch (e) {}
+        if (!timing || timing.iterations !== Infinity) return true;
+      }
+    } catch (e) {}
+    return false;
+  };
+  var loadingIndicator = function () {
+    try {
+      var marked = document.querySelectorAll("[aria-busy='true'],[role='progressbar'],[data-loading='true'],[data-state='loading'],.loading,.spinner,.skeleton");
+      for (var i = 0; i < marked.length; i++) {
+        if (!isVisible(marked[i])) continue;
+        var txt = norm(marked[i].innerText || marked[i].textContent || "");
+        return txt ? shortenText(txt, 16) : "加载指示";
+      }
+      var els = document.querySelectorAll("button,span,div,p,small,strong,em,li,td,th,label,h1,h2,h3,h4,h5,h6");
+      for (var j = 0; j < els.length && j < 350; j++) {
+        var el = els[j];
+        if (!isVisible(el)) continue;
+        var direct = "";
+        for (var k = 0; k < el.childNodes.length; k++) {
+          var node = el.childNodes[k];
+          if (node.nodeType === 3) direct += node.nodeValue || "";
+        }
+        var t = norm(direct);
+        if (!t || t.length > 24) continue;
+        if (LOADING_TEXT_RE.test(t)) return t;
+      }
+    } catch (e) {}
+    return "";
+  };
+  var busyReason = function () {
+    if (pending.size > 0) return "正在等待数据返回";
+    if (pendingNetwork > 0) return "正在等待接口返回";
+    if (hasFiniteRunningAnimation()) return "页面动画尚未结束";
+    var load = loadingIndicator();
+    if (load) return "页面仍显示「" + load + "」";
+    return "";
+  };
+  // 观察真实就绪状态：在途数据/接口请求、有限动画、加载指示都结束才继续；最多等 6.5 秒，超时记录原因
+  var waitForReady = async function (maxMs) {
+    var deadline = Date.now() + (maxMs || 6500);
+    while (true) {
+      var reason = busyReason();
+      if (!reason) {
+        await sleep(70);
+        reason = busyReason();
+        if (!reason) return { ok: true };
+      }
+      if (Date.now() >= deadline) return { ok: false, reason: reason };
+      await sleep(70);
+    }
+  };
+
   var snapshot = function () {
     var bodyText = visibleText();
     return {
@@ -502,11 +666,19 @@ const SCRIPT = `(() => {
     var overall = Date.now();
     var failures = [];
     var visualSpecs = [];
+    var readyNote = "";
     // 断言不改变页面状态：继续执行后面的断言，把同一流程里所有未通过项一次报全，
     // 避免“修完第一条才暴露第二条”导致一轮修复永远修不完
-    var pushFailure = function (stepIndex, message, code, actual, specs) {
+    var pushFailure = function (stepIndex, message, code, actual, specs, label) {
       if (failures.length >= 8) return;
-      failures.push({ stepIndex: stepIndex, message: message, code: code || "assertion", actual: actual || "" });
+      var note = readyNote ? (actual ? "；" + readyNote : readyNote) : "";
+      failures.push({
+        stepIndex: stepIndex,
+        message: message,
+        code: code || "assertion",
+        actual: (actual || "") + note,
+        label: label || "",
+      });
       var chosen = specs && specs.length ? specs : [{ kind: "page", label: message }];
       for (var si = 0; si < chosen.length && visualSpecs.length < 8; si++) {
         visualSpecs.push(Object.assign({ step: stepIndex + 1 }, chosen[si]));
@@ -516,10 +688,11 @@ const SCRIPT = `(() => {
       if (!failures.length) return null;
       var first = failures[0];
       var out = { ok: false, stepIndex: first.stepIndex, message: first.message, code: first.code };
+      if (first.label) out.label = first.label;
       if (first.actual) out.actual = first.actual;
       if (failures.length > 1) {
         out.failures = failures.map(function (f) {
-          return { stepIndex: f.stepIndex, message: f.message, code: f.code, actual: f.actual || undefined };
+          return { stepIndex: f.stepIndex, message: f.message, code: f.code, actual: f.actual || undefined, label: f.label || undefined };
         });
       }
       if (extraErrors) out.errors = extraErrors;
@@ -529,40 +702,50 @@ const SCRIPT = `(() => {
       }
       return out;
     };
-    var stopWith = function (stepIndex, message, code, actual, errs, specs) {
-      pushFailure(stepIndex, message, code, actual, specs);
+    var stopWith = function (stepIndex, message, code, actual, errs, specs, label) {
+      pushFailure(stepIndex, message, code, actual, specs, label);
       return failureResult(errs);
     };
+    var refreshReady = async function () {
+      var ready = await waitForReady(6500);
+      readyNote = ready.ok ? "" : ("等待页面加载或动画结束超时（" + ready.reason + "）");
+    };
+    await refreshReady();
     for (var i = 0; i < steps.length; i++) {
+      await refreshReady();
       var step = steps[i] || {};
       var act = step.act;
       var target = step.target || {};
-      var name = targetLabel(target);
+      var rawName = targetLabel(target);
+      var humanName = targetHumanName(target);
+      var stepLabel = humanStepLabel(step, humanName);
       try {
         if (errors.length) {
-          return stopWith(i, "操作前页面已出现报错", "app-error", "", errors.slice(-3), [{ kind: "page", label: "页面已出现脚本报错" }]);
+          return stopWith(i, "操作前页面已出现报错", "app-error", "", errors.slice(-3), [{ kind: "page", label: "页面已出现脚本报错" }], stepLabel);
         }
         if (act === "fill") {
-          var el = await poll(function () { var e = findVisible(target); return { ok: !!e, el: e }; }, 1500);
+          var el = await poll(function () { var e = findVisible(target); return { ok: !!e, el: e }; }, 3500);
           if (!el.ok) {
-            var missFill = suspectTarget(target, name, true);
-            return stopWith(i, "找不到可输入的元素「" + name + "」", missFill ? "verifier" : "target", matchStats(target) + "；页面上的控件：" + controlNames().join("、") + (missFill ? "（存在同名可见控件，疑似验收器定位误判）" : ""), null, similarSpec(target, name, true));
+            var missFill = suspectTarget(target, rawName, true);
+            return stopWith(i, "找不到可输入的元素" + (humanName || ""), missFill ? "verifier" : "target", matchStats(target) + "；页面上的控件：" + controlNames().join("、") + (missFill ? "（存在同名可见控件，疑似验收器定位误判）" : ""), null, similarSpec(target, rawName, true, humanName, readyNote), stepLabel);
           }
           el.el.scrollIntoView({ block: "center" });
           el.el.focus();
           setValue(el.el, String(step.value == null ? "" : step.value));
+          await refreshReady();
         } else if (act === "click") {
-          var hit = await poll(function () { var e = findVisible(target); return { ok: !!e, el: e }; }, 1500);
+          var hit = await poll(function () { var e = findVisible(target); return { ok: !!e, el: e }; }, 3500);
           if (!hit.ok) {
-            var missClick = suspectTarget(target, name, true);
-            return stopWith(i, "找不到可点击的元素「" + name + "」", missClick ? "verifier" : "target", matchStats(target) + "；页面上的控件：" + controlNames().join("、") + (missClick ? "（存在同名可见控件，疑似验收器定位误判）" : ""), null, similarSpec(target, name, true));
+            var missClick = suspectTarget(target, rawName, true);
+            return stopWith(i, "找不到可点击的元素" + (humanName || "按钮"), missClick ? "verifier" : "target", matchStats(target) + "；页面上的控件：" + controlNames().join("、") + (missClick ? "（存在同名可见控件，疑似验收器定位误判）" : ""), null, similarSpec(target, rawName, true, humanName, readyNote), stepLabel);
           }
           clickElement(hit.el);
+          await refreshReady();
         } else if (act === "press") {
           var pEl = target && Object.keys(target).length ? findVisible(target) : (document.activeElement || document.body);
           if (!pEl) {
-            var missPress = suspectTarget(target, name, true);
-            return stopWith(i, "找不到按键盘的元素「" + name + "」", missPress ? "verifier" : "target", matchStats(target), null, similarSpec(target, name, true));
+            var missPress = suspectTarget(target, rawName, true);
+            return stopWith(i, "找不到按键盘的元素" + (humanName || ""), missPress ? "verifier" : "target", matchStats(target), null, similarSpec(target, rawName, true, humanName, readyNote), stepLabel);
           }
           pEl.focus();
           var key = String(step.key || "Enter");
@@ -570,28 +753,30 @@ const SCRIPT = `(() => {
           pEl.dispatchEvent(down);
           if (key === "Enter" && !down.defaultPrevented && pEl.form && pEl.form.requestSubmit) pEl.form.requestSubmit();
           pEl.dispatchEvent(new KeyboardEvent("keyup", { key: key, bubbles: true }));
+          await refreshReady();
         } else if (act === "select") {
-          var sEl = await poll(function () { var e = findVisible(target); return { ok: !!e, el: e }; }, 1500);
+          var sEl = await poll(function () { var e = findVisible(target); return { ok: !!e, el: e }; }, 3500);
           if (!sEl.ok) {
-            var missSelect = suspectTarget(target, name, true);
-            return stopWith(i, "找不到下拉框「" + name + "」", missSelect ? "verifier" : "target", matchStats(target), null, similarSpec(target, name, true));
+            var missSelect = suspectTarget(target, rawName, true);
+            return stopWith(i, "找不到下拉框" + (humanName || ""), missSelect ? "verifier" : "target", matchStats(target), null, similarSpec(target, rawName, true, humanName, readyNote), stepLabel);
           }
           var sel = sEl.el;
-          if (sel.tagName !== "SELECT") return stopWith(i, "「" + name + "」不是下拉框", "assertion", "", null, [{ el: sel, kind: "target", label: "不是下拉框" }]);
+          if (sel.tagName !== "SELECT") return stopWith(i, (humanName || "该元素") + "不是下拉框", "assertion", "", null, [{ el: sel, kind: "target", label: "不是下拉框" }], stepLabel);
           sel.value = String(step.value || "");
           sel.dispatchEvent(new Event("input", { bubbles: true }));
           sel.dispatchEvent(new Event("change", { bubbles: true }));
+          await refreshReady();
         } else if (act === "expectVisible") {
-          var vis = await poll(function () { return { ok: !!findVisible(target) }; }, 2500);
+          var vis = await poll(function () { return { ok: !!findVisible(target) }; }, 6000);
           if (!vis.ok) {
-            var missVis = suspectTarget(target, name);
-            pushFailure(i, "没有看到「" + name + "」", missVis ? "verifier" : "target", matchStats(target) + "；页面文字：" + visibleText().slice(0, 360), similarSpec(target, name, false));
+            var missVis = suspectTarget(target, rawName);
+            pushFailure(i, "没有看到" + (humanName || "预期的页面内容"), missVis ? "verifier" : "target", matchStats(target) + "；页面文字：" + visibleText().slice(0, 360), similarSpec(target, rawName, false, humanName, readyNote), stepLabel);
           }
         } else if (act === "expectHidden") {
-          var hid = await poll(function () { return { ok: !findVisible(target) }; }, 2500);
+          var hid = await poll(function () { return { ok: !findVisible(target) }; }, 6000);
           if (!hid.ok) {
             var still = findVisible(target);
-            pushFailure(i, "「" + name + "」仍然显示", "assertion", "", still ? [{ el: still, kind: "target", label: "「" + name.slice(0, 24) + "」仍然显示" }] : [{ kind: "page", label: "「" + name.slice(0, 24) + "」仍然显示" }]);
+            pushFailure(i, (humanName || "预期内容") + "仍然显示", "assertion", "", still ? [{ el: still, kind: "target", label: (humanName || "预期内容") + "仍然显示" }] : [{ kind: "page", label: (humanName || "预期内容") + "仍然显示" }], stepLabel);
           }
         } else if (act === "expectText") {
           var want = norm(step.contains);
@@ -600,7 +785,7 @@ const SCRIPT = `(() => {
             if (!scope) return { ok: false, text: "", missing: true };
             var text = norm(scope.innerText || scope.textContent || "");
             return { ok: text.indexOf(want) >= 0, text: text, missing: false };
-          }, 2500);
+          }, 6000);
           if (!tx.ok) {
             var missTarget = tx.missing && target && Object.keys(target).length;
             var txActual = missTarget
@@ -612,16 +797,17 @@ const SCRIPT = `(() => {
             if (near) {
               textSpecs = [{ el: near.el, kind: "similar", text: near.text, label: "页面相近文案「" + near.text.slice(0, 24) + "」" }];
             } else if (scopeEl) {
-              textSpecs = [{ el: scopeEl, kind: "scope", label: "该区域未出现「" + want.slice(0, 24) + "」" }];
+              textSpecs = [{ el: scopeEl, kind: "scope", label: "该区域未出现文字「" + want.slice(0, 24) + "」" }];
             } else {
-              textSpecs = [{ kind: "page", label: "页面未出现文字「" + want.slice(0, 24) + "」" }];
+              textSpecs = [{ kind: "page", label: (readyNote ? readyNote + "；" : "") + "页面未出现文字「" + want.slice(0, 24) + "」" }];
             }
             pushFailure(
               i,
-              tx.missing ? "找不到断言目标「" + name + "」" : "没有看到文字「" + want + "」",
+              tx.missing ? ("找不到要检查的内容" + (humanName || "")) : ("没有看到文字「" + want + "」"),
               tx.missing ? (visibleText().indexOf(want) >= 0 ? "verifier" : "target") : "assertion",
               txActual,
-              textSpecs
+              textSpecs,
+              stepLabel
             );
           }
         } else if (act === "expectCount") {
@@ -634,26 +820,26 @@ const SCRIPT = `(() => {
             if (ok && step.min !== undefined) ok = n >= step.min;
             if (ok && step.max !== undefined) ok = n <= step.max;
             return { ok: ok, n: n };
-          }, 2500);
+          }, 6000);
           if (!cnt.ok) {
             var expected = step.equals !== undefined ? String(step.equals) : (step.min !== undefined ? "至少 " + step.min : "") + (step.max !== undefined ? " 最多 " + step.max : "");
             var cntEls = findAll(target).filter(isVisible);
             if (target.nth !== undefined) cntEls = cntEls.slice(target.nth, target.nth + 1);
             var cntSpecs = [];
             for (var ci = 0; ci < cntEls.length && ci < 3; ci++) {
-              cntSpecs.push({ el: cntEls[ci], kind: "target", label: "匹配到「" + name.slice(0, 24) + "」" });
+              cntSpecs.push({ el: cntEls[ci], kind: "target", label: "匹配到" + (humanName || "页面元素") });
             }
-            if (!cntSpecs.length) cntSpecs = [{ kind: "page", label: "未匹配到「" + name.slice(0, 24) + "」" }];
-            pushFailure(i, "「" + name + "」数量不对，期望 " + expected + "，实际 " + cnt.n, "assertion", "", cntSpecs);
+            if (!cntSpecs.length) cntSpecs = [{ kind: "page", label: "未匹配到" + (humanName || "页面元素") }];
+            pushFailure(i, (humanName || "页面内容") + "数量不对，期望 " + expected + "，实际 " + cnt.n, "assertion", "", cntSpecs, stepLabel);
           }
         } else {
-          return stopWith(i, "不支持的验收步骤：" + act, "assertion", "", null, [{ kind: "page", label: "不支持的验收步骤" }]);
+          return stopWith(i, "不支持的验收步骤：" + act, "assertion", "", null, [{ kind: "page", label: "不支持的验收步骤" }], stepLabel);
         }
         await sleep(40);
         if (errors.length) {
-          return stopWith(i, "操作后页面出现报错", "app-error", "", errors.slice(-3), [{ kind: "page", label: "操作后页面出现报错" }]);
+          return stopWith(i, "操作后页面出现报错", "app-error", "", errors.slice(-3), [{ kind: "page", label: "操作后页面出现报错" }], stepLabel);
         }
-        if (Date.now() - overall > 20000) return stopWith(i, "验收步骤执行超时", "timeout", "", null, [{ kind: "page", label: "验收步骤执行超时" }]);
+        if (Date.now() - overall > 60000) return stopWith(i, "验收步骤执行超时", "timeout", "", null, [{ kind: "page", label: "验收步骤执行超时" }], stepLabel);
       } catch (err) {
         var errSpecs;
         if (err && err.overlayEl) {
@@ -666,13 +852,13 @@ const SCRIPT = `(() => {
         } else {
           errSpecs = [{ kind: "page", label: errText(err) }];
         }
-        return stopWith(i, errText(err), (err && err.code) || "unknown", "", errors.slice(-3), errSpecs);
+        return stopWith(i, errText(err), (err && err.code) || "unknown", "", errors.slice(-3), errSpecs, stepLabel);
       }
     }
     if (failures.length) return failureResult();
     await sleep(120);
     if (errors.length) {
-      pushFailure(steps.length - 1, "操作结束后页面出现报错", "app-error", "", [{ kind: "page", label: "操作结束后页面出现报错" }]);
+      pushFailure(steps.length - 1, "操作结束后页面出现报错", "app-error", "", [{ kind: "page", label: "操作结束后页面出现报错" }], "操作结束后页面出现报错");
       return failureResult(errors.slice(-3));
     }
     return { ok: true, steps: steps.length };
@@ -692,8 +878,8 @@ const SCRIPT = `(() => {
 })();`;
 
 export function withVerifyRuntime(html: string) {
-  // 隐藏/离屏 iframe 的 CSS 动画可能被暂停或延迟，元素会停在 opacity:0；验收时把动画/过渡归零，保证检查的是最终状态
-  const settleCss = "*,*::before,*::after{animation-duration:0s!important;animation-delay:0s!important;transition-duration:0s!important;transition-delay:0s!important;scroll-behavior:auto!important}";
-  const inject = `<meta http-equiv="Content-Security-Policy" content="${VERIFY_CSP}"><style data-atoms-settle>${settleCss}</style><script data-atoms-probe>${SCRIPT}</script>`;
+  // 不再把动画/过渡时长归零：验收 iframe 在视口内正常运行，transitionend/animationend 驱动的交互必须按真实时序触发；
+  // 等待就绪由探针的 waitForReady 负责（动画/加载态/数据请求结束时才继续），静态快照展示层仍单独禁用动画。
+  const inject = `<meta http-equiv="Content-Security-Policy" content="${VERIFY_CSP}"><script data-atoms-probe>${SCRIPT}</script>`;
   return /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (head) => head + inject) : inject + html;
 }

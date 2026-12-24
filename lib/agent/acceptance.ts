@@ -5,6 +5,7 @@ import { recordUsage, reserveCall } from "../limit";
 import {
   MAX_FLOWS,
   MAX_STEPS,
+  cssSelectorIssues,
   parseCompileOutput,
   parseReviewOutput,
   type AcceptanceFlow,
@@ -19,19 +20,21 @@ const SYSTEM = `你是自动化验收工程师。你的任务是把已经确定�
 {"flows":[{"id":"短英文id","title":"发给用户看的中文标题","criterion":"对应标准原文","steps":[...]}],"removed":[]}
 
 可用步骤（target 是定位器，至少给一个字段）：
-- {"act":"fill","target":{...},"value":"输入内容"}
-- {"act":"click","target":{...}}
-- {"act":"press","key":"Enter","target":{...}}（target 可省略，表示当前焦点）
-- {"act":"select","target":{...},"value":"选项值"}
-- {"act":"expectVisible","target":{...}}
-- {"act":"expectHidden","target":{...}}
-- {"act":"expectText","contains":"页面上应出现的文字","target":{...}}（target 省略表示整页）
-- {"act":"expectCount","target":{...},"equals":1}（equals/min/max 至少给一个）
-- {"act":"reload"}（刷新页面，测试数据是否真的保存）
+- {"act":"fill","desc":"在邮箱输入框输入邮箱","target":{...},"value":"输入内容"}
+- {"act":"click","desc":"点击开始抽奖按钮","target":{...}}
+- {"act":"press","desc":"按回车提交","key":"Enter","target":{...}}（target 可省略，表示当前焦点）
+- {"act":"select","desc":"选择下拉选项","target":{...},"value":"选项值"}
+- {"act":"expectVisible","desc":"看到中奖结果弹窗","target":{...}}
+- {"act":"expectHidden","desc":"弹窗不再显示","target":{...}}
+- {"act":"expectText","desc":"看到剩余奖品数量","contains":"页面上应出现的文字","target":{...}}（target 省略表示整页）
+- {"act":"expectCount","desc":"看到 8 个奖品项","target":{...},"equals":1}（equals/min/max 至少给一个）
+- {"act":"reload","desc":"刷新页面"}
+
+每一步都必须带 desc：给用户看的中文短句（不超过 60 字），准确说明用户在做什么/看到什么，例如“点击开始抽奖按钮”“看到中奖结果弹窗”“出现一条抽奖记录”。desc 中禁止出现 #id、.class、CSS 选择器、代码或测试框架术语。
 
 定位器 target 可用字段：
 {"css":"准确的 CSS 选择器","text":"按钮或元素文字","role":"button|link|textbox|checkbox|combobox|heading|listitem|option|tab","placeholder":"占位文字","label":"标签文字","testId":"data-testid 值","nth":0}
-优先使用 HTML 中真实存在的 id/class 写 css；没有稳定 id/class 时用 role+text 或 placeholder。不要编造不存在的选择器。
+优先使用 HTML 中真实存在的 id/class 写 css；没有稳定 id/class 时用 role+text 或 placeholder。不要编造不存在的选择器；输出前核对 HTML 中的 id/class，不要把 #recList 写成 #rec。
 
 规则：
 1. 只验收需求、计划或修改要求里明确写出的行为。计划列出了验收标准时，一条标准对应一条流程，不要额外扩展范围；没有列出标准时，写 3–4 条覆盖核心操作的流程。最多 ${MAX_FLOWS} 条、每条 ${MAX_STEPS} 步以内。
@@ -46,7 +49,9 @@ const SYSTEM = `你是自动化验收工程师。你的任务是把已经确定�
 10. 打开弹层、抽屉、看板或浮层检查完后，如果后续还要操作被它遮挡的页面元素，先点击关闭按钮（如 ✕/关闭）收起再继续；不要留下浮层压住后面的按钮。
 11. 每条流程只走一条主路径，尽量控制在 3–8 步；不要把多个独立功能串成 12 步以上的长链，降低单步偶发失败拖垮整条流程的概率。
 12. removed 只在本次修改要求明确取消/替换旧行为时使用：{"id":"旧流程id","reason":"原因","quote":"修改要求里的原话"}。引用必须是修改要求中连续出现的一段文字，不能改写。其余旧流程必须保留原 id、标题、操作顺序、输入和断言，只允许改定位器。
-13. removed 为空数组时也要输出 "removed":[]。`;
+13. removed 为空数组时也要输出 "removed":[]。
+14. 异步加载、转圈、延时出现或带动画的场景：断言加载完成后的最终内容（例如结果弹窗、列表项），不要断言“加载中/请稍候”占位或动画中间态；自动验收会等待加载状态和动画结束。
+15. 页面里的隐藏弹窗/抽屉要断言可见性时，必须使用真正控制其显示/隐藏的入口（先点击打开，再断言可见；关闭后再继续操作被遮挡的元素）。`;
 
 const compactHtml = (html: string) => (html.length > 90_000 ? `${html.slice(0, 90_000)}\n<!-- 后文截断 -->` : html);
 
@@ -164,6 +169,18 @@ export async function compileAcceptance(input: CompileInput): Promise<CompileRes
             : prev ? "existing" as const : "added" as const;
         return { ...flow, source };
       });
+      const selectorIssues = cssSelectorIssues(flows, input.html);
+      if (!selectorIssues.length) return { flows, removed: parsed.removed, compiled: true };
+      lastError = `验收流程的定位器在页面中不存在：${selectorIssues.slice(0, 3).join("；")}`;
+      if (attempt === 0) {
+        messages.push(
+          { role: "assistant", content: raw.slice(0, 2000) },
+          { role: "user", content: `输出不合格：${lastError}。请对照当前 HTML 里真实存在的 id/class 修正定位器（不要编造选择器），保持预期结果和 desc 的自然语言说明，然后只输出完整 JSON。` },
+        );
+        continue;
+      }
+      // 重试后仍编造定位器（例如页面本来就是空白/残缺）：保留流程交给验收暴露问题，
+      // 通用检查与失败快照仍会拦截；不在这里直接判生成失败
       return { flows, removed: parsed.removed, compiled: true };
     }
     lastError = parsed.error;
@@ -201,7 +218,7 @@ const REVIEW_SYSTEM = `你是自动化验收流程修正工程师。应用刚在
 A. 补充/调整操作步骤或定位器：例如单页多视图应用里，断言订单页、数据看板、结果页或弹层前需要先点击进入它的按钮；reload 后通常回到首页，需要重新点击导航进入目标视图；如果失败信息是元素被浮层遮挡，说明前面打开的抽屉/看板/弹层没有关闭，在点击该元素前插入关闭按钮（✕/关闭）的操作。可以在原步骤之间插入新的操作步骤（click/fill/select/press/reload），或更新 target 定位器。
 B. 如果根据 HTML 判断应用确实缺少入口/功能/数据，原样返回上一版流程，表示需要修改应用。
 
-绝对禁止：增删流程、删除或改写原有步骤、删除或改写原有断言、新增断言、放宽断言（例如把明确目标改成整页）。上一版的每个步骤必须按原顺序完整保留，只能插入新的操作步骤和改定位器。
+绝对禁止：增删流程、删除或改写原有步骤、删除或改写原有断言、新增断言、放宽断言（例如把明确目标改成整页）。上一版的每个步骤必须按原顺序完整保留，只能插入新的操作步骤和改定位器。保留已有步骤的 desc；新增操作步骤也要写中文 desc（不超过 60 字，不出现 #id/.class 选择器）。
 
 只输出 JSON，不要解释：{"flows":[...],"removed":[]}。`;
 

@@ -1,5 +1,6 @@
 import json
 import os
+import time
 import urllib.request
 from playwright.sync_api import sync_playwright
 
@@ -10,6 +11,20 @@ MOCK = os.environ.get("MOCK_URL", "http://127.0.0.1:3199")
 def mock_requests():
     with urllib.request.urlopen(MOCK + "/__requests") as res:
         return json.load(res)
+
+
+def wait_project(page, pid, predicate, timeout=60000):
+    deadline = time.time() + timeout
+    last = None
+    while time.time() < deadline:
+        last = detail_of(page, pid)
+        try:
+            if predicate(last):
+                return last
+        except Exception:
+            pass
+        page.wait_for_timeout(300)
+    raise AssertionError(f"等待项目状态超时: {json.dumps(last, ensure_ascii=False)[:1200]}")
 
 
 def create_project(page, prompt):
@@ -514,6 +529,65 @@ with sync_playwright() as p:
     dialog.get_by_role("button", name="关闭", exact=True).click()
     dialog.wait_for(state="detached", timeout=5000)
     print("16. failure snapshot with red highlight opened in dialog, showed expected/actual and fit mobile")
+    ctx.close()
+
+    # 场景十七：转盘动画 + 异步加载 —— 不归零 CSS 动画，等待 transitionend 与加载数据 ready 后再断言
+    ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+    page = ctx.new_page()
+    pid = create_project(page, "转盘动画应用")
+    page.goto("about:blank")
+    page.goto(BASE + "/#" + pid)
+    page.get_by_role("button", name="直接生成").click()
+    d = wait_project(page, pid, lambda x: len(x["versions"]) == 1 and all(r["status"] != "running" for r in x["runs"]), timeout=70000)
+    assert [v["seq"] for v in d["versions"]] == [1], d["versions"]
+    version = d["versions"][0]
+    assert version["verification"]["verdict"] == "passed", version["verification"]
+    checks = {c["id"]: c for c in version["verification"]["checks"]}
+    assert checks["flow-spin-result"]["status"] == "passed", checks["flow-spin-result"]
+    assert checks["flow-record-after-spin"]["status"] == "passed", checks["flow-record-after-spin"]
+    page.get_by_text("已通过").first.wait_for(timeout=5000)
+    print("17. transition-driven result and delayed data loading both waited for readiness and passed")
+    ctx.close()
+
+    # 场景十八：失败文案人类可读 + 已人工关闭的问题现场只读（只有关闭按钮）
+    ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+    page = ctx.new_page()
+    pid = create_project(page, "人类文案应用")
+    page.goto("about:blank")
+    page.goto(BASE + "/#" + pid)
+    page.get_by_role("button", name="直接生成").click()
+    d = wait_project(page, pid, lambda x: len(x["versions"]) == 1 and all(r["status"] != "running" for r in x["runs"]), timeout=45000)
+    version = d["versions"][0]
+    assert version["verification"]["verdict"] == "partial", version["verification"]
+    failed_check = [c for c in version["verification"]["checks"] if c["id"] == "flow-prize-dialog"][0]
+    assert failed_check["status"] == "failed"
+    assert "#prizeDialog" not in failed_check["detail"], failed_check["detail"]
+    assert "恭喜中奖" in failed_check["detail"] and "弹窗" in failed_check["detail"], failed_check["detail"]
+    labels = [h.get("label", "") for h in failed_check["visual"]["highlights"]]
+    assert all("#prizeDialog" not in label for label in labels), labels
+    assert any("恭喜中奖" in label for label in labels), labels
+
+    node = page.locator('[data-check-status="failed"]').filter(has_text="中奖弹窗可显示").first
+    node.wait_for(timeout=5000)
+    node_text = node.inner_text()
+    assert "#prizeDialog" not in node_text, node_text
+    assert "恭喜中奖" in node_text and "弹窗" in node_text, node_text
+
+    node.get_by_role("button", name="确认没问题，关闭此项").click()
+    page.get_by_text("已人工关闭该项").first.wait_for(timeout=5000)
+    waived_node = page.locator('[data-check-status="failed"][data-waived="true"]').filter(has_text="中奖弹窗可显示").first
+    waived_node.wait_for(timeout=5000)
+    waived_node.get_by_role("button", name="查看问题现场").click()
+    dialog = page.locator('[role="dialog"]').filter(has_text="问题现场：中奖弹窗可显示")
+    dialog.wait_for(timeout=5000)
+    assert dialog.get_by_text("人工关闭").first.is_visible()
+    assert dialog.get_by_text("人工确认无需处理").first.is_visible()
+    assert dialog.get_by_role("button", name="手动验证").count() == 0
+    assert dialog.get_by_role("button", name="确认没问题，关闭此项").count() == 0
+    assert dialog.get_by_role("button", name="关闭", exact=True).is_visible()
+    page.keyboard.press("Escape")
+    dialog.wait_for(state="detached", timeout=5000)
+    print("18. failure copy uses natural language; waived problem scene is read-only with only close")
     ctx.close()
 
     browser.close()

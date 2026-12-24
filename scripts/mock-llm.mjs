@@ -126,6 +126,64 @@ const nearCopyPage = `<!DOCTYPE html>
 <body><h1>v1</h1><p id="out">🔋 全天候续航</p><p id="dynamic"></p><input id="nick" aria-label="昵称" value="">
 <script>document.getElementById("dynamic").textContent = "动态内容"; document.getElementById("nick").value = "已输入昵称";</script></body></html>`;
 
+// 动画 + 异步加载场景：数据加载中 1.8s，抽奖用 2.8s CSS transition + transitionend 才显示结果弹窗
+const wheelMotionPage = `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>wheel-motion</title>
+<style>
+#wheelBox{width:80px;height:80px;background:#f59e0b;transition:transform 2.8s ease}
+#wheelBox.spin{transform:rotate(720deg)}
+#mask{display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);align-items:center;justify-content:center}
+#mask.show{display:flex}
+.modal{background:#fff;padding:20px;animation:zoom .2s ease}
+@keyframes zoom{from{opacity:0;transform:scale(.9)}to{opacity:1;transform:none}}
+</style></head>
+<body>
+<h1>v1</h1>
+<div id="loading" aria-busy="true">加载中…</div>
+<div id="content" hidden>
+  <canvas id="wheelCanvas" width="200" height="200"></canvas>
+  <div id="wheelBox"></div>
+  <button id="spinBtn2">开始抽奖</button>
+  <div id="recList"></div>
+</div>
+<div id="mask" class="mask"><div class="modal"><h3>恭喜中奖</h3><p>再来一次（剩余 49 份）</p><button id="mClose">开心收下</button></div></div>
+<script>
+(async function(){
+  await new Promise(r => setTimeout(r, 1800));
+  await window.appStorage.get("items");
+  document.getElementById("loading").remove();
+  document.getElementById("content").hidden = false;
+})();
+const btn = document.getElementById("spinBtn2");
+let busy = false;
+btn.onclick = async () => {
+  if (busy) return; busy = true;
+  const box = document.getElementById("wheelBox");
+  box.classList.add("spin");
+  let finished = false;
+  const onEnd = async () => {
+    if (finished) return; finished = true;
+    box.removeEventListener("transitionend", onEnd);
+    const rec = document.createElement("div");
+    rec.className = "rec";
+    rec.textContent = "抽奖记录：剩余 49 份";
+    document.getElementById("recList").appendChild(rec);
+    document.getElementById("mask").classList.add("show");
+    busy = false;
+  };
+  box.addEventListener("transitionend", onEnd);
+  setTimeout(onEnd, 9000);
+};
+</script></body></html>`;
+
+// 人类可读文案 + 已人工关闭只读弹层场景：隐藏弹窗 #prizeDialog 永远不会显示
+const humanCopyPage = `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>human-copy</title>
+<style>.mask{display:none}</style></head>
+<body><h1>v1</h1><p>页面正常</p>
+<div id="prizeDialog" class="mask"><div class="modal"><h3>恭喜中奖</h3><button>开心收下</button></div></div>
+</body></html>`;
+
 const PATCH_NONE_TO_ALPHA = [
   "<<<<<<< SEARCH",
   '<p id="out">none</p>',
@@ -221,6 +279,48 @@ http.createServer(async (req, res) => {
     }],
     removed: [],
   });
+  const wheelMotionFlow = () => ({
+    flows: [
+      {
+        id: "spin-result",
+        title: "点击抽奖后弹出中奖结果",
+        criterion: "动画结束后显示结果弹窗",
+        steps: [
+          { act: "click", desc: "点击开始抽奖按钮", target: { css: "#spinBtn2" } },
+          { act: "expectVisible", desc: "看到中奖结果弹窗", target: { css: "#mask" } },
+          { act: "expectText", desc: "看到剩余奖品数量", contains: "剩余" },
+        ],
+      },
+      {
+        id: "record-after-spin",
+        title: "抽奖后出现记录条目",
+        criterion: "动画结束后记录出现在列表里",
+        steps: [
+          { act: "click", desc: "点击开始抽奖按钮", target: { css: "#spinBtn2" } },
+          { act: "expectVisible", desc: "看到抽奖记录条目", target: { css: "#recList .rec" } },
+        ],
+      },
+    ],
+    removed: [],
+  });
+  const humanCopyFlow = () => ({
+    flows: [
+      {
+        id: "home-ok",
+        title: "首页正常展示",
+        criterion: "首页显示标题",
+        steps: [{ act: "expectText", desc: "看到首页标题", contains: "v1" }],
+      },
+      {
+        id: "prize-dialog",
+        title: "中奖弹窗可显示",
+        criterion: "显示中奖弹窗",
+        // 故意不带 desc：验证旧流程在 DOM 中推导自然名称，不暴露 #prizeDialog
+        steps: [{ act: "expectVisible", target: { css: "#prizeDialog" } }],
+      },
+    ],
+    removed: [],
+  });
   const nearCopyFlow = () => ({
     flows: [
       {
@@ -266,6 +366,8 @@ http.createServer(async (req, res) => {
     removed: [],
   });
   if (system.includes("验收流程修正工程师")) {
+    if (allUser.includes("转盘动画应用")) return sse(res, JSON.stringify(wheelMotionFlow()));
+    if (allUser.includes("人类文案应用")) return sse(res, JSON.stringify(humanCopyFlow()));
     if (allUser.includes("近似文案应用")) return sse(res, JSON.stringify(nearCopyFlow()));
     if (allUser.includes("多项断言应用")) return sse(res, JSON.stringify(multiAssertFlow()));
     if (allUser.includes("误判应用")) return sse(res, JSON.stringify(badTargetFlow()));
@@ -274,6 +376,8 @@ http.createServer(async (req, res) => {
     return sse(res, JSON.stringify(saveFlow("#save")));
   }
   if (system.includes("自动化验收工程师")) {
+    if (allUser.includes("转盘动画应用")) return sse(res, JSON.stringify(wheelMotionFlow()));
+    if (allUser.includes("人类文案应用")) return sse(res, JSON.stringify(humanCopyFlow()));
     if (allUser.includes("近似文案应用")) return sse(res, JSON.stringify(nearCopyFlow()));
     if (allUser.includes("多项断言应用")) return sse(res, JSON.stringify(multiAssertFlow()));
     if (allUser.includes("误判应用")) return sse(res, JSON.stringify(badTargetFlow()));
@@ -340,6 +444,8 @@ http.createServer(async (req, res) => {
   }
 
   // 生成请求：按需求关键词注入场景
+  if (firstUser.includes("转盘动画应用")) return sse(res, wheelMotionPage);
+  if (firstUser.includes("人类文案应用")) return sse(res, humanCopyPage);
   if (firstUser.includes("近似文案应用")) return sse(res, nearCopyPage);
   if (firstUser.includes("多项断言应用")) return sse(res, multiAssertPage);
   if (firstUser.includes("慢速标记应用")) return slowSse(req, res, marked("slow", false));

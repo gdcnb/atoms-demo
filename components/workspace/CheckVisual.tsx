@@ -11,15 +11,66 @@ export type FailureSummary = {
   legend: { index: number; step?: number; label: string; kind: string }[];
 };
 
+function elementNameFromSnapshot(el: Element): string {
+  const tag = el.tagName;
+  const role = (el.getAttribute("role") || "").toLowerCase();
+  const clsId = `${el.getAttribute("class") || ""} ${el.id || ""}`.toLowerCase();
+  const aria = (el.getAttribute("aria-label") || el.getAttribute("title") || "").trim();
+  if (/(^|\s)(mask|modal|dialog|overlay|popup|drawer|toast)(\s|$)/.test(clsId.replace(/[-_]/g, " ")) || role === "dialog") {
+    const heading = el.querySelector("h1,h2,h3,h4,h5,h6,[role=heading],.title,.modal-title");
+    const text = (heading?.textContent || aria).trim();
+    return text ? `「${text.slice(0, 20)}」弹窗` : "弹窗";
+  }
+  if (tag === "BUTTON" || role === "button") {
+    const text = (el.textContent || aria).trim();
+    return text ? `「${text.slice(0, 18)}」按钮` : "按钮";
+  }
+  if (tag === "A" || role === "link") {
+    const text = (el.textContent || aria).trim();
+    return text ? `「${text.slice(0, 18)}」链接` : "链接";
+  }
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
+    const text = aria || el.getAttribute("placeholder") || "";
+    return text ? `「${text.slice(0, 18)}」输入框` : "输入框";
+  }
+  if (tag === "CANVAS") return "画布";
+  return "";
+}
+
+// 旧报告里可能还保存着「#mask」这类程序定位符：用同一份快照把选择器换成页面上的自然名称
+export function humanizeLegacyText(text: string, visual: CheckVisual): string {
+  if (!text || !/#[A-Za-z]|\.[A-Za-z]/.test(text)) return text;
+  let doc: Document | null = null;
+  try {
+    if (typeof DOMParser !== "undefined") doc = new DOMParser().parseFromString(visual.html, "text/html");
+  } catch {}
+  const resolve = (token: string): string => {
+    if (!doc) return "";
+    let el: Element | null = null;
+    try { el = doc.querySelector(token); } catch {}
+    if (!el) return "";
+    return elementNameFromSnapshot(el);
+  };
+  let out = text.replace(/「((?:#|\.)[A-Za-z][^」]*)」/g, (_whole, inner: string) => {
+    const name = resolve(inner.trim());
+    return name || "「页面上的内容」";
+  });
+  out = out.replace(/#[A-Za-z][\w-]*|\.[A-Za-z][\w-]*/g, (token) => {
+    const name = resolve(token);
+    return name ? name.replace(/^「|」$/g, "") : "页面内容";
+  });
+  return out;
+}
+
 // 把失败 detail 的第一条期望动作和快照标注转成用户能一眼看懂的“期望 / 页面实际”短句
 export function summarizeFailure(check: VerificationCheck, visual: CheckVisual): FailureSummary {
-  const detail = check.detail ?? "";
+  const detail = humanizeLegacyText(check.detail ?? "", visual);
   const expectedMatch = detail.match(/第\s*\d+\s*步「(.+?)」未通过/);
   const reasonMatch = detail.match(/未通过：([^（；]+)/);
   const legend = visual.highlights.map((h, i) => ({
     index: i + 1,
     ...(h.step ? { step: h.step } : {}),
-    label: h.label || (h.kind === "page" ? "页面当前状态" : "问题位置"),
+    label: humanizeLegacyText(h.label || (h.kind === "page" ? "页面当前状态" : "问题位置"), visual),
     kind: h.kind,
   }));
   const first = legend[0];
@@ -145,6 +196,7 @@ export function FailureSnapshotDialog({
   onManualVerify,
   onWaiveCheck,
   waiving,
+  waived,
 }: {
   check: VerificationCheck;
   visual: CheckVisual;
@@ -152,6 +204,7 @@ export function FailureSnapshotDialog({
   onManualVerify?: () => void;
   onWaiveCheck?: (check: VerificationCheck) => void;
   waiving?: boolean;
+  waived?: { at: number; note?: string };
 }) {
   const closeRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -184,11 +237,18 @@ export function FailureSnapshotDialog({
       <div ref={dialogRef} className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-line bg-panel shadow-2xl">
         <div className="flex shrink-0 items-start gap-3 border-b border-line px-4 py-3">
           <div className="min-w-0 flex-1">
-            <h2 id="failure-snapshot-title" className="text-sm font-semibold text-ink">
-              问题现场：{check.title}
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 id="failure-snapshot-title" className="text-sm font-semibold text-ink">
+                问题现场：{check.title}
+              </h2>
+              {waived ? (
+                <span className="rounded-full bg-warn-soft px-2 py-0.5 text-[11px] font-medium text-warn">人工关闭</span>
+              ) : null}
+            </div>
             <p className="mt-0.5 text-xs text-muted">
-              这是自动验收失败时的页面快照，红框标出需要核对的位置{summary.legend.length > 1 ? `（共 ${summary.legend.length} 处）` : ""}。
+              {waived
+                ? `该检查已于 ${new Date(waived.at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })} 人工确认无需处理${waived.note ? `（${waived.note}）` : ""}。`
+                : `这是自动验收失败时的页面快照，红框标出需要核对的位置${summary.legend.length > 1 ? `（共 ${summary.legend.length} 处）` : ""}。`}
             </p>
           </div>
           <button
@@ -239,7 +299,9 @@ export function FailureSnapshotDialog({
           {check.detail ? (
             <details className="mt-2.5 text-[11px] leading-relaxed text-muted">
               <summary className="cursor-pointer select-none text-muted transition hover:text-ink">诊断详情</summary>
-              <div className="mt-1 whitespace-pre-wrap break-words rounded-lg bg-subtle/70 px-2.5 py-2">{check.detail}</div>
+              <div className="mt-1 whitespace-pre-wrap break-words rounded-lg bg-subtle/70 px-2.5 py-2">
+                {humanizeLegacyText(check.detail, visual)}
+              </div>
               {check.errors?.length ? (
                 <div className="mt-1 whitespace-pre-wrap break-words text-danger/80">页面报错：{check.errors.join("；")}</div>
               ) : null}
@@ -248,7 +310,7 @@ export function FailureSnapshotDialog({
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-line bg-panel px-4 py-3">
-          {onManualVerify && (
+          {!waived && onManualVerify && (
             <button
               type="button"
               onClick={() => { onClose(); onManualVerify(); }}
@@ -257,7 +319,7 @@ export function FailureSnapshotDialog({
               手动验证
             </button>
           )}
-          {onWaiveCheck && (
+          {!waived && onWaiveCheck && (
             <button
               type="button"
               disabled={waiving}

@@ -19,10 +19,11 @@ type CommandResult = {
   ok: boolean;
   stepIndex?: number;
   message?: string;
+  label?: string;
   actual?: string;
   errors?: string[];
   code?: string;
-  failures?: { stepIndex: number; message: string; code?: string; actual?: string }[];
+  failures?: { stepIndex: number; message: string; code?: string; actual?: string; label?: string }[];
   visual?: unknown;
   result?: unknown;
 };
@@ -248,7 +249,9 @@ class FrameSession {
   }
 
   async runSteps(steps: VerifyStep[]): Promise<CommandResult> {
-    const res = await this.command("run", { steps }, Math.max(4000, steps.length * 4000));
+    // 给动画/异步加载等待 + 断言轮询留足时间（多条失败断言各自会等满轮询）；单流程上限 120 秒
+    const timeout = Math.min(120_000, Math.max(20_000, steps.length * 8000));
+    const res = await this.command("run", { steps }, timeout);
     return res.result && typeof res.result === "object" ? (res.result as CommandResult) : res;
   }
 
@@ -463,7 +466,7 @@ export async function verifyCandidate(options: VerifyOptions): Promise<Verificat
       });
     }
 
-    type FlowFailure = { stepIndex: number; message: string; code?: string; actual?: string };
+    type FlowFailure = { stepIndex: number; message: string; code?: string; actual?: string; label?: string };
     type FlowResult = { ok: boolean; detail?: string; errors?: string[]; code?: VerificationCheck["code"]; failures?: FlowFailure[]; visual?: CheckVisual };
     const flowVisual = (raw: unknown, batch: { step: VerifyStep; index: number }[]): CheckVisual | undefined => {
       const clean = sanitizeCheckVisual(raw);
@@ -491,12 +494,13 @@ export async function verifyCandidate(options: VerifyOptions): Promise<Verificat
               // 同一流程有多条断言未通过时一次列全，修复模型才能同时处理，不会修一条露一条
               detail = res.failures.map((failure) => {
                 const failed = batch[failure.stepIndex] ?? batch[batch.length - 1];
-                return `第 ${failed.index + 1} 步「${describeStep(failed.step)}」未通过：${failure.message || "页面没有达到预期"}`;
+                const action = failure.label || describeStep(failed.step);
+                return `第 ${failed.index + 1} 步「${action}」未通过：${failure.message || "页面没有达到预期"}`;
               }).join("；");
               if (res.actual) detail += `（${res.actual}）`;
             } else {
               const failed = batch[res.stepIndex ?? 0] ?? batch[batch.length - 1];
-              const action = describeStep(failed.step);
+              const action = res.label || describeStep(failed.step);
               detail = `第 ${failed.index + 1} 步「${action}」未通过：${res.message || "页面没有达到预期"}${
                 res.actual ? `（${res.actual}）` : ""
               }`;

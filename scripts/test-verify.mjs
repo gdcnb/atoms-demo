@@ -5,6 +5,7 @@ import {
   applyWaivers,
   buildSnapshotDocument,
   computeVerdict,
+  cssSelectorIssues,
   describeStep,
   failureSignature,
   hasRegressionFailure,
@@ -367,4 +368,39 @@ test("展示快照文档：叠加红框与编号、禁止脚本和网络，且�
     checks: [{ id: "flow-a", title: "A", kind: "flow", flowId: "a", status: "failed", detail: "第 7 步「看到文字「全天续航」」未通过" }],
   });
   assert.equal(failureSignature(report), failureSignature(noVisual));
+});
+
+
+test("步骤中文描述：保留合法 desc、丢弃选择器式 desc，且不参与断言语义", () => {
+  const parsed = normalizeFlows([
+    { id: "spin", title: "抽奖", steps: [{ act: "click", desc: "点击开始抽奖按钮", target: { css: "#spin" } }] },
+  ]);
+  assert.ok("flows" in parsed);
+  assert.equal(parsed.flows[0].steps[0].desc, "点击开始抽奖按钮");
+  const invalid = normalizeFlows([
+    { id: "spin", title: "抽奖", steps: [{ act: "click", desc: "点击 #spin 按钮", target: { css: "#spin" } }] },
+  ]);
+  assert.ok("flows" in invalid);
+  assert.equal(invalid.flows[0].steps[0].desc, undefined);
+  const previous = [{ ...flow(), steps: [{ ...flow().steps[0], desc: "点击保存按钮" }, flow().steps[1]] }];
+  const next = { ...flow(), steps: [{ ...flow().steps[0], desc: "别的新描述" }, flow().steps[1]] };
+  const kept = parseCompileOutput(compile(next), { mode: "modify", previous, instruction: "换颜色" });
+  assert.ok("flows" in kept);
+  assert.equal(kept.flows[0].steps[0].desc, "点击保存按钮");
+});
+
+test("步骤文案人类可读：优先使用 desc，只有 CSS 时也不暴露 #id/.class", () => {
+  assert.equal(describeStep({ act: "expectVisible", desc: "看到中奖结果弹窗", target: { css: "#mask" } }), "看到中奖结果弹窗");
+  const fallback = describeStep({ act: "click", target: { css: "#mClose" } });
+  assert.ok(!fallback.includes("#") && !fallback.includes("mClose") && !fallback.includes("."), fallback);
+});
+
+test("CSS 定位器校验：拒绝编造的 #rec，接受真实存在的 #recList .rec", () => {
+  const html = '<div id="recList" class="list"></div><script>const $=(id)=>document.getElementById(id); $("spinBtn"); const el=document.createElement("div"); el.className="rec";</script>';
+  const good = [{ id: "ok", title: "记录", steps: [{ act: "expectVisible", target: { css: "#recList .rec" } }] }];
+  assert.deepEqual(cssSelectorIssues(good, html), []);
+  const bad = [{ id: "bad", title: "记录", steps: [{ act: "expectVisible", target: { css: "#rec .rec" } }] }];
+  const issues = cssSelectorIssues(bad, html);
+  assert.equal(issues.length, 1);
+  assert.match(issues[0], /#rec/);
 });

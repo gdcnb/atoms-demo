@@ -4,7 +4,7 @@ import { useCallback, useState } from "react";
 import { CheckCircle2, ChevronDown, ChevronUp, CircleAlert, Eye, Loader2, Wrench } from "lucide-react";
 import type { LiveVerification } from "./types";
 import type { VerificationCheck } from "@/lib/verify/spec";
-import { FailureSnapshotDialog, SnapshotThumb, summarizeFailure } from "./CheckVisual";
+import { FailureSnapshotDialog, SnapshotThumb, humanizeLegacyText, summarizeFailure } from "./CheckVisual";
 import { cn } from "./utils";
 
 function CheckIcon({ status }: { status: VerificationCheck["status"] }) {
@@ -140,6 +140,7 @@ export default function VerificationPanel({
             const isWaived = check.status === "failed" && Boolean(check.waived);
             const visual = check.status === "failed" ? check.visual : undefined;
             const summary = visual ? summarizeFailure(check, visual) : null;
+            const legacyDetail = visual && check.detail ? humanizeLegacyText(check.detail, visual) : check.detail;
             return (
               <li
                 key={check.id}
@@ -208,11 +209,11 @@ export default function VerificationPanel({
                       ) : null}
                     </>
                   ) : null}
-                  {check.status === "failed" && check.detail && (visual && !isWaived ? (
+                  {check.status === "failed" && check.detail && !(isWaived && visual) && (visual && !isWaived ? (
                     <details className="mt-1.5 text-[11px] leading-relaxed text-muted">
                       <summary className="cursor-pointer select-none transition hover:text-ink">诊断详情</summary>
                       <div className="mt-1 whitespace-pre-wrap break-words rounded-md bg-subtle/70 px-2 py-1.5">
-                        {check.detail}
+                        {legacyDetail}
                       </div>
                       {check.errors?.length ? (
                         <div className="mt-1 whitespace-pre-wrap break-words text-danger/70">
@@ -225,7 +226,7 @@ export default function VerificationPanel({
                       "mt-1 break-words text-[11px] leading-relaxed",
                       isWaived ? "text-muted/80" : "text-danger/80",
                     )}>
-                      {check.detail}
+                      {legacyDetail}
                     </div>
                   ))}
                   {check.errors?.length && !(check.status === "failed" && check.detail && visual && !isWaived) ? (
@@ -284,6 +285,7 @@ export default function VerificationPanel({
         onManualVerify={onManualVerify}
         onWaiveCheck={onWaiveCheck}
         waiving={waivingId === snapshotCheck.id}
+        waived={snapshotCheck.waived}
       />
     ) : null}
     </>
