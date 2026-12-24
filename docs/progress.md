@@ -15,6 +15,18 @@
 
 落后时依次砍：录屏、一键修复、计划确认。限流和数据桥接不能砍。
 
+## 阶段二反馈条件闭环落地补记与文档同步（dev，2026-12-24）
+- 背景：`9583283`（19:27，提交名 `feat: project init`，实际为 feat/repair-convergence 整批落地：57 文件 +5,935/−1,740）把反馈条件闭环（阶段二）带入 dev，此前没有独立条目，「用户反馈多轮收敛」基线条目的「未开始阶段二代码修改」已过期。本次补记，并同步 README（场景数 46→50、单测数、修改流程改为反馈条件闭环描述、评测小节补充阶段二状态）与新增 `docs/dev-vs-main.md`（dev 相对 main 变更总结）。
+- 条件先于代码：`POST /api/projects/:id/feedback-conditions` 把修改要求编译成浏览器可核对的目标条件（`source=requested`，断言冻结）→ 客户端在当前版本跑基线 → `POST /api/runs/:id/condition` 确认不满足才允许生成；无法自动核对/信息不足时停下问一个具体问题，不改代码。
+- 候选阶梯与预算：候选 0 默认模型最小补丁（响应先给根因/依据）→ 候选 1 单独诊断后重写组件 → 候选 2 换实现+增强模型（`LLM_ESCALATION_MODEL`，DeepSeek 接口默认 `deepseek-v4-pro`，off/none 可关闭）；每轮最多 3 个候选 + `MAX_RUN_TOKENS`（默认 200,000）累计预算，超限停止并说明。
+- 尝试账本（`lib/agent/context.ts`）：`candidates` 表新增 attempt/tier/strategy/diagnosis/outcome/model/base_version_id/parent_candidate_id/condition_id 字段（旧库惰性加列）；修复上下文只带最近 5 次尝试摘要（条件进度、根因假设、策略、模型档位、改动摘要、未满足项），不带完整历史 HTML，并提示不重复已失败改法。
+- 保存规则：目标条件可量化改善（进度子项增加或完成）且无新破坏才保存；基础版本已失败的历史遗留项不阻塞、不触发自动修复并标记；无改善/新破坏丢弃；部分改善明确标注。
+- 工作草稿：验收中停止的候选保留部分检查结果（`stopped:true`）作为下一轮草稿（`continueRunId` + 改动摘要），可放弃（`POST /api/projects/:id/draft/discard`）。
+- 人工验证：`POST /api/runs/:id/manual-accept` + `POST /api/projects/:id/versions/:versionId/manual-confirm`——候选可用时保存为「人工验证中」版本，走查后「确认正常」等价全部人工关闭。
+- 同批落地且已有分支条目：图书管理案例修复（占位脚本/加载拦截/前置阻塞/人工验证）、验收 label 定位修复、e2e 分层选测。
+- 验证：phase2 10 个场景全过（图书管理条目录）；本次文档同步为纯文档改动，按 impact 规则跳过 e2e；`pnpm test:unit` 实测 76 单测 + 5 probe fixture 全过。
+- 遗留：阶段二机制落地后尚未重跑真实模型评测（72.2% 基线为阶段一对照，供下次评测对比净收益）。
+
 ## 占位脚本校验误查看板 todo 键与整体重试（dev，2026-12-24，项目 f22edf65 生成失败复盘）
 - 现象：项目 f22edf65「做一个任务看板，卡片可在三列之间拖动」两次初始化生成均在步骤 2「实现卡片数据模型与渲染」报「脚本为空、只有注释或包含占位省略」，每次经历首次生成 → 补丁 → 全量重试，共 6 次模型调用、47,438 tokens 全部失败
 - 根因：
