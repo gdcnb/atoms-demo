@@ -185,6 +185,7 @@ class FrameSession {
     });
     window.addEventListener("message", this.onMessage);
     const loaded = new Promise<void>((resolve, reject) => {
+      this.rejectLoaded = reject;
       const timer = window.setTimeout(() => reject(new TimeoutError("页面加载超时")), 5000);
       this.iframe.addEventListener("load", () => {
         window.clearTimeout(timer);
@@ -197,6 +198,7 @@ class FrameSession {
   }
 
   private loaded: Promise<void>;
+  private rejectLoaded?: (error: Error) => void;
 
   private reply(id: unknown, payload: object) {
     this.iframe.contentWindow?.postMessage({ type: "app-storage-result", id, ...payload }, "*");
@@ -291,6 +293,8 @@ class FrameSession {
     if (this.destroyed) return;
     this.destroyed = true;
     window.removeEventListener("message", this.onMessage);
+    // 如果 iframe 还在加载阶段被人工终止，必须让 ready() 立刻失败，否则验收 Promise 会永远挂起
+    try { this.rejectLoaded?.(new Error("验收会话已关闭")); } catch {}
     for (const [, p] of this.pending) {
       window.clearTimeout(p.timer);
       p.reject(new Error("验收会话已关闭"));
@@ -421,6 +425,7 @@ export async function verifyCandidate(options: VerifyOptions): Promise<Verificat
     begin(id, title, kind, criterion, flowId);
     try {
       const result = await fn();
+      if (aborted()) return;
       emit({
         id,
         title,

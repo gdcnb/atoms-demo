@@ -71,7 +71,7 @@
 - 断线与恢复：候选落库；页面关闭后 run 保持 running，下次打开项目由 `pendingCandidate` 自动继续验收；取消/验收器故障（`reject`）结束任务并清理待验收状态。
 - 绘制可见性：`isVisible` 只做几何/样式判断；`expectVisible`/`expectHidden`/`expectText` 进一步用 `paintCheck` 采样文本 Range 行中心点或元素中心点，通过 `elementFromPoint` 判断是否被 `clip-path`、`overflow`、圆角或兄弟元素覆盖。DOM 存在但未真正绘制时返回 `layout` 失败与自然语言证据（并附加遮挡元素红框/快照），不进入流程修正而直接交应用修复；修复提示词提示优先检查 clip-path/overflow/z-index/定位/旋转几何。流程编译要求轮播、奖池、列表等多项展示至少断言 2–3 个代表性可见条目。
 - 定向/分阶段验证：`VerificationReport.incomplete` 标记尚未跑完全部流程的定向报告，服务端按 blocked 处理且 `accept` 拒绝保存或人工关闭。`verifyCandidate` 接收 `focusFlowIds`：always 先跑 open 通用检查，再只跑 focus 流程；focus 失败立即返回不完整报告（跳过其余通用检查和流程），通过后在同一轮补跑剩余检查与全部流程得到完整报告。客户端只在上一轮失败项全是流程时启用 focus，并在修复链最终失败时补跑一次完整验证、用 `POST /api/runs/:id/report` 写回完整报告；普通新生成/修改首轮仍全量验证。
-- 人工终止验收：验收小窗、验收面板、预览横幅和 Composer 在验收阶段提供「终止验收」；abort 时立刻销毁所有验收 iframe 并结束在途探针命令，再调用 run cancel 标记任务为“已停止生成”，不保存候选、当前版本不变。
+- 人工终止验收：验收小窗、验收面板、预览横幅和 Composer 在验收阶段提供「终止验收」；abort 时立刻销毁所有验收 iframe（并 reject 尚在加载的 iframe ready Promise）结束在途探针命令，客户端验收 Promise 与 abort 竞速立即返回，取消接口去重且无论是否撞上流收尾都立即将 run/待验收候选落为 failed；刷新项目详情前等待取消落库，避免卡片停在 loading。不保存候选、当前版本不变。
 - 失败现场快照：已人工关闭的检查打开问题现场为只读状态，显示「人工关闭」徽标与确认时间，仅保留关闭按钮。探针在流程断言失败（同一批次收集全部失败）或动作/报错失败时，克隆当前已渲染 DOM（同步 input/textarea/select/details 当前状态），剔除脚本、事件属性、`javascript:` 链接、iframe/object 和验收探针节点，记录视口尺寸、滚动位置以及问题区域文档坐标，写入 `VerificationCheck.visual`（`html` ≤ 80KB、`highlights` ≤ 8）；通用硬检查失败通过探针 `capture` 指令采集当前页面。红框优先指向页面上的相近可见文案/控件（归一化后按字符相似度查找，仅用于高亮和“期望/实际”提示，不改变断言判定），遮挡同时标目标和遮挡元素，找不到则框整页。服务端 `sanitizeCheckVisual` 与展示前都清洗；界面用 `sandbox=""` 静态 iframe + 严格 CSP + 纯 CSS 聚焦渲染快照并叠加红框/编号，不执行任何脚本、不带 `allow-same-origin`，不引入截图库或 PNG。旧报告无 `visual` 时回退纯文字。DOM 快照不还原 canvas/视频/动画。
 - 验收的边界：只证明需求/计划里写明且被编译成流程的行为，不证明所有边界；因此还要用故障注入样本验证验收器能拦住坏结果、用真实模型多次运行统计通过率，而不是只靠一份通过报告。
 

@@ -23,6 +23,7 @@
 - 布局可见性：探针新增 `paintCheck`（文本 Range 行中心点/元素采样点 + `elementFromPoint` 命中自身/后代/祖先），`expectVisible`/`expectHidden`/`expectText` 使用；DOM 存在但实际不可见返回 `layout` 失败和自然语言“「手机」已经渲染，但被其他内容遮挡或裁切，页面上看不到”及遮挡元素红框；`layout` 不走流程修正，直接修应用并在修复提示词中要求优先检查 clip-path/overflow/z-index/定位/旋转几何；编译提示词要求轮播/奖池/列表等多项展示至少检查 2–3 个代表性条目
 - 定向验证：`VerificationReport` 增加 `incomplete`（一律 blocked，`accept` 拒绝保存/人工关闭）；`verifyCandidate` 支持 `focusFlowIds`：修复候选只先跑 open + 上轮失败流程，失败立即返回不完整报告，通过后再补跑剩余通用检查和流程；`Workspace` 只在失败项全部是 flow 时传 focus ids，修复链最终失败时再补跑一次完整验收并把完整报告写回失败候选（新增 `POST /api/runs/:id/report`）
 - 人工终止验收：验收小窗、验收面板、预览验收横幅新增「终止验收」，Composer 按钮在验收阶段显示「终止验收」；AbortSignal 触发时立即销毁所有验收 iframe/让探针命令结束并调用 cancel 接口，当前版本不变、不保存坏候选
+- 修复终止后卡片一直 loading：iframe 加载 Promise 在销毁时 reject、验收 Promise 与 abort 竞速保证立即返回、取消接口无论是否撞上流收尾都立即把 run/候选落为 failed、取消请求去重并在刷新项目详情前等待落库，避免刷新读到旧 running 状态
 - 验证：真实项目 v4 HTML 重放，原版返回 `layout`（“「手机」已经渲染，但被其他内容遮挡或裁切…上方被「现金红包 5元」覆盖”），把 clip-path 改成 45° 楔形后同一流程通过；单测 59 例全过（新增不完整报告保持 blocked/人工关闭不能放行）；verify e2e 新增场景 19（裁切转盘 layout 检测并修复）、场景 20（定向验证跳过非重点流程后再跑全量保存 v2）、场景 21（人工终止自动验收 0.81s 生效且当前版本不变），21 个场景全过；lint/tsc/build 与全量 7 套 e2e 通过
 
 ## 自动验收误判治理与失败文案人类化（dev，2026-12-24，转盘抽奖项目反馈）

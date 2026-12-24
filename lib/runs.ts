@@ -60,10 +60,10 @@ export function cancelRun(ownerId: string, runId: string) {
   if (row.status !== "running") return "done" as const;
   const controller = activeRuns().get(runId);
   if (controller) controller.abort();
-  else {
-    db.prepare("UPDATE runs SET status = 'failed', error = '已停止生成' WHERE id = ?").run(runId);
-    db.prepare("UPDATE candidates SET status = 'failed', updated_at = ? WHERE run_id = ? AND status = 'pending'").run(Date.now(), runId);
-  }
+  // 无论是生成流还是浏览器验收阶段，都立即把运行/待验收候选落为已停止，
+  // 避免取消请求恰好撞上流收尾时数据库仍停在 running、页面一直 loading
+  db.prepare("UPDATE runs SET status = 'failed', error = '已停止生成' WHERE id = ? AND status = 'running'").run(runId);
+  db.prepare("UPDATE candidates SET status = 'failed', updated_at = ? WHERE run_id = ? AND status = 'pending'").run(Date.now(), runId);
   return "ok" as const;
 }
 

@@ -72,6 +72,8 @@ export default function Workspace() {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const appData = useRef<Record<string, unknown>>({});
   const verifyAbort = useRef<AbortController | null>(null);
+  const activeRunIdRef = useRef("");
+  const cancelPromiseRef = useRef<Promise<unknown> | null>(null);
   const resumedCandidates = useRef<Set<string>>(new Set());
 
   const refresh = useCallback(async () => {
@@ -86,6 +88,7 @@ export default function Workspace() {
     setManualCandidate(null);
     setSteps([]);
     setRunId("");
+    activeRunIdRef.current = "";
     setActiveKind(null);
     setLiveUserText(null);
     setChars(0);
@@ -153,6 +156,17 @@ export default function Workspace() {
     return () => window.removeEventListener("keydown", onKey);
   }, [rollbackTarget]);
 
+  // 取消请求去重并记住 Promise：验收 abort 与刷新项目状态存在并发，
+  // 刷新前必须等取消接口落库，否则项目详情会读到 running 任务并一直显示 loading 卡片
+  function cancelActiveRun(runIdOverride?: string): Promise<unknown> {
+    const target = runIdOverride || activeRunIdRef.current || runId;
+    if (!target) return Promise.resolve();
+    if (!cancelPromiseRef.current) {
+      cancelPromiseRef.current = fetch(`/api/runs/${target}/cancel`, { method: "POST" }).catch(() => {});
+    }
+    return cancelPromiseRef.current;
+  }
+
   type StreamState = {
     failure: string;
     finished: boolean;
@@ -183,7 +197,10 @@ export default function Workspace() {
         const [, event, json] = block.match(/^event: (\w+)\ndata: (.*)$/) ?? [];
         if (!event) continue;
         const data = JSON.parse(json);
-        if (event === "run") setRunId(data.id);
+        if (event === "run") {
+          activeRunIdRef.current = String(data.id);
+          setRunId(data.id);
+        }
         if (event === "step") {
           if (opts.appendSteps) setSteps((s) => [...s, { title: String(data.text) }]);
           setChars(0);
@@ -267,16 +284,28 @@ export default function Workspace() {
       verifyAbort.current = controller;
       setLiveVerification({ status: "running", progress: incomplete.checks, note: "正在补全完整验收报告…" });
       try {
-        const full = await verifyCandidate({
-          html: target.html,
-          flows: target.flows,
-          projectData: appData.current,
-          signal: controller.signal,
-          onStop: () => {
-            verifyAbort.current?.abort();
-            fetch(`/api/runs/${target.runId}/cancel`, { method: "POST" }).catch(() => {});
-          },
-        });
+        let abortReject: ((error: Error) => void) | null = null;
+        const aborted = new Promise<never>((_, reject) => { abortReject = reject; });
+        const onAbort = () => abortReject?.(new Error("已停止验收"));
+        controller.signal.addEventListener("abort", onAbort, { once: true });
+        let full: VerificationReport;
+        try {
+          full = await Promise.race([
+            verifyCandidate({
+              html: target.html,
+              flows: target.flows,
+              projectData: appData.current,
+              signal: controller.signal,
+              onStop: () => {
+                verifyAbort.current?.abort();
+                void cancelActiveRun(target.runId);
+              },
+            }),
+            aborted,
+          ]);
+        } finally {
+          controller.signal.removeEventListener("abort", onAbort);
+        }
         if (controller.signal.aborted) return false;
         setLiveVerification({
           status: full.verdict === "passed" ? "passed" : full.verdict === "partial" ? "partial" : "failed",
@@ -306,39 +335,48 @@ export default function Workspace() {
 
     while (true) {
       if (verifyAbort.current?.signal.aborted) return { failure: "已停止生成", reported: true };
+      activeRunIdRef.current = candidate.runId;
       setRunId(candidate.runId);
       const controller = new AbortController();
       verifyAbort.current = controller;
       setLiveVerification({ status: "running", progress: [], ...(candidate.note ? { note: candidate.note } : {}) });
       let report: VerificationReport;
+      let abortReject: ((error: Error) => void) | null = null;
+      const aborted = new Promise<never>((_, reject) => { abortReject = reject; });
+      const onAbort = () => abortReject?.(new Error("已停止验收"));
+      controller.signal.addEventListener("abort", onAbort, { once: true });
       try {
-        report = await verifyCandidate({
-          html: candidate.html,
-          flows: candidate.flows,
-          projectData: appData.current,
-          focusFlowIds,
-          signal: controller.signal,
-          onStop: () => {
-            verifyAbort.current?.abort();
-            fetch(`/api/runs/${candidate.runId}/cancel`, { method: "POST" }).catch(() => {});
-          },
-          onProgress: (p) => {
-            const check = checkFromProgress(p);
-            setLiveVerification((prev) => {
-              if (!prev) return { status: "running", progress: [check], ...(candidate.note ? { note: candidate.note } : {}) };
-              const index = prev.progress.findIndex((x) => x.id === check.id);
-              const progress = index >= 0
-                ? prev.progress.map((x, i) => (i === index ? check : x))
-                : [...prev.progress, check];
-              return { ...prev, progress };
-            });
-          },
-        });
+        report = await Promise.race([
+          verifyCandidate({
+            html: candidate.html,
+            flows: candidate.flows,
+            projectData: appData.current,
+            focusFlowIds,
+            signal: controller.signal,
+            onStop: () => {
+              verifyAbort.current?.abort();
+              void cancelActiveRun(candidate.runId);
+            },
+            onProgress: (p) => {
+              const check = checkFromProgress(p);
+              setLiveVerification((prev) => {
+                if (!prev) return { status: "running", progress: [check], ...(candidate.note ? { note: candidate.note } : {}) };
+                const index = prev.progress.findIndex((x) => x.id === check.id);
+                const progress = index >= 0
+                  ? prev.progress.map((x, i) => (i === index ? check : x))
+                  : [...prev.progress, check];
+                return { ...prev, progress };
+              });
+            },
+          }),
+          aborted,
+        ]);
       } catch (e) {
         if (controller.signal.aborted) return { failure: "已停止生成", reported: true };
         const message = e instanceof Error ? e.message : "验收器异常";
         return rejectRun(candidate.runId, `自动验收运行失败：${message}`, false);
       } finally {
+        controller.signal.removeEventListener("abort", onAbort);
         if (verifyAbort.current === controller) verifyAbort.current = null;
       }
       if (controller.signal.aborted) return { failure: "已停止生成", reported: true };
@@ -415,6 +453,8 @@ export default function Workspace() {
     setNotice("");
     setAppError("");
     setRunId("");
+    activeRunIdRef.current = "";
+    cancelPromiseRef.current = null;
     setLiveUserText(opts?.userText ?? null);
     setLiveVerification(null);
     verifyAbort.current?.abort();
@@ -447,6 +487,12 @@ export default function Workspace() {
       }
     } catch (e) {
       failure = e instanceof Error ? e.message : "请求失败";
+    }
+    // 人工终止后先等取消接口落库再刷新，避免读到旧的 running 任务状态让卡片一直转圈
+    const pendingCancel = cancelPromiseRef.current as Promise<unknown> | null;
+    if (pendingCancel) {
+      await pendingCancel.catch(() => {});
+      cancelPromiseRef.current = null;
     }
     await open(id);
     if (failure === "已停止生成") failure = "已停止生成，当前版本保持不变";
@@ -650,8 +696,7 @@ export default function Workspace() {
 
   async function stop() {
     verifyAbort.current?.abort();
-    if (!runId) return;
-    await fetch(`/api/runs/${runId}/cancel`, { method: "POST" }).catch(() => {});
+    await cancelActiveRun();
   }
 
   async function doRollback(version: Version) {

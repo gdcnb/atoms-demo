@@ -671,6 +671,8 @@ with sync_playwright() as p:
     assert d["project"]["current_version_id"] == current_before
     modify_run = [r for r in d["runs"] if r["kind"] == "modify"][-1]
     assert modify_run["status"] == "failed" and "已停止" in (modify_run["error"] or ""), modify_run
+    page.wait_for_function("() => !document.body.innerText.includes('正在修改应用')", timeout=5000)
+    assert page.get_by_text("已停止生成").first.is_visible()
     page.wait_for_timeout(300)
     assert page.locator('[data-verify-stage]').count() == 0
     print(f"21. manual stop terminated verification in {elapsed:.2f}s and kept current version")
