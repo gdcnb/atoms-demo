@@ -4,6 +4,8 @@ AI 应用生成器：输入需求 → 智能体规划并生成单文件 HTML 应
 
 核心演示链路：**在生成的应用里记数据 → 让 AI 改版 → 数据还在 → 一键回滚。**
 
+> 面试反馈响应与「基线（main）→ 现在（dev）」的完整改动、方案调整与提交映射见 [`docs/dev-vs-main.md`](docs/dev-vs-main.md)。
+
 ## 功能
 <img width="1510" height="829" alt="截屏2026-12-23 12 27 30" src="https://github.com/user-attachments/assets/a3ad288b-eacc-4fe4-8658-a59e93063645" />
 
