@@ -1,5 +1,8 @@
 import { Script } from "node:vm";
 import type { Problem } from "./attribution";
+import type { GenerationSpec } from "./specFormat";
+
+export type ValidateOptions = { spec?: GenerationSpec | null };
 
 // 占位省略写法只在注释里识别：普通代码里的对象键（如看板列 { todo: ... }）。
 // 字符串字面量、界面文案都不算占位。
@@ -139,11 +142,23 @@ function commentSnippet(comment: string, index: number, length: number) {
 }
 
 // 静态校验：返回结构化问题清单（含归属所需的 code）
-export function findProblems(html: string, finishReason: string): Problem[] {
+export function findProblems(html: string, finishReason: string, options: ValidateOptions = {}): Problem[] {
   if (finishReason === "length") return [{ code: "truncated", text: "输出超长被截断，请精简实现" }];
   if (!html) return [{ code: "no-html", text: "没有输出完整的 HTML 文档" }];
   const problems: Problem[] = [];
   if (html.length > 200_000) problems.push({ code: "too-large", text: "文件过大" });
+  const idCounts = new Map<string, number>();
+  for (const match of html.matchAll(/(?:^|[\s<])id\s*=\s*["']([^"']+)["']/gi)) {
+    const id = match[1];
+    if (id) idCounts.set(id, (idCounts.get(id) ?? 0) + 1);
+  }
+  const duplicateIds = [...idCounts.entries()].filter(([, count]) => count > 1).map(([id]) => id);
+  if (duplicateIds.length) {
+    problems.push({
+      code: "duplicate-id",
+      text: `页面存在重复的 id（${duplicateIds.slice(0, 3).map((id) => `#${id}`).join("、")}${duplicateIds.length > 3 ? " 等" : ""}），每个 id 必须唯一`,
+    });
+  }
   if (/<(script|link|img|iframe|source|audio|video)\b[^>]*\b(src|href)\s*=\s*["']?(https?:)?\/\//i.test(html)
     || /(url\(|@import)\s*["']?(https?:)?\/\//i.test(html)) problems.push({ code: "external-resource", text: "引用了外部资源" });
   if (/\b(localStorage|sessionStorage|indexedDB)\b/.test(html)) problems.push({ code: "browser-storage", text: "使用了浏览器存储，应改用 window.appStorage" });
@@ -195,6 +210,39 @@ export function findProblems(html: string, finishReason: string): Problem[] {
     });
   } else if (emptyScript) {
     problems.push({ code: "placeholder-script", text: "脚本为空或只有注释，缺少可执行代码" });
+  }
+  if (options.spec) problems.push(...missingSpecProblems(html, options.spec));
+  return problems;
+}
+
+const escapeRe = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// 规格契约检查：只检查客观可判定的控件 id 与数据键，避免误伤文案/交互等主观项
+export function missingSpecProblems(html: string, spec: GenerationSpec): Problem[] {
+  const missingControls: string[] = [];
+  for (const control of spec.controls) {
+    const id = escapeRe(control.id);
+    const re = new RegExp(`(?:^|[\\s<])id\\s*=\\s*["']${id}["']|\\.id\\s*=\\s*["']${id}["']|getElementById\\(\\s*["']${id}["']|querySelector\\(\\s*["']#${id}["']`);
+    if (!re.test(html)) missingControls.push(`「${control.label || control.id}」(#${control.id})`);
+  }
+  const missingKeys: string[] = [];
+  for (const item of spec.data) {
+    const key = escapeRe(item.key);
+    const re = new RegExp(`["'\`]${key}["'\`]`);
+    if (!re.test(html)) missingKeys.push(`「${item.key}」`);
+  }
+  const problems: Problem[] = [];
+  if (missingControls.length) {
+    problems.push({
+      code: "spec-missing",
+      text: `缺少页面规格要求的控件：${missingControls.slice(0, 6).join("、")}，请补全对应控件并保持 id 一致`,
+    });
+  }
+  if (missingKeys.length) {
+    problems.push({
+      code: "spec-missing",
+      text: `缺少页面规格要求的数据键：${missingKeys.slice(0, 6).join("、")}，请用这些 key 读写 window.appStorage`,
+    });
   }
   return problems;
 }

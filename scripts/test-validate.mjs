@@ -102,3 +102,35 @@ test("注释里的 TODO / 待实现仍被拦截", () => {
     assert.ok(problems.some((p) => p.code === "placeholder-script"), `${comment} 应被判为占位`);
   }
 });
+
+test("重复 id 被拦截并列出重复项", () => {
+  const html = `<!DOCTYPE html><html><body><div id="list"></div><span id="list"></span><button id="ok">x</button></body></html>`;
+  const problems = findProblems(html, "stop");
+  const dup = problems.find((p) => p.code === "duplicate-id");
+  assert.ok(dup, JSON.stringify(problems));
+  assert.ok(dup.text.includes("#list"));
+  const clean = `<!DOCTYPE html><html><body><div id="list"></div><button id="ok">x</button></body></html>`;
+  assert.ok(!findProblems(clean, "stop").some((p) => p.code === "duplicate-id"));
+  const dataId = `<!DOCTYPE html><html><body><div id="habit-manager"></div><button data-id="habit-manager">x</button><button aria-controls="habit-manager">y</button></body></html>`;
+  assert.ok(!findProblems(dataId, "stop").some((p) => p.code === "duplicate-id"), "data-id/aria-controls 不算 id 属性");
+});
+
+test("规格契约检查：缺少规格控件 id 或数据键返回 spec-missing，满足时通过", () => {
+  const spec = {
+    title: "待办",
+    views: [],
+    data: [{ key: "todo_items_v1", default: [] }],
+    controls: [{ id: "add-btn", label: "添加" }],
+    states: [],
+    interactions: [],
+    design: {},
+  };
+  const ok = `<!DOCTYPE html><html><body><button id="add-btn">添加</button><script>window.appStorage.set("todo_items_v1", []);</script></body></html>`;
+  assert.ok(!findProblems(ok, "stop", { spec }).some((p) => p.code === "spec-missing"));
+  const bad = `<!DOCTYPE html><html><body><button>添加</button></body></html>`;
+  const problems = findProblems(bad, "stop", { spec });
+  const missing = problems.filter((p) => p.code === "spec-missing");
+  assert.equal(missing.length, 2, JSON.stringify(problems));
+  assert.ok(missing.some((p) => p.text.includes("#add-btn")));
+  assert.ok(missing.some((p) => p.text.includes("todo_items_v1")));
+});

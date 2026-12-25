@@ -80,6 +80,19 @@ const cleanup = () => {
   for (const suffix of ["", "-wal", "-shm"]) rmSync(dbPath + suffix, { force: true });
 };
 
+// 本地 next start 会关闭空闲 keep-alive 连接；长流程后复用连接偶发 ECONNRESET，重试一次即可
+async function fetchWithRetry(url, init) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return await fetch(url, init);
+    } catch (error) {
+      const code = error?.cause?.code || error?.code || "";
+      if (attempt === 2 || !/ECONNRESET|EPIPE|UND_ERR_SOCKET/.test(String(code))) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 200 * (attempt + 1)));
+    }
+  }
+}
+
 // 每个场景独立的 owner Cookie（UUID 合法），互不共享每日额度
 function session() {
   const jar = new Map();
@@ -87,7 +100,7 @@ function session() {
   return {
     cookie: cookie,
     async post(path, body) {
-      const res = await fetch(`${baseUrl}${path}`, {
+      const res = await fetchWithRetry(`${baseUrl}${path}`, {
         method: "POST",
         headers: { "content-type": "application/json", cookie: cookie() },
         body: JSON.stringify(body),
@@ -100,7 +113,7 @@ function session() {
       return res;
     },
     async get(path) {
-      const res = await fetch(`${baseUrl}${path}`, { headers: { cookie: cookie() } });
+      const res = await fetchWithRetry(`${baseUrl}${path}`, { headers: { cookie: cookie() } });
       return res;
     },
   };

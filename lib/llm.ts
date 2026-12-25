@@ -48,7 +48,7 @@ export async function streamChat(
   messages: ChatMessage[],
   onDelta: (chunk: string) => void,
   signal?: AbortSignal,
-  options?: { tier?: ModelTier },
+  options?: { tier?: ModelTier; maxTokens?: number },
 ): Promise<Completion> {
   const { LLM_BASE_URL, LLM_API_KEY } = process.env;
   const resolved = resolveModelTier(options?.tier ?? "default");
@@ -63,7 +63,7 @@ export async function streamChat(
       messages,
       stream: true,
       stream_options: { include_usage: true },
-      max_tokens: 16000,
+      max_tokens: options?.maxTokens ?? 16000,
       ...(resolved.effort ? { reasoning_effort: resolved.effort } : {}),
     }),
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,

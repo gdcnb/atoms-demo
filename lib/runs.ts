@@ -27,6 +27,7 @@ export type CandidateRecord = {
   strategy?: string | null;
   diagnosis?: string | null;
   outcome?: string | null;
+  spec?: string | null;
 };
 
 export type FeedbackCondition = {
@@ -161,19 +162,21 @@ export function saveCandidate(input: {
   tier?: string | null;
   strategy?: string | null;
   diagnosis?: string | null;
+  spec?: string | null;
 }) {
   const id = crypto.randomUUID();
   const now = Date.now();
   getDb().prepare(`
     INSERT INTO candidates (
       id, run_id, project_id, kind, html, instruction, flows, attempt, status, created_at, updated_at,
-      base_version_id, parent_candidate_id, condition_id, model, tier, strategy, diagnosis
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      base_version_id, parent_candidate_id, condition_id, model, tier, strategy, diagnosis, spec
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id, input.runId, input.projectId, input.kind, input.html, input.instruction,
     JSON.stringify(input.flows), input.attempt, now, now,
     input.baseVersionId ?? null, input.parentCandidateId ?? null, input.conditionId ?? null,
     input.model ?? null, input.tier ?? null, input.strategy ?? null, input.diagnosis ?? null,
+    input.spec ?? null,
   );
   return {
     id, ...input, status: "pending" as const, report: null, created_at: now, updated_at: now,

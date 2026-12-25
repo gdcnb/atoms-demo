@@ -20,6 +20,7 @@ import {
   type VerifyStep,
 } from "../verify/spec";
 import type { PlanStep } from "./plan";
+import { formatSpecBlock, type GenerationSpec } from "./specFormat";
 
 const SYSTEM = `你是自动化验收工程师。你的任务是把已经确定的验收标准翻译成浏览器里的操作与断言，不评价代码好坏，不改变预期结果。
 
@@ -92,12 +93,13 @@ function buildMessages(input: {
   plan?: PlanStep[];
   previous: AcceptanceFlow[];
   html: string;
+  spec?: GenerationSpec;
 }): ChatMessage[] {
   let task = "";
   if (input.mode === "generate") {
     task = `请为下面的需求编写验收流程。只想清楚“做到什么算完成”，不要把实现细节和难构造的边界写成检查。
 需求：${input.requirement}
-${criteriaBlock(input.plan)}`;
+${criteriaBlock(input.plan)}${input.spec ? `\n\n${formatSpecBlock(input.spec)}\n编写验收流程时优先使用规格里的控件 id 与文案作为定位器与断言；规格未覆盖的行为以当前 HTML 为准。` : ""}`;
   } else if (input.mode === "modify") {
     task = `请根据本次修改要求更新验收流程：保留旧流程的预期结果，只更新定位器，并为新要求新增流程。
 项目原始需求：${input.requirement}
@@ -122,6 +124,7 @@ export type CompileInput = {
   plan?: PlanStep[];
   previousFlows?: AcceptanceFlow[];
   html: string;
+  spec?: GenerationSpec;
   ownerId: string;
   ip: string;
   runId: string;
@@ -157,6 +160,7 @@ export async function compileAcceptance(input: CompileInput): Promise<CompileRes
     plan: input.plan,
     previous,
     html: input.html,
+    spec: input.spec,
   });
   input.onStep?.("正在编写验收流程");
   let lastError = "";

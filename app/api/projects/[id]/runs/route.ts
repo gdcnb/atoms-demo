@@ -1,8 +1,10 @@
 import { headers } from "next/headers";
 import { compileAcceptance, removedFlowSummary } from "@/lib/agent/acceptance";
 import { buildAttemptLedger, buildDraftContext, formatConditionContext, formatDirectModificationContext } from "@/lib/agent/context";
+import { ensureDesignBase, hasDesignBase, stripDesignBase } from "@/lib/agent/designBase";
 import { fix, generate, modify } from "@/lib/agent/generate";
 import { plan, type PlanStep } from "@/lib/agent/plan";
+import { buildGenerationSpec, type GenerationSpec } from "@/lib/agent/spec";
 import { getOwnerId } from "@/lib/auth";
 import { getProject, MAX_PROMPT } from "@/lib/projects";
 import {
@@ -183,6 +185,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           }
           const ledger = kind === "modify" && condition ? buildAttemptLedger(id, { limit: 5 }) : undefined;
           const recentPlan = kind === "modify" ? planText(data) : undefined;
+          let generationSpec: GenerationSpec | null = null;
+          if (kind === "generate") {
+            generationSpec = await buildGenerationSpec({
+              prompt, plan: planSteps, ownerId, ip, runId, signal: abortController.signal,
+            }, emit);
+          }
           const produced = kind === "modify"
             ? await modify({
               instruction: prompt, html: editHtml, history, plan: recentPlan,
@@ -195,8 +203,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
                 error: prompt, html: editHtml, history, plan: recentPlan, draftNote,
                 ownerId, ip, runId, signal: abortController.signal,
               }, emit)
-              : await generate({ prompt, plan: planSteps, ownerId, ip, runId, signal: abortController.signal }, emit);
-          const html = produced.html;
+              : await generate({ prompt, plan: planSteps, spec: generationSpec, ownerId, ip, runId, signal: abortController.signal }, emit);
+          const rawHtml = produced.html;
           if (kind === "generate") {
             runSteps.forEach((s) => { s.status = "success"; });
             persistRunSteps();
@@ -211,7 +219,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             instruction: kind === "generate" ? prompt : prompt,
             plan: planSteps,
             previousFlows,
-            html,
+            html: stripDesignBase(rawHtml),
+            spec: kind === "generate" ? generationSpec ?? undefined : undefined,
             ownerId,
             ip,
             runId,
@@ -228,6 +237,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             if (!flows.some((item) => item.id === flow.id)) flows.push({ ...flow, source: "requested" as const });
           }
           if (flows.length > 10) flows = flows.slice(0, 10);
+          // 新生成强制带视觉交互基座；修改/修复仅在源 HTML 已有基座时保持（历史旧版本不回填）
+          const shouldHaveBase = kind === "generate" || hasDesignBase(editHtml);
+          const html = shouldHaveBase ? ensureDesignBase(rawHtml) : rawHtml;
           const candidate = saveCandidate({
             runId,
             projectId: id,
@@ -243,6 +255,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             tier: produced.tier,
             strategy: produced.strategy,
             diagnosis: produced.diagnosis || null,
+            spec: generationSpec ? JSON.stringify(generationSpec) : null,
           });
           const note = [
             compiled.note,

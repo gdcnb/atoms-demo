@@ -9,7 +9,7 @@ const RULES = [
   { re: /^lib\/verify\//, scripts: ["verify", "phase2"], note: "自动验收引擎" },
   { re: /^lib\/agent\/acceptance\.ts$/, scripts: ["verify", "phase2", "steps"], note: "验收流程编译/修正" },
   { re: /^lib\/agent\/(context|ledger|diagnosis|diff)\.ts$/, scripts: ["verify", "phase2"], note: "修复诊断/尝试账本" },
-  { re: /^lib\/agent\/(generate|plan|patch|validate|attribution)\.ts$/, scripts: ["flows", "steps", "verify", "phase2"], note: "生成/补丁/校验" },
+  { re: /^lib\/agent\/(generate|plan|patch|validate|attribution|spec|specFormat|designBase)\.ts$/, scripts: ["flows", "steps", "features", "verify", "phase2"], note: "生成/补丁/校验/规格/设计基座" },
   { re: /^lib\/(preview|bridge|seeds)\.ts$|^components\/workspace\/useAppBridge\.ts$/, scripts: ["flows", "features", "publish"], note: "预览/数据桥接/预置数据" },
   { re: /^lib\/publications\.ts$|^components\/workspace\/PublishControl\.tsx$|^components\/published\/|^app\/api\/projects\/\[id\]\/publish\/|^app\/api\/apps\/|^app\/a\//, scripts: ["publish", "versions"], note: "发布与公开页" },
   { re: /^components\/workspace\/VersionSwitcher\.tsx$|^app\/api\/projects\/\[id\]\/rollback\/|^components\/workspace\/turns\.ts$/, scripts: ["versions", "flows"], note: "版本展示/回滚" },

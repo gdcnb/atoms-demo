@@ -8,6 +8,8 @@ export type ProblemCode =
   | "browser-storage" // 使用了浏览器存储
   | "dead-link" // a 标签内链指向不存在的页面
   | "placeholder-script" // 脚本为空/只有占位注释，没有可执行代码
+  | "duplicate-id" // 页面存在重复 id
+  | "spec-missing" // 缺少页面实现规格要求的控件 id / 数据键
   | "patch-failed"; // 模型未输出可应用的补丁（不走校验，直接回退）
 
 export type Problem = { code: ProblemCode; text: string };
@@ -22,6 +24,8 @@ const RULES: Record<ProblemCode, string[]> = {
   "browser-storage": ["存储", "保存", "记录", "数据", "持久化", "本地"],
   "dead-link": ["导航", "链接", "页面", "入口", "菜单", "栏目"],
   "placeholder-script": [], // 整份文档级问题（脚本为空/占位注释），归属不到单一步骤
+  "duplicate-id": [], // 整份文档级问题
+  "spec-missing": [], // 规格契约是页面级问题，走整体重试并列出缺失项
   "patch-failed": [],
   syntax: [],
 };

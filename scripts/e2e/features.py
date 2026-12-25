@@ -1,5 +1,7 @@
 # 预置项目、数据隔离、运行报错修复、侧栏与移动端适配的 e2e
-from common import BASE, detail_of, main, make_context, mock_requests, new_page, run_scenarios, scenario  # noqa: F401
+import json
+
+from common import BASE, create_project, detail_of, main, make_context, mock_requests, new_page, run_scenarios, scenario, wait_project  # noqa: F401
 
 
 def scenario_seed_copy_data(browser):
@@ -146,12 +148,138 @@ def scenario_mobile_tabs(browser):
         ctx.close()
 
 
+
+
+def _generate_new_project(page, prompt):
+    pid = create_project(page, prompt)
+    page.goto("about:blank")
+    page.goto(BASE + "/#" + pid)
+    page.get_by_role("button", name="直接生成").click()
+    d = wait_project(page, pid, lambda x: len(x["versions"]) == 1 and all(r["status"] != "running" for r in x["runs"]), timeout=45000)
+    return pid, d
+
+
+def scenario_design_base_contract(browser):
+    ctx, page = new_page(browser, console_errors=True)
+    try:
+        # 设计基座 + 规格契约：候选带基座 CSS/JS，toast/confirm 在验收和预览中生效，修改后基座保留
+        pid, d = _generate_new_project(page, "设计基座应用")
+        v1 = d["versions"][0]
+        assert v1["html"].count('data-atoms-design-base="1"') >= 2, v1["html"][:300]
+        assert 'name="viewport"' in v1["html"], v1["html"][:300]
+        assert "atomsUI.toast" in v1["html"] and "atomsUI.confirm" in v1["html"]
+        assert v1["verification"]["ok"] is True, v1["verification"]
+        ids = [c.get("flowId") or c.get("id") for c in v1["verification"]["checks"]]
+        assert "toast-feedback" in ids and "confirm-delete" in ids, ids
+        by_id = {c.get("flowId") or c.get("id"): c for c in v1["verification"]["checks"]}
+        assert by_id["toast-feedback"]["status"] == "passed" and by_id["confirm-delete"]["status"] == "passed", by_id
+        reqs = mock_requests()
+        gen_reqs = [r for r in reqs if "视觉交互设计基座" in (r["messages"][0].get("content") or "") and "设计基座应用" in json.dumps(r, ensure_ascii=False)]
+        assert gen_reqs and "页面实现规格（必须逐项实现" in gen_reqs[-1]["messages"][1]["content"], "生成请求应带规格"
+        acc_reqs = [r for r in reqs if "自动化验收工程师" in (r["messages"][0].get("content") or "") and "设计基座应用" in json.dumps(r, ensure_ascii=False)]
+        assert any("页面实现规格" in r["messages"][1]["content"] for r in acc_reqs), "验收编译请求应带规格"
+        frame = page.frame_locator("iframe[title='应用预览']")
+        frame.locator("#act").click()
+        frame.get_by_text("添加成功").wait_for(timeout=5000)
+        assert frame.locator("#out").inner_text() == "已添加"
+        print("10. design base injected; spec passed to generation and acceptance; atomsUI toast works in preview")
+
+        # 修改后基座保留（mock 修改输出不含基座，由服务端恢复）
+        before = len(mock_requests())
+        page.get_by_placeholder("描述要修改的地方").fill("改一下标题")
+        page.get_by_role("button", name="发送").click()
+        d = wait_project(page, pid, lambda x: len(x["versions"]) == 2 and all(r["status"] != "running" for r in x["runs"]), timeout=60000)
+        v2 = d["versions"][1]
+        assert 'data-atoms-design-base="1"' in v2["html"], v2["html"][:300]
+        assert "<h1>modified</h1>" in v2["html"]
+        mod_reqs = mock_requests()[before:]
+        assert any("修改要求" in (r["messages"][0].get("content") or "") for r in mod_reqs)
+        print("11. modify keeps design base when model output drops it")
+    finally:
+        ctx.close()
+
+
+def scenario_spec_missing_retry(browser):
+    ctx, page = new_page(browser, console_errors=True)
+    try:
+        # 规格要求的控件缺失：静态契约校验拦截 → 全量重试补全
+        pid, d = _generate_new_project(page, "规格缺失重试应用")
+        v1 = d["versions"][0]
+        assert 'id="retry-btn"' in v1["html"], v1["html"][:400]
+        assert 'data-atoms-design-base="1"' in v1["html"]
+        reqs = mock_requests()
+        retry_reqs = [
+            r for r in reqs
+            if "网页应用工程师" in (r["messages"][0].get("content") or "")
+            and "请修正后重新输出完整 HTML" in (r["messages"][-1].get("content") or "")
+            and "规格缺失重试应用" in json.dumps(r, ensure_ascii=False)
+        ]
+        assert retry_reqs, "缺少规格控件应触发全量重试"
+        retry_msg = retry_reqs[-1]["messages"][-1]["content"]
+        assert "页面规格要求的控件" in retry_msg and "#retry-btn" in retry_msg, retry_msg
+        print("12. missing spec control id caught by static contract check and fixed by retry")
+    finally:
+        ctx.close()
+
+
+def scenario_spec_degrade(browser):
+    ctx, page = new_page(browser, console_errors=True)
+    try:
+        # 规格生成非法：重试一次后降级，不阻断生成
+        pid, d = _generate_new_project(page, "规格降级应用")
+        v1 = d["versions"][0]
+        assert "<h1>v1</h1>" in v1["html"] and 'data-atoms-design-base="1"' in v1["html"]
+        assert v1["verification"]["ok"] is True, v1["verification"]
+        reqs = mock_requests()
+        spec_reqs = [
+            r for r in reqs
+            if "产品与前端架构师" in (r["messages"][0].get("content") or "")
+            and "规格降级应用" in json.dumps(r, ensure_ascii=False)
+        ]
+        assert len(spec_reqs) == 2, f"规格生成失败应重试一次后降级（实际 {len(spec_reqs)} 次）"
+        gen_reqs = [
+            r for r in reqs
+            if "视觉交互设计基座" in (r["messages"][0].get("content") or "")
+            and "规格降级应用" in json.dumps(r, ensure_ascii=False)
+        ]
+        assert gen_reqs, "规格失败后仍应继续生成"
+        assert "页面实现规格（必须逐项实现" not in gen_reqs[-1]["messages"][1]["content"]
+        print("13. invalid spec degrades after one retry and generation still succeeds")
+    finally:
+        ctx.close()
+
+
+def scenario_spec_missing_advisory(browser):
+    ctx, page = new_page(browser, console_errors=True)
+    try:
+        # 规格控件重试后仍缺失：契约检查降级为提示，保留可用页面
+        pid, d = _generate_new_project(page, "规格缺失保留应用")
+        v1 = d["versions"][0]
+        assert "<h1>v1</h1>" in v1["html"] and 'data-atoms-design-base="1"' in v1["html"], v1["html"][:300]
+        assert v1["verification"]["ok"] is True, v1["verification"]
+        reqs = mock_requests()
+        retry_reqs = [
+            r for r in reqs
+            if "网页应用工程师" in (r["messages"][0].get("content") or "")
+            and "请修正后重新输出完整 HTML" in (r["messages"][-1].get("content") or "")
+            and "规格缺失保留应用" in json.dumps(r, ensure_ascii=False)
+        ]
+        assert retry_reqs, "规格缺失应先尝试一次重试"
+        assert "页面规格要求的控件" in retry_reqs[-1]["messages"][-1]["content"]
+        print("14. missing spec control persisted after retry: usable page still saved (advisory)")
+    finally:
+        ctx.close()
+
 SCENARIOS = [
     scenario("seed-copy-data", "预置项目副本、数据持久化与访客隔离", scenario_seed_copy_data, tags=["smoke"]),
     scenario("runtime-error-repair", "运行报错候选自动修复后保存版本 1", scenario_runtime_error_repair, tags=["smoke"]),
     scenario("seeds-smoke", "番茄钟与习惯打卡预置项目冒烟", scenario_seeds_smoke),
     scenario("sidebar-collapse", "桌面端侧栏折叠与展开", scenario_sidebar_collapse),
     scenario("mobile-tabs", "移动端对话/预览切换", scenario_mobile_tabs),
+    scenario("design-base-contract", "设计基座注入、规格契约传给生成与验收、atomsUI 交互与修改保留基座", scenario_design_base_contract),
+    scenario("spec-missing-retry", "规格控件缺失触发静态契约校验并重试补全", scenario_spec_missing_retry),
+    scenario("spec-degrade", "规格生成非法时重试一次后降级不阻断生成", scenario_spec_degrade),
+    scenario("spec-missing-advisory", "规格控件重试后仍缺失时保留可用页面不阻断生成", scenario_spec_missing_advisory),
 ]
 
 if __name__ == "__main__":

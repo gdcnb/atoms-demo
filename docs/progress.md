@@ -15,6 +15,25 @@
 
 落后时依次砍：录屏、一键修复、计划确认。限流和数据桥接不能砍。
 
+## 生成页面的视觉交互设计与实现规格（dev，2026-12-25）
+- 背景：真实模型生成的页面在视觉交互与功能稳定性上依赖模型自由发挥；结合 GitHub/业界调研（app.build 环境脚手架、Anthropic harness 生成/评估分离与四条设计评分、Wix 确定性校验、bolt.diy/dyad/make-real/gpt-engineer 提示与示例结构、v0/Lovable 设计约束、Open Props/Radix Colors/Material 3/Apple HIG/WAI-ARIA APG/Ant Design 交互规范），以及 dev 最新「自动验收降级为辅助、可用即保存」语义（生成阶段首次质量与确定性检查更关键），落地视觉交互基座 + 生成前共享规格。
+- 实现：
+  - 视觉交互设计基座 `lib/agent/designBase.ts`：内联 CSS（约 9KB 未压缩：reset、语义色/间距/字号/圆角/阴影/动效 token、按钮/表单/卡片/列表/空态/骨架/spinner/toast/dialog/tabs，含 hover/active/focus-visible/disabled、44px 触控、reduced-motion、safe-area）+ `window.atomsUI` 运行时（约 3KB：`toast`、`confirm`（原生 dialog，ESC/遮罩取消、焦点归还）、`setBusy`）+ 给模型的指南 `DESIGN_BASE_GUIDE`。`ensureDesignBase` 幂等注入 `<head>` 开头（模型样式前，并补 viewport），`stripDesignBase` 在验收流程编译前剥离基座避免类名干扰 `cssSelectorIssues`，`hasDesignBase` 判断；`ATOMS_DESIGN_BASE=off` 可关闭。
+  - 页面实现规格：`lib/agent/specFormat.ts`（类型、解析清洗、提示词片段、契约检查）与 `lib/agent/spec.ts`（`buildGenerationSpec`：生成前默认模型小调用 `maxTokens=1400`，照常计费/限流/预算/可停止，失败重试一次后降级 null 不阻断；规格含 views/data/controls/states/interactions/design；`controls` 只列页面唯一静态控件，列表行内重复操作放 interactions 描述）。
+  - 生成 Prompt `lib/agent/generate.ts`：步骤标记协议置顶并在参考骨架中示范标记位置；结构为输出要求 / 工程稳定性（单一 state + render、事件委托、加载态 finally 清除、输入转义）/ 视觉交互设计规范 / 基座指南 / 功能完整性 / 输出前自查 / 约 70 行骨架示例 / 规格 JSON；建议完整优先 ≤800 行；接收 spec 做契约校验。modify/fix/repair Prompt 保持原样。
+  - 静态校验 `validate.ts`/`attribution.ts`：新增 `duplicate-id`（只匹配真正 id 属性，不误匹配 `data-id`/`aria-controls`）与 `spec-missing`（控件 id / 数据键缺失）；两者属提示性检查：首次带问题清单走整体重试一次，重试后仍只剩提示项时保留可用页面并发出提示，不阻断生成。
+  - 接线：`acceptance.ts` 生成模式附规格并优先使用规格控件 id/文案；`runs` 路由生成前构建 spec、验收编译前剥离基座、保存前注入基座（generate 强制；modify/fix/repair 仅源 HTML 已有基座时保留/恢复，历史旧版本不回填）、`candidates.spec` 惰性列保存 JSON；`repair` 路由同样保留基座与 spec；`llm.ts` 支持可选 `maxTokens`；`impact.mjs` 映射更新；`bench-gen.mjs` 对本地 keep-alive 复用偶发 ECONNRESET 增加重试。
+- 真实模型冒烟发现并修复（deepseek-flash，5 条示例，模型配置不变）：
+  - 首版 `duplicate-id` 正则把 `data-id="habit-manager"` 等当作 id，导致 2 个场景多一轮全量重试（多约 55k tokens）；收窄属性边界后 5/5 单轮生成通过。
+  - 规格把每行删除按钮列为固定 id，模型用 data-action 动态渲染，导致「记账」合同检查失败；已明确规格/生成 Prompt 对重复控件的处理，并把契约缺失改为重试后降级保留页面（新增 `spec-missing-advisory` 场景）。
+  - 长 Prompt 下步骤标记合规下降（2–3/5）；协议置顶并在骨架示范标记后，最后一次真实运行的 5 个生成产物均带步骤标记（含 `<!--STEP:DONE-->`）。
+  - 完整真实 bench：5/5 成功（单轮生成、浏览器验收通过），158,699 tokens / 195.2s（旧基线 31,005 tokens / 86.5s）；生成 HTML 383–889 行、均使用基座类与 `atomsUI`；验收流程编译在 3 个场景各重试 1 次。成本与耗时明显上升，是后续要压缩 Prompt/基座体积或按需开关的取舍。
+- 验证：
+  - `pnpm test:unit` 95 单测 + 6 探针 fixture 全过（新增 `test-design-base.mjs`、`test-spec.mjs` 与 validate 用例）；`pnpm lint`、`npx tsc --noEmit`、`pnpm run build` 通过。
+  - e2e：`features` 新增 `design-base-contract`、`spec-missing-retry`、`spec-degrade`、`spec-missing-advisory`（共 9 场景）；此前一轮 features 9/9、flows 2/2、steps 7/7、verify 22/22、phase2 18/18、publish 2/2、versions 1/1、a11y 1/1 全过（合计 62 场景）。最后一轮小改（id 边界正则、步骤标记提示）后只重跑单测/构建与真实冒烟，未重跑全量 e2e（由用户手工验证）。
+  - 真实模型：完整 bench 5/5 成功；最后一次 bench 在中断前已完成 4/5 场景成功，5 个生成产物都带步骤标记。
+- 遗留/注意：全量 L2 与视觉手工走查由用户执行；真实生成成本/耗时显著增加（158.7k tokens / 195.2s vs 31k / 86.5s），后续可压缩 Prompt 与基座体积、评估仅首版注入基座或按需开启；历史旧版本不回填基座；`ATOMS_SPEC=off` / `ATOMS_DESIGN_BASE=off` 可快速降级。
+
 ## 自动验证降级为辅助 + 人工回归清单 + 失败复现/运行时恢复（dev，2026-12-25）
 - 决策：n 轮对话修复与自动验收可靠性复盘后，产品原则改为“自动验证只做辅助，只有确认页面不可用才禁止生成新版本，其他问题保存后交用户手动回归”；人工确认不强制，人工验证兜底保留（自动误判不可用时的强确认 override）；删除修改前条件基线门禁；流程失败不再自动改应用，只有不可用候选走有界修复重试。
 - 新判定/保存语义：

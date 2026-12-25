@@ -4,6 +4,8 @@ import { assertRunBudget, recordUsage, reserveCall } from "../limit";
 import { attributeProblems, type Problem } from "./attribution";
 import { extractDiagnosis } from "./diagnosis";
 import { applyPatch, PATCH_SYSTEM, stripStepMarkers } from "./patch";
+import { DESIGN_BASE_GUIDE } from "./designBase";
+import { formatSpecForPrompt, type GenerationSpec } from "./specFormat";
 import { findProblems } from "./validate";
 import type { PlanStep } from "./plan";
 
@@ -22,10 +24,109 @@ const RULES = `1. 只输出一个完整的 HTML 文档，以 <!DOCTYPE html> 开
 - 脚本必须写出完整可执行代码，禁止空脚本、占位注释、省略代码、TODO 或“后续由分步注释分段”之类的占位写法。
 - 输出前自查：打开即可见内容，每个按钮和键盘操作都有对应实现，加载态在数据读取完成或失败后必须清除。`;
 
-const GENERATE_SYSTEM = `你是网页应用工程师。根据需求和实现步骤生成一个可直接运行的单文件应用。
-${RULES}
-6. 功能要能真正操作，控制在 600 行以内。
-7. 严格按给定步骤的顺序实现；每开始实现一步，先单独输出一行注释 <!--STEP:n-->（n 是该步骤的序号），再写这一步的代码；全部步骤完成后输出 <!--STEP:DONE-->。`;
+const GENERATE_CORE = `输出要求：
+1. 只输出一个完整的 HTML 文档，以 <!DOCTYPE html> 开头、</html> 结尾，不要解释，不要代码块标记。
+2. CSS 和 JS 全部内联，不引用任何外部脚本、样式、字体或图片。
+3. 需要保存数据时，只用 await window.appStorage.get(key) 和 await window.appStorage.set(key, value)；禁止使用 localStorage、sessionStorage、IndexedDB。
+4. 单文件应用没有多页面：<a> 的 href 禁止指向站内路径（如 /about.html、./x）；页面切换用视图切换或页内锚点（#id），占位交互用按钮；确实需要外链时用 href="https://…" target="_blank" rel="noopener noreferrer"。
+5. 禁止 eval、new Function；脚本放在 body 末尾，访问的元素必须存在于 HTML 中；禁止空脚本、占位注释、省略代码或 TODO。`;
+
+const GENERATE_ARCH = `工程稳定性（按这个模式写 JS）：
+- 单一状态对象 state + 渲染函数 render()：界面由 state 推导，事件只改 state 再 render()，不要到处直接改 DOM。
+- 事件用容器级事件委托（data-action / data-id），重绘列表不丢监听。
+- 启动时先同步渲染完整界面，再异步 load()；读取放 try/catch，null 或格式不符用默认值；加载态（骨架或 spinner）在 finally 里一定清除。
+- 写操作先禁用/loading（atomsUI.setBusy(el, true)），成功给反馈，失败可在原处重试；用户输入渲染前转义（textContent 或 esc）。
+- 不依赖 hover 才能操作；键盘 Enter 可提交、ESC 可关闭弹层；不要有阻塞主线程的循环。`;
+
+const GENERATE_DESIGN = `视觉交互设计（页面会被按 完整性 / 功能可用 / 视觉交互一致性 / 移动端体验 评估）：
+- 先确定与需求气质匹配的视觉方向（如记账=清爽克制、手账=温暖纸张感、游戏=活泼高对比），不要所有页面一个模板；在 :root 覆盖基座颜色/圆角 token 表达主题，主色不超过 3–5 个且对比度达 AA。
+- 排版：系统字体（最多 2 种）；清晰层级（页面标题 28–36px、区块标题 18–22px、正文 14–16px、辅助 12–13px）；行高 1.5–1.65；每屏一个主操作。
+- 布局：移动优先（375px 不横向溢出），内容用 .container 限制宽度；8pt 间距节奏（4/8/12/16/24/32）；卡片/边框/阴影克制一致；避免紫/罗兰渐变、用 emoji 当图标、通用居中卡片堆叠。
+- 状态完整：空状态有说明与主操作入口；加载用 .skeleton/.spinner；错误就近显示原因和重试；成功有明确反馈。
+- 交互反馈：每个可点击元素有 hover/active/focus-visible/disabled 状态（基座已提供 .btn 等）；操作即时反馈——列表更新、按钮 loading、atomsUI.toast 或内联提示；删除等危险操作调用 atomsUI.confirm；弹层用原生 dialog.dialog 并支持 ESC/遮罩关闭。
+- 动效：状态切换 120–240ms（用 --duration-* / --ease-* token），不过度弹跳；基座已处理 prefers-reduced-motion。`;
+
+const GENERATE_COMPLETENESS = `功能完整性：
+- 逐项实现「页面实现规格」里的全部 views / controls / data / states / interactions；控件 id 必须原样写入对应元素的 id 属性，按钮和标签文案与规格一致，数据键用规格里的 key。如果某个操作在列表/表格每一行重复出现（如每行删除、勾选），沿用规格里的文案与行为，用 data-action + 唯一后缀 id/class 实现，不必强求单一 id。
+- 每个按钮、输入框、筛选项、开关都对应真实行为，不留“点击无反应”；所有视图和弹层都有可达入口与返回路径。
+- 数据跨刷新保留；删除/编辑后相关统计、计数和空状态同步更新。`;
+
+const GENERATE_SELF_CHECK = `输出前自查（逐条确认）：
+- 打开即有可见内容，无空白、无未捕获错误；无外链、无 localStorage、无占位代码或省略注释。
+- 规格里的控件 id、文案、数据键全部出现且可用；每个按钮都有实现。
+- 加载态在完成或失败后消失；空/错误/成功状态齐全；危险操作有确认；操作有可见反馈。
+- 375px 宽度无横向溢出；触控目标 ≥44px；键盘可完成主流程；刷新后数据仍在。
+- 最后一行是 </html>。`;
+
+const GENERATE_SKELETON = `参考实现骨架（只示范结构、进度标记位置与基座用法，视觉方向、文案和内容按需求与规格自由设计，不要照抄示例文案；示例中的 <!--STEP:n--> 请按实际计划的步骤数替换编号）：
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>标题</title>
+<style>
+  :root { --color-primary: #2563eb; --radius-md: 12px; } /* 覆盖基座 token 做主题 */
+  .page { max-width: 560px; margin-inline: auto; padding: var(--space-4); }
+</style>
+</head>
+<body>
+<!--STEP:1-->
+  <main class="page stack">
+    <header><h1>标题</h1><p class="muted">一句话说明</p></header>
+    <section class="card stack" id="view-home">
+      <div class="field"><label for="todo-input">添加一条待办</label><input class="input" id="todo-input" placeholder="例如：买菜"></div>
+      <button class="btn btn-primary" id="add-btn" type="button">添加</button>
+      <ul class="list" id="todo-list"></ul>
+      <div class="empty" id="todo-empty" hidden><p class="empty-title">还没有内容</p><p>添加第一条试试</p></div>
+    </section>
+  </main>
+<!--STEP:2-->
+  <script>
+  (function () {
+    "use strict";
+    var STORAGE_KEY = "todo_items_v1";
+    var state = { items: [], loading: true };
+    function el(id) { return document.getElementById(id); }
+    function esc(v) { return String(v == null ? "" : v).replace(/[&<>"']/g, function (c) { return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]; }); }
+    function render() {
+      el("todo-empty").hidden = state.loading || state.items.length > 0;
+      el("todo-list").innerHTML = state.items.map(function (item) {
+        return '<li class="list-item" data-id="' + item.id + '">' + esc(item.text) + '</li>';
+      }).join("");
+    }
+    async function load() {
+      try { var data = await window.appStorage.get(STORAGE_KEY); state.items = Array.isArray(data) ? data : []; }
+      catch (e) { state.items = []; }
+      finally { state.loading = false; render(); }
+    }
+    document.addEventListener("click", async function (e) {
+      var btn = e.target.closest("#add-btn"); if (!btn) return;
+      var input = el("todo-input"), text = input.value.trim(); if (!text) return;
+      state.items.push({ id: Date.now(), text: text }); render(); input.value = "";
+      window.atomsUI.toast("已添加", { type: "success" });
+      try { await window.appStorage.set(STORAGE_KEY, state.items); }
+      catch (err) { window.atomsUI.toast("保存失败，请重试", { type: "error" }); }
+    });
+    render(); load();
+  })();
+  </script>
+<!--STEP:DONE-->
+</body>
+</html>`;
+
+const GENERATE_SYSTEM = `你是网页应用工程师。根据需求、实现计划与页面规格，生成一个可直接运行、视觉与交互完整的高质量单文件应用。
+
+【步骤标记协议（最高优先级）】严格按给定步骤的顺序实现：每开始实现一步，先单独输出一行注释 <!--STEP:n-->（n 是该步骤的序号），再写这一步的代码；全部步骤完成后单独输出一行 <!--STEP:DONE-->。漏标会导致步骤进度无法展示。
+${GENERATE_CORE}
+${GENERATE_ARCH}
+视觉交互设计基座（会自动注入到页面 <head>，不要重复写基座 CSS/JS，直接用下面的类名、token 与 atomsUI）：
+${DESIGN_BASE_GUIDE}
+${GENERATE_DESIGN}
+${GENERATE_COMPLETENESS}
+${GENERATE_SELF_CHECK}
+${GENERATE_SKELETON}
+再次提醒步骤标记协议：每开始一步输出 <!--STEP:n-->，全部完成后输出 <!--STEP:DONE-->（漏标不影响应用运行，但步骤进度只能整体完成）。建议完整优先，尽量控制在 800 行以内。`;
 
 const MODIFY_SYSTEM = `你是网页应用工程师。根据修改要求更新现有的单文件应用，输出修改后的完整 HTML。
 ${RULES}
@@ -56,6 +157,13 @@ export function extractHtml(text: string) {
 }
 
 const problemText = (problems: Problem[]) => problems.map((p) => p.text).join("；");
+
+// 规格契约/重复 id 属于提示性检查：首次发现会尝试重试，重试后仍存在也接受可用页面，
+// 不因规格或模型命名偏差阻止保存（与「页面可用即保存」一致）。
+const ADVISORY_PROBLEM_CODES = new Set(["spec-missing", "duplicate-id"]);
+const isAdvisoryProblem = (problem: Problem) => ADVISORY_PROBLEM_CODES.has(problem.code);
+const blockingProblems = (problems: Problem[]) => problems.filter((problem) => !isAdvisoryProblem(problem));
+const advisoryNote = (problems: Problem[]) => `页面已保留（以下提示项未完全满足：${problemText(problems)}），请人工预览确认`;
 
 // 流式增量解析 <!--STEP:n--> / <!--STEP:DONE--> 进度标记：只认完整注释、只接受递增序号（容忍缺失/重复/乱序）；
 // STEP:n 表示开始第 n 步，DONE 表示全部完成（回调收到 Infinity）
@@ -164,6 +272,7 @@ type ProduceInput = RunInput & {
   // 修改流：首选最小补丁（输入为补丁对话 + 基线 HTML），失败回退全量
   patchFirst?: { messages: ChatMessage[]; html: string };
   strategy?: string;
+  spec?: GenerationSpec | null;
 };
 
 // 阶梯式生成：全量优先（generate/fix）或补丁优先（modify/repair），失败重试仍不通过则报错保留当前版本
@@ -199,7 +308,7 @@ async function produce(messages: ChatMessage[], input: ProduceInput, emit: Emit)
     const patched = applyPatch(html, patchOut.text);
     if (patched) {
       emit("step", { text: "检查补丁结果" });
-      problems = findProblems(patched, patchOut.finishReason);
+      problems = findProblems(patched, patchOut.finishReason, { spec: input.spec });
       if (!problems.length) {
         emit("step", { text: "补丁应用成功，检查通过" });
         return finish(patched, firstText);
@@ -218,11 +327,11 @@ async function produce(messages: ChatMessage[], input: ProduceInput, emit: Emit)
     parser?.finish();
     firstText = first.text;
     html = stripStepMarkers(extractHtml(first.text));
-    problems = findProblems(html, first.finishReason);
+    problems = findProblems(html, first.finishReason, { spec: input.spec });
     if (!problems.length) return finish(html, firstText);
     emit("step", { text: "检查生成结果" });
 
-    stepIndex = attributeProblems(problems, input.planSteps);
+    stepIndex = attributeProblems(blockingProblems(problems), input.planSteps);
     stepLabel = stepIndex !== null && input.planSteps?.[stepIndex]
       ? `步骤 ${stepIndex + 1}「${input.planSteps[stepIndex].title}」`
       : "";
@@ -234,15 +343,19 @@ async function produce(messages: ChatMessage[], input: ProduceInput, emit: Emit)
       const requirement = messages.find((m) => m.role === "user")?.content ?? "";
       const patchRequest: ChatMessage[] = [
         { role: "system", content: PATCH_SYSTEM },
-        { role: "user", content: `原始需求：${requirement}\n现有应用 HTML：\n${html}\n\n问题（${stepLabel}）：${problemText(problems)}\n请输出修复补丁。` },
+        { role: "user", content: `原始需求：${requirement}\n现有应用 HTML：\n${html}\n\n问题（${stepLabel}）：${problemText(blockingProblems(problems).length ? blockingProblems(problems) : problems)}\n请输出修复补丁。` },
       ];
       const patchOut = await run(patchRequest);
       firstText = `${firstText}\n${patchOut.text}`;
       const patched = applyPatch(html, patchOut.text);
       if (patched) {
-        const remaining = findProblems(patched, patchOut.finishReason);
+        const remaining = findProblems(patched, patchOut.finishReason, { spec: input.spec });
         if (!remaining.length) {
           emit("step", { text: "补丁修复完成，检查通过" });
+          return finish(patched, patchOut.text);
+        }
+        if (!blockingProblems(remaining).length) {
+          emit("step", { text: advisoryNote(remaining) });
           return finish(patched, patchOut.text);
         }
         html = patched;
@@ -260,9 +373,14 @@ async function produce(messages: ChatMessage[], input: ProduceInput, emit: Emit)
   );
   const out = await run(messages);
   const finalHtml = stripStepMarkers(extractHtml(out.text));
-  const finalProblems = findProblems(finalHtml, out.finishReason);
+  const finalProblems = findProblems(finalHtml, out.finishReason, { spec: input.spec });
   if (!finalProblems.length) return finish(finalHtml, out.text);
-  throw new Error(`${stepLabel ? `${stepLabel} ` : ""}未通过检查：${problemText(finalProblems)}`);
+  const finalBlocking = blockingProblems(finalProblems);
+  if (!finalBlocking.length) {
+    emit("step", { text: advisoryNote(finalProblems) });
+    return finish(finalHtml, out.text);
+  }
+  throw new Error(`${stepLabel ? `${stepLabel} ` : ""}未通过检查：${problemText(finalBlocking)}`);
 }
 
 type CommonEditInput = {
@@ -291,13 +409,14 @@ function contextBlock(input: CommonEditInput) {
 }
 
 export function generate(
-  input: { prompt: string; plan?: PlanStep[]; ownerId: string; ip: string; runId: string; signal?: AbortSignal; tier?: ModelTier },
+  input: { prompt: string; plan?: PlanStep[]; spec?: GenerationSpec | null; ownerId: string; ip: string; runId: string; signal?: AbortSignal; tier?: ModelTier },
   emit: Emit,
 ): Promise<Produced> {
   const plan = input.plan?.length
     ? `\n\n请按以下步骤实现：\n${input.plan.map((s, i) => `${i + 1}. ${s.title}${s.criteria ? `（完成标准：${s.criteria}）` : ""}`).join("\n")}\n\n每步开始前先输出对应的 <!--STEP:n--> 注释，全部完成后输出 <!--STEP:DONE-->。`
     : "";
-  const messages: ChatMessage[] = [{ role: "system", content: GENERATE_SYSTEM }, { role: "user", content: input.prompt + plan }];
+  const spec = input.spec ? formatSpecForPrompt(input.spec) : "";
+  const messages: ChatMessage[] = [{ role: "system", content: GENERATE_SYSTEM }, { role: "user", content: input.prompt + plan + spec }];
   return produce(messages, { ...input, action: "正在按计划生成代码", planSteps: input.plan, emitMarkers: true }, emit);
 }
 

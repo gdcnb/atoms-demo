@@ -1,6 +1,7 @@
 import { headers } from "next/headers";
 import { compileAcceptance } from "@/lib/agent/acceptance";
 import { buildAttemptLedger, formatConditionContext, formatDirectModificationContext } from "@/lib/agent/context";
+import { ensureDesignBase, hasDesignBase, stripDesignBase } from "@/lib/agent/designBase";
 import { diagnoseFailure, repair } from "@/lib/agent/generate";
 import { getOwnerId } from "@/lib/auth";
 import { getProject } from "@/lib/projects";
@@ -177,7 +178,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         requirement,
         instruction: failureSummary,
         previousFlows: candidate.flows,
-        html: produced.html,
+        html: stripDesignBase(produced.html),
         ownerId,
         ip,
         runId,
@@ -195,7 +196,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         runId,
         projectId: run.project_id,
         kind: candidate.kind,
-        html: produced.html,
+        html: hasDesignBase(candidate.html) ? ensureDesignBase(produced.html) : produced.html,
         instruction: candidate.instruction,
         flows,
         attempt: nextAttempt,
@@ -206,6 +207,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         tier: produced.tier,
         strategy: produced.strategy,
         diagnosis: diagnosis ?? produced.diagnosis ?? null,
+        spec: candidate.spec ?? null,
       });
       emitCandidate(emit, next, condition, baseReport, compiled.note);
       emit("done", { pending: true });

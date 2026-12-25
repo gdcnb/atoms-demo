@@ -298,6 +298,32 @@ document.getElementById("addBtn").onclick = function () {
 };
 </script></body></html>`;
 
+// 视觉交互基座场景：页面使用基座类与 atomsUI.toast / confirm，验证注入的 CSS+JS 在验收与预览中生效
+const designBasePage = `<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>设计基座应用</title></head>
+<body>
+  <main class="container stack">
+    <h1>设计基座应用</h1>
+    <div class="row">
+      <button class="btn btn-primary" id="act" type="button">添加</button>
+      <button class="btn btn-danger" id="del" type="button">删除</button>
+    </div>
+    <p id="out">初始</p>
+  </main>
+  <script>
+  document.getElementById("act").onclick = function () {
+    document.getElementById("out").textContent = "已添加";
+    window.atomsUI.toast("添加成功", { type: "success", duration: 5000 });
+  };
+  document.getElementById("del").onclick = async function () {
+    var ok = await window.atomsUI.confirm({ title: "确认删除？", message: "删除后不可恢复", confirmText: "确认删除", danger: true });
+    if (!ok) return;
+    document.getElementById("out").textContent = "已删除";
+    window.atomsUI.toast("已删除", { type: "success", duration: 5000 });
+  };
+  </script>
+</body></html>`;
+
 const setupBlockedPage = () => `<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>setup-blocked</title></head>
 <body><h1>图书管理</h1><input id="title"><button id="addBook">添加</button><button id="editBtn">编辑</button><p id="list"></p>
@@ -573,6 +599,39 @@ http.createServer(async (req, res) => {
     return sse(res, "根因：之前的改动没有触及根因\n依据：失败证据显示目标问题仍然存在\n改法：换一种实现方式重写相关区域");
   }
 
+  // 页面实现规格：生成前的共享规格小调用
+  if (system.includes("产品与前端架构师")) {
+    const specJson = (controls = [], data = []) => JSON.stringify({
+      title: "示例应用",
+      views: [{ id: "home", name: "首页", purpose: "核心操作区" }],
+      data,
+      controls,
+      states: ["loading", "empty", "error", "normal"],
+      interactions: controls.length ? [{ trigger: "点击主要按钮", feedback: "界面状态更新并 toast 提示" }] : [],
+      design: { direction: "简洁清晰", palette: ["#2563eb", "#f6f7f9", "#1c2430"], font: "system" },
+    });
+    if (firstUser.includes("规格降级应用")) return sse(res, "抱歉，这里不是合法 JSON");
+    if (firstUser.includes("规格契约应用")) {
+      return sse(res, specJson(
+        [{ id: "save", label: "save", action: "保存记录" }],
+        [{ key: "notes", shape: "{ text, count }", default: null }],
+      ));
+    }
+    if (firstUser.includes("规格缺失重试应用")) {
+      return sse(res, specJson([{ id: "retry-btn", label: "重试按钮", action: "确认" }], []));
+    }
+    if (firstUser.includes("规格缺失保留应用")) {
+      return sse(res, specJson([{ id: "never-btn", label: "永不出现的按钮", action: "确认" }], []));
+    }
+    if (firstUser.includes("设计基座应用")) {
+      return sse(res, specJson(
+        [{ id: "act", label: "添加", action: "添加并提示" }, { id: "del", label: "删除", action: "确认后删除" }],
+        [],
+      ));
+    }
+    return sse(res, specJson());
+  }
+
   // 规划请求：返回「标题｜验收标准」格式；失败注入场景把目标步骤放在第 2 步
   if (system.includes("产品经理")) {
     if (firstUser.includes("死链")) {
@@ -772,6 +831,34 @@ http.createServer(async (req, res) => {
       const existing = new Set(obj.flows.map((f) => f.id));
       return { ...obj, flows: [...obj.flows, ...req.filter((f) => !existing.has(f.id))] };
     };
+    if (allUser.includes("设计基座应用") && allUser.includes("请为下面的需求编写验收流程")) {
+      return sse(res, JSON.stringify(wrap({
+        flows: [
+          {
+            id: "toast-feedback",
+            title: "点击添加后有反馈提示",
+            criterion: "操作有可见反馈",
+            steps: [
+              { act: "click", target: { css: "#act" }, desc: "点击添加按钮" },
+              { act: "expectText", contains: "添加成功", desc: "看到添加成功提示" },
+              { act: "expectText", target: { css: "#out" }, contains: "已添加", desc: "看到状态变为已添加" },
+            ],
+          },
+          {
+            id: "confirm-delete",
+            title: "删除前确认并在确认后删除",
+            criterion: "危险操作有确认",
+            steps: [
+              { act: "click", target: { css: "#del" }, desc: "点击删除按钮" },
+              { act: "expectText", contains: "确认删除？", desc: "看到确认弹层" },
+              { act: "click", target: { role: "button", text: "确认删除" }, desc: "点击确认删除" },
+              { act: "expectText", target: { css: "#out" }, contains: "已删除", desc: "看到删除完成" },
+            ],
+          },
+        ],
+        removed: [],
+      })));
+    }
     if (allUser.includes("恢复验收应用")) {
       return sse(res, JSON.stringify(wrap({ flows: [{
         id: "cart-total",
@@ -939,6 +1026,13 @@ http.createServer(async (req, res) => {
   }
 
   // 生成请求：按需求关键词注入场景
+  if (firstUser.includes("设计基座应用")) return sse(res, designBasePage);
+  if (firstUser.includes("规格缺失重试应用")) {
+    const base = marked("v1");
+    return sse(res, isRetry
+      ? base.replace('<button id="save">save</button>', '<button id="save">save</button><button id="retry-btn">重试</button>')
+      : base);
+  }
   if (firstUser.includes("直接视觉应用") || firstUser.includes("基线满足应用") || firstUser.includes("条件辨别应用")) {
     return sse(res, noImprovePage("不对"));
   }

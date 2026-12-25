@@ -93,6 +93,7 @@ export function getDb() {
       ["strategy", "TEXT"],
       ["diagnosis", "TEXT"],
       ["outcome", "TEXT"],
+      ["spec", "TEXT"],
     ] as const) ensureColumn(db, "candidates", column, ddl);
     ensureColumn(db, "usage_log", "model", "TEXT");
     ensureColumn(db, "usage_log", "tier", "TEXT");
