@@ -217,7 +217,7 @@ export default function PreviewPane({
               className="flex flex-wrap items-center gap-2 border-b border-brand/20 bg-brand-soft px-4 py-2 text-xs text-brand"
             >
               <CircleAlert size={14} className="shrink-0" aria-hidden="true" />
-              <span className="min-w-0 flex-1">
+              <span className="min-w-[200px] flex-1">
                 此版本已保存为「人工验证中」：自动验收尚未完成{pendingChecks.length ? `（有 ${pendingChecks.length} 项未通过/未执行）` : ""}。请手动走查页面，确认正常后完成验收；发现问题可直接在对话里继续修改。
               </span>
               {onConfirmManual && (
@@ -246,43 +246,59 @@ export default function PreviewPane({
             <div
               role="status"
               data-manual-regression="1"
-              className="flex flex-wrap items-center gap-2 border-b border-warn/20 bg-warn-soft px-4 py-2 text-xs text-warn"
+              className="border-b border-warn/20 bg-warn-soft px-4 py-2.5 text-xs text-warn"
             >
-              <CircleAlert size={14} className="shrink-0" aria-hidden="true" />
-              <span className="min-w-0 flex-1">
-                当前版本已保存，自动验证发现 {pendingChecks.length} 项待人工回归确认{waivedCount ? `（另有 ${waivedCount} 项已人工确认）` : ""}。自动验证只作为辅助，请手动走查页面；确认正常后关闭对应项，发现问题可继续修改。
-              </span>
-              {onConfirmAllIssues && pendingChecks.length > 0 && (
-                <button
-                  type="button"
-                  onClick={onConfirmAllIssues}
-                  disabled={waivingCheckId === "__all__"}
-                  data-confirm-all-issues="1"
-                  className="shrink-0 rounded-lg bg-brand px-2.5 py-1 font-medium text-white transition hover:opacity-90 disabled:opacity-40"
-                >
-                  {waivingCheckId === "__all__" ? "确认中…" : "确认全部正常"}
-                </button>
+              <div className="flex flex-wrap items-start gap-2">
+                <CircleAlert size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
+                <div className="min-w-[200px] flex-1 leading-relaxed" data-manual-regression-text="1">
+                  <div>
+                    当前版本已保存，自动验证发现 <span className="font-semibold">{pendingChecks.length}</span> 项待人工回归确认{waivedCount ? `（另有 ${waivedCount} 项已人工确认）` : ""}。自动验证只作为辅助，请手动走查页面；确认正常后关闭对应项，发现问题可继续修改。
+                  </div>
+                </div>
+                {(onConfirmAllIssues || onFixIssues) && (
+                  <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+                    {onConfirmAllIssues && pendingChecks.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={onConfirmAllIssues}
+                        disabled={waivingCheckId === "__all__"}
+                        data-confirm-all-issues="1"
+                        className="shrink-0 rounded-lg bg-brand px-2.5 py-1 font-medium text-white transition hover:opacity-90 disabled:opacity-40"
+                      >
+                        {waivingCheckId === "__all__" ? "确认中…" : "确认全部正常"}
+                      </button>
+                    )}
+                    {onFixIssues && (
+                      <button
+                        type="button"
+                        onClick={() => onFixIssues(current.verification)}
+                        className="shrink-0 rounded-lg border border-warn/30 bg-white/80 px-2 py-1 font-medium text-warn transition hover:bg-white"
+                      >
+                        发现问题，继续修改
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+              {onWaiveCheck && pendingChecks.length > 0 && (
+                <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-warn/15 pt-2 pl-6">
+                  <span className="shrink-0 text-[11px] text-warn/80">逐项确认：</span>
+                  {pendingChecks.slice(0, 8).map((check) => (
+                    <button
+                      key={check.id}
+                      type="button"
+                      disabled={waivingCheckId === check.id || waivingCheckId === "__all__"}
+                      onClick={() => onWaiveCheck(check)}
+                      className="inline-flex max-w-full shrink-0 items-center rounded-lg border border-warn/30 bg-white/80 px-2 py-1 text-left font-medium leading-snug text-warn break-words transition hover:bg-white disabled:opacity-40"
+                    >
+                      {waivingCheckId === check.id ? "关闭中…" : `确认「${check.title}」没问题`}
+                    </button>
+                  ))}
+                  {pendingChecks.length > 8 && (
+                    <span className="shrink-0 text-[11px] text-warn/80">还有 {pendingChecks.length - 8} 项，可在下方检查项中确认</span>
+                  )}
+                </div>
               )}
-              {onFixIssues && (
-                <button
-                  type="button"
-                  onClick={() => onFixIssues(current.verification)}
-                  className="shrink-0 rounded-lg border border-warn/30 bg-white/80 px-2 py-1 font-medium text-warn transition hover:bg-white"
-                >
-                  发现问题，继续修改
-                </button>
-              )}
-              {onWaiveCheck && pendingChecks.slice(0, 8).map((check) => (
-                <button
-                  key={check.id}
-                  type="button"
-                  disabled={waivingCheckId === check.id || waivingCheckId === "__all__"}
-                  onClick={() => onWaiveCheck(check)}
-                  className="shrink-0 rounded-lg border border-warn/30 bg-white/80 px-2 py-1 font-medium text-warn transition hover:bg-white disabled:opacity-40"
-                >
-                  {waivingCheckId === check.id ? "关闭中…" : `确认「${check.title}」没问题`}
-                </button>
-              ))}
             </div>
           );
         })()}

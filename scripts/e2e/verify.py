@@ -258,6 +258,12 @@ def scenario_partial_pass(browser):
         assert d["versions"][0]["verification"]["verdict"] == "partial", d["versions"][0]["verification"]
         assert [r["status"] for r in d["runs"] if r["kind"] == "generate"] == ["succeeded"]
         page.get_by_text("待人工回归确认").first.wait_for(timeout=5000)
+        banner = page.locator('[data-manual-regression="1"]')
+        banner.wait_for(timeout=5000)
+        text_box = banner.locator('[data-manual-regression-text="1"]').bounding_box()
+        assert text_box and text_box["width"] > 300 and text_box["height"] < 120, text_box
+        banner_box = banner.bounding_box()
+        assert banner_box and banner_box["height"] < 220, banner_box
         page.get_by_role("button", name="发现问题，继续修改").first.click()
         page.wait_for_function(
             "() => Array.from(document.querySelectorAll('textarea')).some(t => t.value.includes('完美结果'))",

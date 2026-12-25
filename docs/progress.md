@@ -29,6 +29,7 @@
   - `lib/verify/runner.ts`：流程稳定失败后最多 2 轮恢复，从干净 iframe 重放恢复后的流程；成功标 `recovery.applied` 并尝试结束；仍失败保留 `recovery.attempted` 与原因并继续作为人工回归问题；断言始终冻结。
 - 用户人工回归体验：
   - 可用版本直接保存并弹出提示；预览横幅（`data-manual-regression`）展示待人工回归数量、「确认全部正常」（一次 waive 当前版本全部待回归项，`data-confirm-all-issues`）、「发现问题，继续修改」和逐项确认；失败节点展示自动归类标签、`偶发通过`/`已自动恢复` 状态；失败/未执行项可由用户关闭，版本原地变 passed 且不改不可变 HTML；人工验证 pending 与失败卡片人工保存兜底保持。
+  - 修复头部待人工回归横幅交互/布局：文案与主操作分离（`min-w` 保底 + 按钮组换行），逐项确认 chips 单独一行并支持长文案换行，避免待确认项多时文案被按钮挤压成竖排；verify `partial-pass` 增加文本宽度/横幅高度布局断言。
 - 测试与文档：
   - 80 个单元测试 + 6 个 probe fixture 全过；`pnpm lint`/`npx tsc --noEmit`/`pnpm run build` 通过。
   - e2e 全部 58 个场景通过（更新旧断言为“可用即保存 + 待人工回归”语义）：phase2 18/18（含 runtime-recovery 与 runtime-recovery-true-bug 新场景，267.6s）、verify 22/22（300.2s）、flows 2/2、steps 7/7、features 5/5、a11y 1/1、publish 2/2、versions 1/1。
