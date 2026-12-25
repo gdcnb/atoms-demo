@@ -53,9 +53,23 @@ export type CompileResult = {
   removed: RemovedFlow[];
   compiled: boolean;
   note?: string;
+  warnings?: string[];
 };
 
 export type FailureCode = "target" | "overlay" | "assertion" | "layout" | "app-error" | "timeout" | "verifier" | "unknown";
+
+// 自动验证只作为人工回归的辅助：
+// usability=页面不可用（唯一硬阻断）；app=疑似应用问题；flow=疑似验收流程/定位问题；
+// flaky=偶发不稳定；risk=容错/稳定性风险；infra=自动验证未完成。
+export type IssueKind = "usability" | "app" | "flow" | "flaky" | "risk" | "infra";
+
+export type RecoveryInfo = {
+  attempted: boolean;
+  applied: boolean;
+  attempts?: number;
+  actions?: number;
+  reason?: string;
+};
 
 export type CheckVisualHighlight = {
   x: number;
@@ -100,6 +114,12 @@ export type VerificationCheck = {
   waived?: { at: number; note?: string };
   // 该流程因为共享的前置步骤失败而没有执行（status=skipped）
   blockedBy?: string;
+  // 多次重跑结果不一致：可能是偶发问题；仅作为人工回归参考，不单独判定应用缺陷
+  flaky?: boolean;
+  // 自动归因标签，帮助用户人工回归时判断先看哪里
+  issueKind?: IssueKind;
+  // 运行时观察-恢复记录：在失败现场尝试补齐中间操作，断言保持冻结
+  recovery?: RecoveryInfo;
 };
 
 export type Verdict = "passed" | "partial" | "blocked";
@@ -117,7 +137,7 @@ export type VerificationReport = {
   flowsCount: number;
   checks: VerificationCheck[];
   note?: string;
-  // 定向验证只跑了重点流程，剩余检查尚未运行；不完整报告不能保存版本
+  // 定向验证只跑了重点流程，剩余检查尚未运行；仅作提示，不阻断保存
   incomplete?: boolean;
   // 验收中途被用户停止时保存的部分检查结果（候选仍可作为下一轮草稿）
   stopped?: boolean;
@@ -532,24 +552,72 @@ export function cssSelectorIssues(flows: AcceptanceFlow[], html: string): string
   return issues;
 }
 
-// 三级结论：硬检查（通用运行检查）全过且至少一条流程通过才可用；
-// 全部流程通过=完整通过，部分流程失败=可用但有未通过项，硬检查失败或无流程通过=不可用
+// 可用性硬检查：只有“页面能不能被打开/带已有数据打开”失败才算页面不可用。
+// slow-storage / storage-error 属于容错风险，流程断言失败属于待人工回归问题，都不阻断保存。
+export function isUsabilityCheck(check: Pick<VerificationCheck, "id" | "kind">): boolean {
+  return check.kind !== "flow" && (check.id === "open" || check.id === "existing-data");
+}
+
+export function usabilityFailure(checks: VerificationCheck[]): VerificationCheck | undefined {
+  return checks.find((c) => isUsabilityCheck(c) && c.status === "failed" && !c.waived);
+}
+
+// 流程静态 lint：只提示明显的脚本疑点，不阻断运行/保存；用于减少展示给用户的无效问题。
+export function flowLintWarnings(flows: AcceptanceFlow[], html: string): string[] {
+  const warnings: string[] = [];
+  const source = html.toLowerCase();
+  for (const flow of flows) {
+    if (flow.steps.length > 12) {
+      warnings.push(`流程「${flow.title}」步骤较长（${flow.steps.length} 步），单步定位问题容易牵连整条流程`);
+    }
+    const typed = flow.steps
+      .flatMap((step) => step.act === "fill" || step.act === "select" ? [step.value] : [])
+      .filter((value) => value.length >= 2)
+      .map((value) => value.toLowerCase());
+    for (const step of flow.steps) {
+      let expected = "";
+      if (step.act === "expectText" && step.contains) expected = step.contains;
+      else if (step.act === "expectVisible" && step.target?.text) expected = step.target.text;
+      if (!expected || expected.length < 2) continue;
+      const needle = expected.toLowerCase();
+      if (!source.includes(needle) && !typed.some((value) => value.includes(needle))) {
+        warnings.push(`流程「${flow.title}」断言的文字「${expected.slice(0, 30)}」未出现在 HTML 或流程输入值中，可能是动态生成或文案不一致`);
+      }
+    }
+  }
+  return [...new Set(warnings)].slice(0, 4);
+}
+
+// 是否属于“需要展示给用户处理/人工确认”的问题项：
+// 失败项（未人工关闭）都算；未执行项只算流程；可选的通用检查（例如无数据时“已有数据打开”跳过）不算问题。
+export function isPendingCheck(check: VerificationCheck): boolean {
+  if (check.waived) return false;
+  if (check.status === "failed") return true;
+  return check.status === "skipped" && check.kind === "flow";
+}
+
+// 新结论语义：自动验证只是辅助。
+// - blocked：确认页面不可用（唯一阻断）；
+// - partial：页面可用，但存在待人工回归确认的问题/未执行项/容错风险；
+// - passed：自动检查全部通过或已人工关闭。
 export function computeVerdict(checks: VerificationCheck[], manual?: ManualVerification): Verdict {
-  const openFailed = (c: VerificationCheck) => c.status === "failed" && !c.waived;
-  const hardFailed = checks.some((c) => (c.kind === "generic" || c.kind === "infra") && openFailed(c));
   // 人工验证中：明确由用户接管，即使自动硬检查失败也不标自动不可用，等待人工走查确认
   if (manual?.state === "pending") return "partial";
-  if (hardFailed) return "blocked";
-  const flows = checks.filter((c) => c.kind === "flow");
-  const confirmedFlow = (c: VerificationCheck) => Boolean(c.waived) && (c.status === "failed" || c.status === "skipped");
-  const flowPassed = flows.some((c) => c.status === "passed" || confirmedFlow(c));
-  const flowFailed = flows.some(openFailed);
-  const flowBlocked = flows.some((c) => c.status === "skipped" && !c.waived);
-  if ((flowFailed || flowBlocked) && !flowPassed) return "blocked";
-  if (checks.some(openFailed)) return flowPassed ? "partial" : "blocked";
-  if (flows.length && !flowPassed) return "blocked";
-  if (flowFailed || flowBlocked) return "partial";
-  return "passed";
+  if (usabilityFailure(checks)) return "blocked";
+  return checks.some(isPendingCheck) ? "partial" : "passed";
+}
+
+export function issueKindForCheck(check: Pick<VerificationCheck, "id" | "kind" | "code" | "flaky">): IssueKind {
+  if (isUsabilityCheck(check)) return "usability";
+  if (check.kind === "infra") return "infra";
+  if (check.flaky) return "flaky";
+  if (check.id === "slow-storage" || check.id === "storage-error") return "risk";
+  if (check.kind === "flow") {
+    if (check.code === "timeout") return "flaky";
+    if (check.code === "verifier" || check.code === "overlay") return "flow";
+    return "app";
+  }
+  return "app";
 }
 
 // 修改/修复时，原有回归流程失败不允许替换当前版本；本次新增流程失败可先交付为“有未通过项”
@@ -591,64 +659,23 @@ export function setupStageKey(flow: AcceptanceFlow, endIndex: number): string {
   return JSON.stringify(parts);
 }
 
-function failedIdsAndFlows(report: VerificationReport | null | undefined) {
-  const ids = new Set<string>();
-  const flows = new Set<string>();
-  for (const check of report?.checks ?? []) {
-    if (check.status !== "failed") continue;
-    ids.add(check.id);
-    if (check.flowId) flows.add(check.flowId);
-  }
-  return { ids, flows };
-}
-
-// 自动验收对人工验证的提示：汇总当前不可用/失败/证据缺失的原因。
-// 仅用于界面提示与二次确认；人工验证是兜底通道，不再以此隐藏按钮或拒绝保存。
+// 自动验收对人工验证的提示：只有页面可用性检查失败才提示不可用。
+// 仅用于界面提示与二次确认；人工验证是兜底通道，不以此隐藏按钮或拒绝保存。
 export function manualVerifyBlockReason(input: {
   kind: string;
   flows: AcceptanceFlow[];
   checks: VerificationCheck[];
   baseReport?: VerificationReport | null;
 }): string | null {
-  const { checks, flows, baseReport } = input;
+  const { checks } = input;
   const open = checks.find((c) => c.id === "open");
   if (!open || open.status === "running") return "页面尚未确认可打开";
   if (open.status === "failed" && !open.waived) return "页面无法正常打开";
   if (open.status !== "passed" && !(open.status === "failed" && open.waived)) return "页面尚未确认可打开";
-  const hardRunning = checks.some((c) => (c.kind === "generic" || c.kind === "infra") && c.status === "running");
-  if (hardRunning) return "基础运行检查尚未完成";
-  const hardFailed = checks.find((c) => (c.kind === "generic" || c.kind === "infra") && c.status === "failed" && !c.waived);
-  if (hardFailed) return `页面当前不可用：${hardFailed.title}`;
-  const flowById = new Map(flows.map((flow) => [flow.id, flow]));
-  const baseFailed = failedIdsAndFlows(baseReport);
-  const byFlowId = new Map<string, VerificationCheck>();
-  for (const check of checks) {
-    if (check.flowId) byFlowId.set(check.flowId, check);
-    if (check.kind === "flow" && check.id.startsWith("flow-")) byFlowId.set(check.id.slice(5), check);
-  }
-  // 修改/修复：原本就存在的流程必须完成且通过（基础版本已失败的除外），否则可能隐藏新增破坏
-  if (input.kind !== "generate") {
-    for (const flow of flows) {
-      if (flow.source !== "existing") continue;
-      if (baseFailed.flows.has(flow.id)) continue;
-      const check = byFlowId.get(flow.id);
-      if (!check || check.status === "running") return "正在等待已有功能回归检查完成";
-      if (check.status === "failed" && !check.waived) return `修改破坏了原有功能：${flow.title}`;
-      if (check.status === "skipped" && !check.waived) return `原有功能未能验证：${flow.title}`;
-    }
-  }
-  for (const check of checks) {
-    if (check.kind !== "flow") continue;
-    if (check.status !== "failed" && check.status !== "skipped") continue;
-    if (check.waived) continue;
-    const flowId = check.flowId ?? (check.id.startsWith("flow-") ? check.id.slice(5) : "");
-    const flow = flowById.get(flowId);
-    if (!flow) continue;
-    if (flow.source === "requested" || flow.source === "added") continue;
-    if (check.historical || baseFailed.flows.has(flowId) || baseFailed.ids.has(check.id)) continue;
-    if (input.kind === "generate" && flow.source === "core") continue;
-    return `修改引入了原有功能的新破坏：${flow.title}`;
-  }
+  const usability = usabilityFailure(checks);
+  if (usability) return `页面当前不可用：${usability.title}`;
+  const usabilityRunning = checks.some((c) => isUsabilityCheck(c) && c.status === "running");
+  if (usabilityRunning) return "基础可用性检查尚未完成";
   return null;
 }
 
@@ -833,7 +860,22 @@ export function sanitizeVerificationReport(value: unknown): VerificationReport |
       : undefined;
     const visual = item.visual === undefined ? undefined : sanitizeCheckVisual(item.visual);
     const blockedBy = typeof item.blockedBy === "string" && item.blockedBy.trim() ? item.blockedBy.trim().slice(0, 80) : undefined;
-    checks.push({
+    const flaky = item.flaky === true ? true : undefined;
+    const rawRecovery = item.recovery && typeof item.recovery === "object" ? (item.recovery as Record<string, unknown>) : null;
+    const recovery: RecoveryInfo | undefined = rawRecovery && typeof rawRecovery.attempted === "boolean"
+      ? {
+        attempted: rawRecovery.attempted,
+        applied: rawRecovery.applied === true,
+        ...(typeof rawRecovery.attempts === "number" && Number.isInteger(rawRecovery.attempts) && rawRecovery.attempts >= 0 && rawRecovery.attempts <= 10
+          ? { attempts: rawRecovery.attempts }
+          : {}),
+        ...(typeof rawRecovery.actions === "number" && Number.isInteger(rawRecovery.actions) && rawRecovery.actions >= 0 && rawRecovery.actions <= 20
+          ? { actions: rawRecovery.actions }
+          : {}),
+        ...(typeof rawRecovery.reason === "string" && rawRecovery.reason.trim() ? { reason: rawRecovery.reason.trim().slice(0, 160) } : {}),
+      }
+      : undefined;
+    const baseCheck: VerificationCheck = {
       id, title, kind, status,
       ...(criterion ? { criterion } : {}),
       ...(flowId ? { flowId } : {}),
@@ -846,7 +888,13 @@ export function sanitizeVerificationReport(value: unknown): VerificationReport |
       ...(visual ? { visual } : {}),
       ...(waived ? { waived } : {}),
       ...(blockedBy ? { blockedBy } : {}),
-    });
+      ...(flaky ? { flaky } : {}),
+      ...(recovery ? { recovery } : {}),
+    };
+    const issueKind = item.issueKind === "usability" || item.issueKind === "app" || item.issueKind === "flow" || item.issueKind === "flaky" || item.issueKind === "risk" || item.issueKind === "infra"
+      ? item.issueKind
+      : (status === "failed" && !waived ? issueKindForCheck(baseCheck) : undefined);
+    checks.push({ ...baseCheck, ...(issueKind ? { issueKind } : {}) });
   }
   const rawManual = source.manual && typeof source.manual === "object" ? (source.manual as Record<string, unknown>) : null;
   const manual: ManualVerification | undefined = rawManual
@@ -862,7 +910,7 @@ export function sanitizeVerificationReport(value: unknown): VerificationReport |
     : undefined;
   const incomplete = source.incomplete === true;
   const stopped = source.stopped === true;
-  const verdict = incomplete ? "blocked" : computeVerdict(checks, manual);
+  const verdict = computeVerdict(checks, manual);
   return {
     ok: verdict === "passed",
     verdict,
@@ -900,16 +948,16 @@ export function slimReportForClient(report: VerificationReport | null | undefine
   };
 }
 
-// 人工关闭某些失败项：保留原始失败信息，只在服务端写入 waived 并重算结论
+// 人工关闭某些失败/未执行项：保留原始记录，只在服务端写入 waived 并重算结论
 export function applyWaivers(report: VerificationReport, checkIds: string[], at = Date.now()): VerificationReport {
   const wanted = new Set(checkIds.filter((id) => typeof id === "string" && id));
   if (!wanted.size) return report;
   const checks = report.checks.map((check) => (
-    check.status === "failed" && wanted.has(check.id) && !check.waived
-      ? { ...check, waived: { at } }
+    (check.status === "failed" || check.status === "skipped") && wanted.has(check.id) && !check.waived
+      ? { ...check, waived: { at, note: "人工回归确认正常" } }
       : check
   ));
-  const verdict = report.incomplete ? "blocked" : computeVerdict(checks, report.manual);
+  const verdict = computeVerdict(checks, report.manual);
   return { ...report, checks, verdict, ok: verdict === "passed" };
 }
 

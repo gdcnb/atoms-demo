@@ -116,6 +116,37 @@ const regressionPage = `<!DOCTYPE html>
 <body><h1>modified</h1><p id="out">loading</p><button id="save">save</button></body></html>`;
 
 // 同一流程里两条断言都不满足：首轮验收要一次报全，修复第一项后第二轮只报剩下的一项
+// 运行时恢复场景：购物车内容初始隐藏，流程漏了点击“购物车”导航；恢复应只补这一步点击
+const recoverablePage = () => `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>recoverable</title></head>
+<body>
+<h1>商店</h1>
+<nav><button id="goCart">购物车</button></nav>
+<section id="home"><p>首页</p><button id="add">加入购物车</button></section>
+<section id="cart" hidden><p>购物车合计：0 元</p></section>
+<script>
+document.getElementById("goCart").onclick = () => {
+  document.getElementById("home").hidden = true;
+  document.getElementById("cart").hidden = false;
+};
+</script>
+</body></html>`;
+
+const recoverableBugPage = () => `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>recoverable-bug</title></head>
+<body>
+<h1>商店</h1>
+<nav><button id="goCart">购物车</button></nav>
+<section id="home"><p>首页</p><button id="add">加入购物车</button></section>
+<section id="cart" hidden><p>购物车合计：100 元</p></section>
+<script>
+document.getElementById("goCart").onclick = () => {
+  document.getElementById("home").hidden = true;
+  document.getElementById("cart").hidden = false;
+};
+</script>
+</body></html>`;
+
 const multiAssertPage = `<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>multi</title></head>
 <body><h1>v1</h1><p id="out">none</p></body></html>`;
@@ -459,6 +490,20 @@ http.createServer(async (req, res) => {
   const isRetry = allUser.includes("请修正后重新输出完整 HTML");
   res.writeHead(200, { "content-type": "text/event-stream" });
 
+  // 运行时观察-恢复：根据失败现场补充中间操作（只允许操作，不改断言）
+  if (system.includes("运行时恢复助手")) {
+    if (allUser.includes("cart-total") || allUser.includes("恢复验收应用") || allUser.includes("恢复真问题应用")) {
+      if (allUser.includes("当前恢复轮次：2")) {
+        return sse(res, JSON.stringify({ actions: [], reason: "已补充进入购物车的操作，仍不满足断言，可能是应用问题" }));
+      }
+      return sse(res, JSON.stringify({
+        actions: [{ act: "click", desc: "点击购物车导航", target: { role: "button", text: "购物车" } }],
+        reason: "当前还在首页，需要先点击购物车导航进入目标视图",
+      }));
+    }
+    return sse(res, JSON.stringify({ actions: [], reason: "当前页面已在预期视图/无法确认缺少什么操作" }));
+  }
+
   // 反馈条件编译：把用户反馈转成可核对条件（mock 场景映射到对应页面的可验证变化）
   if (system.includes("自动化验收条件编译工程师")) {
     if (allUser.includes("补充：按钮改蓝色")) {
@@ -727,6 +772,20 @@ http.createServer(async (req, res) => {
       const existing = new Set(obj.flows.map((f) => f.id));
       return { ...obj, flows: [...obj.flows, ...req.filter((f) => !existing.has(f.id))] };
     };
+    if (allUser.includes("恢复验收应用")) {
+      return sse(res, JSON.stringify(wrap({ flows: [{
+        id: "cart-total",
+        title: "购物车合计正确",
+        steps: [{ act: "expectText", contains: "购物车合计：0 元", desc: "看到购物车合计归零" }],
+      }], removed: [] })));
+    }
+    if (allUser.includes("恢复真问题应用")) {
+      return sse(res, JSON.stringify(wrap({ flows: [{
+        id: "cart-total",
+        title: "购物车合计归零",
+        steps: [{ act: "expectText", contains: "购物车合计：0 元", desc: "看到购物车合计归零" }],
+      }], removed: [] })));
+    }
     if (allUser.includes("渐进应用")) {
       return sse(res, JSON.stringify(wrap({ flows: [
         { id: "title", title: "标题显示", steps: [{ act: "expectText", contains: "v1" }] },
@@ -802,7 +861,8 @@ http.createServer(async (req, res) => {
   if (system.includes("SEARCH/REPLACE")) {
     if (allUser.includes("裁切转盘应用")) return sse(res, CLIPPED_WHEEL_PATCH);
     if (allUser.includes("渐进应用") || allUser.includes("升级应用") || allUser.includes("草稿应用") || allUser.includes("无改善应用")
-      || allUser.includes("直接视觉应用") || allUser.includes("基线满足应用") || allUser.includes("条件辨别应用") || allUser.includes("溢出断言应用")) return sse(res, BAD_PATCH);
+      || allUser.includes("直接视觉应用") || allUser.includes("基线满足应用") || allUser.includes("条件辨别应用") || allUser.includes("溢出断言应用")
+      || allUser.includes("失败人工兜底应用") || allUser.includes("白屏多轮修复应用") || allUser.includes("恢复真问题应用") || allUser.includes("恢复验收应用")) return sse(res, BAD_PATCH);
     if (allUser.includes("暂存应用")) return sse(res, BAD_PATCH);
     if (allUser.includes("多项断言应用")) {
       // 只从当前应用 HTML 判断，不要把尝试账本 diff 摘要里的旧代码当成当前页面
@@ -848,6 +908,10 @@ http.createServer(async (req, res) => {
     if (allUser.includes("持续加载应用")) return sse(res, stuckLoadingPage());
     if (allUser.includes("占位脚本应用")) return sse(res, placeholderFixedPage);
     if (allUser.includes("回归失败场景")) return sse(res, regressionPage);
+    if (allUser.includes("白屏多轮修复应用")) {
+      return sse(res, allUser.includes("【本次修复策略：换一种实现方式】") ? marked("升级已修复") : blankPage);
+    }
+    if (allUser.includes("失败人工兜底应用")) return sse(res, blankPage);
     const broken = brokenPage(allUser) ?? (allUser.includes("改坏交互") ? deadPage : null);
     return sse(res, broken ?? marked("fixed"));
   }
@@ -870,6 +934,7 @@ http.createServer(async (req, res) => {
     }
     if (allUser.includes("回归失败场景")) return sse(res, regressionPage);
     if (allUser.includes("改坏交互")) return sse(res, deadPage);
+    if (allUser.includes("失败人工兜底应用")) return sse(res, blankPage);
     return sse(res, marked("modified"));
   }
 
@@ -877,6 +942,10 @@ http.createServer(async (req, res) => {
   if (firstUser.includes("直接视觉应用") || firstUser.includes("基线满足应用") || firstUser.includes("条件辨别应用")) {
     return sse(res, noImprovePage("不对"));
   }
+  if (firstUser.includes("白屏多轮修复应用")) return sse(res, blankPage);
+  if (firstUser.includes("失败人工兜底应用")) return sse(res, marked("v1"));
+  if (firstUser.includes("恢复验收应用")) return sse(res, recoverablePage());
+  if (firstUser.includes("恢复真问题应用")) return sse(res, recoverableBugPage());
   if (firstUser.includes("溢出断言应用")) return sse(res, overflowPage(false));
   if (firstUser.includes("渐进应用")) return sse(res, progressivePage(["A"]));
   if (firstUser.includes("升级应用")) return sse(res, upgradePage("不对"));

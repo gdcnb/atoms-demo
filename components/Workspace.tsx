@@ -24,7 +24,7 @@ import type {
 } from "./workspace/types";
 import { cn } from "./workspace/utils";
 import { verifyCandidate } from "@/lib/verify/runner";
-import { conditionProgress, hasNewBreakage, hasRegressionFailure, type AcceptanceFlow, type VerificationCheck, type VerificationReport } from "@/lib/verify/spec";
+import type { VerificationCheck, VerificationReport } from "@/lib/verify/spec";
 
 type OnEvent = (event: string, data: Record<string, unknown>) => void;
 
@@ -275,6 +275,7 @@ export default function Workspace() {
   function checkFromProgress(p: {
     id: string; title: string; kind: VerificationCheck["kind"]; status: VerificationCheck["status"]; detail?: string;
     flowId?: string; code?: VerificationCheck["code"]; progress?: { passed: number; total: number }; blockedBy?: string;
+    flaky?: boolean; issueKind?: VerificationCheck["issueKind"]; recovery?: VerificationCheck["recovery"];
   }): VerificationCheck {
     return {
       id: p.id, title: p.title, kind: p.kind, status: p.status,
@@ -283,14 +284,17 @@ export default function Workspace() {
       ...(p.code ? { code: p.code } : {}),
       ...(p.progress ? { progress: p.progress } : {}),
       ...(p.blockedBy ? { blockedBy: p.blockedBy } : {}),
+      ...(p.flaky ? { flaky: true } : {}),
+      ...(p.issueKind ? { issueKind: p.issueKind } : {}),
+      ...(p.recovery ? { recovery: p.recovery } : {}),
     };
   }
 
   function manualHardWarning(checks: VerificationCheck[]): string | null {
     const openFailed = checks.find((c) => c.id === "open" && c.status === "failed" && !c.waived);
     if (openFailed) return "页面无法正常打开";
-    const hardFailed = checks.find((c) => (c.kind === "generic" || c.kind === "infra") && c.status === "failed" && !c.waived);
-    return hardFailed ? hardFailed.title : null;
+    const unusable = checks.find((c) => (c.id === "open" || c.id === "existing-data") && c.status === "failed" && !c.waived);
+    return unusable ? unusable.title : null;
   }
 
   function confirmManualHardWarning(checks: VerificationCheck[]) {
@@ -400,11 +404,10 @@ export default function Workspace() {
     }).catch(() => {});
   }
 
-  // 浏览器里验收候选：通过就保存版本，不通过就带具体失败修复后重验；
-  // 只有连续失败或验收器自身故障才结束，当前版本始终不动
+  // 浏览器里验收候选：自动验证只作为人工回归辅助。
+  // 页面可用时直接保存版本（失败项留给人工走查）；只有确认页面不可用时才尝试自动修复重试。
   async function resolveCandidate(initial: CandidatePayload): Promise<{ failure: string; reported: boolean }> {
     let candidate = initial;
-    let focusFlowIds: string[] = [];
     resumedCandidates.current.add(candidate.id);
     const rejectRun = async (runId: string, message: string, reported: boolean) => {
       await fetch(`/api/runs/${runId}/reject`, {
@@ -413,63 +416,6 @@ export default function Workspace() {
         body: JSON.stringify({ message }),
       }).catch(() => {});
       return { failure: message, reported };
-    };
-    // 修复链结束时定向验证可能只跑过重点流程；补一次完整验收并写回失败候选，
-    // 让人工复核/人工关闭基于全部流程结果（若恰好完整通过则直接保存版本）
-    const completeFailedReport = async (target: CandidatePayload, incomplete: VerificationReport): Promise<boolean> => {
-      if (!incomplete.incomplete || verifyAbort.current?.signal.aborted) return false;
-      activeCandidateRef.current = null;
-      const controller = new AbortController();
-      verifyAbort.current = controller;
-      setLiveVerification({ status: "running", progress: incomplete.checks, note: "正在补全完整验收报告…" });
-      try {
-        let abortReject: ((error: Error) => void) | null = null;
-        const aborted = new Promise<never>((_, reject) => { abortReject = reject; });
-        const onAbort = () => abortReject?.(new Error("已停止验收"));
-        controller.signal.addEventListener("abort", onAbort, { once: true });
-        let full: VerificationReport;
-        try {
-          full = await Promise.race([
-            verifyCandidate({
-              html: target.html,
-              flows: target.flows,
-              projectData: appData.current,
-              signal: controller.signal,
-              onStop: () => {
-                verifyAbort.current?.abort();
-                void cancelActiveRun(target.runId);
-              },
-            }),
-            aborted,
-          ]);
-        } finally {
-          controller.signal.removeEventListener("abort", onAbort);
-        }
-        if (controller.signal.aborted) return false;
-        setLiveVerification({
-          status: full.verdict === "passed" ? "passed" : full.verdict === "partial" ? "partial" : "failed",
-          progress: full.checks,
-          report: full,
-          ...(full.note ? { note: full.note } : {}),
-        });
-        if (full.ok) {
-          const res = await fetch(`/api/runs/${target.runId}/accept`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ candidateId: target.id, report: full }),
-          });
-          return res.ok || res.status === 409;
-        }
-        await fetch(`/api/runs/${target.runId}/report`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ candidateId: target.id, report: full }),
-        }).catch(() => {});
-      } catch {}
-      finally {
-        if (verifyAbort.current === controller) verifyAbort.current = null;
-      }
-      return false;
     };
 
     while (true) {
@@ -496,10 +442,24 @@ export default function Workspace() {
             html: candidate.html,
             flows: candidate.flows,
             projectData: appData.current,
-            focusFlowIds,
             signal: controller.signal,
             onStop: () => { void stop(); },
             onManualVerify: requestManualVerify,
+            onRecoverFlow: async ({ flow, failure, round }) => {
+              try {
+                const res = await fetch(`/api/runs/${candidate.runId}/recover`, {
+                  method: "POST",
+                  headers: { "content-type": "application/json" },
+                  body: JSON.stringify({ candidateId: candidate.id, flow, failure, round }),
+                });
+                if (!res.ok) return null;
+                const data = await res.json().catch(() => null);
+                if (!data || !Array.isArray(data.actions)) return null;
+                return { actions: data.actions, ...(typeof data.reason === "string" ? { reason: data.reason } : {}) };
+              } catch {
+                return null;
+              }
+            },
             onProgress: (p) => {
               const check = checkFromProgress(p);
               const index = progressChecks.findIndex((x) => x.id === check.id);
@@ -548,54 +508,38 @@ export default function Workspace() {
         ...(report.note ?? candidate.note ? { note: report.note ?? candidate.note } : {}),
       });
 
-      // 反馈条件模式：目标条件有可量化改善且没有新破坏时保存（即使仍有历史遗留项）；
-      // 没有条件/旧流程时保持原来的保存与回归门禁
-      const conditionFlows = candidate.flows.filter((flow) => flow.source === "requested");
-      const hasCondition = candidate.kind === "modify" && Boolean(candidate.conditionId) && conditionFlows.length > 0;
-      // 直接修改模式：有 conditionId 但没有 requested 条件流程（样式/视觉等无法自动核对）
-      const isDirect = candidate.kind === "modify" && Boolean(candidate.conditionId) && conditionFlows.length === 0;
-      let conditionImproved = false;
-      let conditionComplete = false;
-      let newBreakage = false;
-      if (hasCondition) {
-        const progress = conditionProgress(conditionFlows, report);
-        conditionImproved = progress.passed > (candidate.baselinePassed ?? 0);
-        conditionComplete = progress.complete;
-        newBreakage = hasNewBreakage(report, candidate.flows, candidate.baseReport ?? null);
-      } else if (isDirect) {
-        newBreakage = hasNewBreakage(report, candidate.flows, candidate.baseReport ?? null);
-      }
-      const regressionFailed = !hasCondition && !isDirect && report.verdict === "partial"
-        && (candidate.kind === "modify" || candidate.kind === "fix")
-        && hasRegressionFailure(report, candidate.flows);
-      const shouldSave = hasCondition
-        ? !report.incomplete && !newBreakage && (conditionComplete || conditionImproved)
-        : isDirect
-          ? !report.incomplete && !newBreakage
-          : report.verdict !== "blocked" && !regressionFailed;
-      if (shouldSave) {
+      // 页面可用（未因可用性被阻断）：无论流程/回归/条件结果如何都直接保存新版本。
+      let unusable = report.verdict === "blocked";
+      if (!unusable) {
         const res = await fetch(`/api/runs/${candidate.runId}/accept`, {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ candidateId: candidate.id, report }),
         });
-        if (res.ok || res.status === 409) return { failure: "", reported: false };
+        if (res.ok || res.status === 409) {
+          if (res.ok) {
+            const data = await res.json().catch(() => null);
+            const pending = typeof data?.pendingCount === "number"
+              ? data.pendingCount
+              : report.checks.filter((c) => !c.waived && (c.status === "failed" || (c.status === "skipped" && c.kind === "flow"))).length;
+            if (pending > 0 || report.incomplete) {
+              postOpenNoticeRef.current = `已生成新版本；自动验证发现 ${pending} 项待人工回归确认（不阻止使用新版本），请在右侧预览中手动走查`;
+            }
+          }
+          return { failure: "", reported: false };
+        }
         const data = await res.json().catch(() => null);
-        return rejectRun(candidate.runId, data?.error ?? "保存版本失败", false);
+        if (res.status === 422 && data?.unusable) unusable = true;
+        else return rejectRun(candidate.runId, data?.error ?? "保存版本失败", false);
       }
 
-      // 验收器自身没跑起来（例如缺少流程）不能靠“修应用”解决，直接结束本次任务
-      const infraOnly = report.checks.some((c) => c.kind === "infra" && c.status === "failed")
-        && report.checks.every((c) => c.kind === "infra" || c.status !== "failed");
-      if (infraOnly) {
-        const detail = report.checks.find((c) => c.kind === "infra" && c.status === "failed")?.detail;
-        return rejectRun(candidate.runId, `自动验收未能完成${detail ? `：${detail}` : ""}`, false);
-      }
+      if (!unusable) return rejectRun(candidate.runId, "保存版本失败", false);
 
+      // 只有确认页面不可用才进入有界自动修复重试
       setLiveVerification({
         status: "running",
         progress: report.checks,
-        note: `正在根据未通过的 ${report.checks.filter((c) => c.status === "failed").length} 项检查修复…`,
+        note: "页面确认不可用，正在尝试修复…",
       });
       repairWaitRef.current = { runId: candidate.runId, candidate, checks: report.checks };
       const res = await fetch(`/api/runs/${candidate.runId}/repair`, {
@@ -610,29 +554,15 @@ export default function Workspace() {
       if (!res.ok) {
         repairWaitRef.current = null;
         const data = await res.json().catch(() => null);
-        if (res.status === 422 && report.incomplete) {
-          const recovered = await completeFailedReport(candidate, report);
-          if (recovered) return { failure: "", reported: false };
-        }
         return { failure: data?.error ?? "自动修复失败", reported: res.status === 422 };
       }
-      const failedChecks = report.checks.filter((c) => c.status === "failed" && !c.waived);
-      focusFlowIds = failedChecks.length > 0 && failedChecks.every((c) => c.kind === "flow" && c.flowId)
-        ? Array.from(new Set(failedChecks.map((c) => c.flowId as string)))
-        : [];
       const next = await readRunStream(res, { appendSteps: false });
       if (await settleManualTakeover(candidate.id)) {
         repairWaitRef.current = null;
         return { failure: "", reported: false };
       }
       repairWaitRef.current = null;
-      if (next.failure) {
-        if (report.incomplete) {
-          const recovered = await completeFailedReport(candidate, report);
-          if (recovered) return { failure: "", reported: false };
-        }
-        return { failure: next.failure, reported: true };
-      }
+      if (next.failure) return { failure: next.failure, reported: true };
       if (!next.candidate) return rejectRun(candidate.runId, "修复没有产出新的候选版本", false);
       candidate = next.candidate;
       activeCandidateRef.current = candidate;
@@ -809,7 +739,7 @@ export default function Workspace() {
         refresh();
         return "已停止生成";
       }
-      if (!res.ok || !prep?.conditionId || !Array.isArray(prep.flows)) {
+      if (!res.ok || !prep?.conditionId) {
         const message = prep?.error || "无法确认当前版本的问题，请补充更具体的信息";
         await open(id);
         setNotice(message);
@@ -819,146 +749,10 @@ export default function Workspace() {
       }
       activeRunIdRef.current = prep.runId;
       setRunId(prep.runId);
-      // 复用同一个 run：不重复写入用户消息
-      const startModify = async () => {
-        setLiveVerification(null);
-        verifyAbort.current = null;
-        return run(id, { kind: "modify", prompt: text, continueRunId: prep.runId, conditionId: prep.conditionId }, undefined, { userText: text });
-      };
-      if (prep.mode === "direct" || prep.flows.length === 0) {
-        return await startModify();
-      }
-      let flows = prep.flows as AcceptanceFlow[];
-      let retried = false;
-      for (let round = 0; round < 2; round++) {
-        const roundController = new AbortController();
-        verifyAbort.current = roundController;
-        setLiveVerification({ status: "running", progress: [], note: "正在确认当前版本是否确实存在问题…" });
-        let abortReject: ((error: Error) => void) | null = null;
-        const aborted = new Promise<never>((_, reject) => { abortReject = reject; });
-        const onAbort = () => abortReject?.(new Error("已停止验收"));
-        roundController.signal.addEventListener("abort", onAbort, { once: true });
-        let baseline: VerificationReport;
-        try {
-          baseline = await Promise.race([
-            verifyCandidate({
-              html: prep.checkHtml,
-              flows,
-              projectData: appData.current,
-              focusFlowIds: flows.map((flow) => flow.id),
-              conditionOnly: true,
-              signal: roundController.signal,
-              onStop: () => {
-                verifyAbort.current?.abort();
-                void cancelActiveRun(prep.runId);
-              },
-              onProgress: (p) => {
-                const check = checkFromProgress(p);
-                setLiveVerification((prev) => {
-                  if (!prev) return { status: "running", progress: [check], note: "正在确认当前版本是否确实存在问题…" };
-                  const index = prev.progress.findIndex((x) => x.id === check.id);
-                  const progress = index >= 0 ? prev.progress.map((x, i) => (i === index ? check : x)) : [...prev.progress, check];
-                  return { ...prev, progress, note: "正在确认当前版本是否确实存在问题…" };
-                });
-              },
-            }),
-            aborted,
-          ]);
-        } catch (e) {
-          roundController.signal.removeEventListener("abort", onAbort);
-          if (roundController.signal.aborted) {
-            await cancelActiveRun(prep.runId);
-            await open(id);
-            setBusy(false);
-            refresh();
-            return "已停止生成";
-          }
-          // 自动核对自身异常时也不能把修改卡死：转成直接修改继续
-          const reason = e instanceof Error ? e.message : "确认当前版本问题失败";
-          const fallback = await fetch(`/api/runs/${prep.runId}/condition`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ conditionId: prep.conditionId, fallbackDirect: true, reason }),
-          }).then((r) => r.json()).catch(() => null);
-          if (fallback?.direct) return await startModify();
-          await open(id);
-          setNotice(reason);
-          setBusy(false);
-          refresh();
-          return reason;
-        } finally {
-          roundController.signal.removeEventListener("abort", onAbort);
-        }
-        if (roundController.signal.aborted) {
-          await cancelActiveRun(prep.runId);
-          await open(id);
-          setBusy(false);
-          refresh();
-          return "已停止生成";
-        }
-        setLiveVerification({
-          status: baseline.verdict === "blocked" ? "failed" : "partial",
-          progress: baseline.checks,
-          report: baseline,
-          note: "正在确认当前版本是否确实存在问题…",
-        });
-        let confirm: Response;
-        let confirmed: Record<string, unknown> | null;
-        try {
-          confirm = await fetch(`/api/runs/${prep.runId}/condition`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ conditionId: prep.conditionId, report: baseline, retried }),
-          });
-          confirmed = await confirm.json().catch(() => null);
-        } catch {
-          if (roundController.signal.aborted) {
-            await cancelActiveRun(prep.runId);
-            await open(id);
-            setBusy(false);
-            refresh();
-            return "已停止生成";
-          }
-          const message = "确认当前版本问题失败";
-          await open(id);
-          setNotice(message);
-          setBusy(false);
-          refresh();
-          return message;
-        }
-        if (roundController.signal.aborted) {
-          await cancelActiveRun(prep.runId);
-          await open(id);
-          setBusy(false);
-          refresh();
-          return "已停止生成";
-        }
-        if (confirm.ok && confirmed?.proceed) {
-          const progress = confirmed.progress as { passed: number; total: number } | undefined;
-          setSteps([{ title: `当前版本确实存在问题（${progress?.passed ?? 0}/${progress?.total ?? "?"} 项满足），开始修改`, status: "running" }]);
-          return await startModify();
-        }
-        if (confirmed?.direct) {
-          return await startModify();
-        }
-        if (confirmed?.retryBaseline && Array.isArray(confirmed.flows) && confirmed.flows.length) {
-          flows = confirmed.flows as AcceptanceFlow[];
-          retried = true;
-          continue;
-        }
-        const message = String(confirmed?.error || confirmed?.message || "当前版本无法确认这条反馈，请补充更具体的信息或人工确认");
-        await open(id);
-        setNotice(message);
-        setBusy(false);
-        refresh();
-        return message;
-      }
-      const message = "当前版本无法确认这条反馈，请重试";
-      await open(id);
-      setNotice(message);
-      setBusy(false);
-      refresh();
-      return message;
+      // 复用同一个 run：不重复写入用户消息；自动验证只作为修改后的辅助核对，不再先跑条件基线
+      setLiveVerification(null);
+      verifyAbort.current = null;
+      return await run(id, { kind: "modify", prompt: text, continueRunId: prep.runId, conditionId: prep.conditionId }, undefined, { userText: text });
     } catch (e) {
       if (controller.signal.aborted) {
         await open(id);
@@ -966,7 +760,7 @@ export default function Workspace() {
         refresh();
         return "已停止生成";
       }
-      const message = e instanceof Error ? e.message : "确认当前版本问题失败";
+      const message = e instanceof Error ? e.message : "修改失败";
       await open(id);
       setNotice(message);
       setBusy(false);
@@ -1099,7 +893,7 @@ export default function Workspace() {
   // 人工关闭误报项：已保存版本只更新验收报告；尚未保存的候选尝试保存，仍有阻断项则记录关闭进度
   async function waiveCheck(context: { runId?: string; versionId?: string }, check: VerificationCheck) {
     if (!detail) return;
-    if ((check.kind === "generic" || check.kind === "infra") && !window.confirm("这是页面打开/运行等硬检查。手动关闭后会把未自动通过的版本设为可用，确定继续吗？")) {
+    if ((check.id === "open" || check.id === "existing-data") && !window.confirm("这是页面打开/可用性检查。手动关闭后会把该版本视为人工确认可用，确定继续吗？")) {
       return;
     }
     setWaivingCheckId(check.id);
@@ -1134,6 +928,37 @@ export default function Workspace() {
       }
     } catch {
       setNotice("操作失败，请稍后重试");
+    } finally {
+      setWaivingCheckId(null);
+    }
+  }
+
+  // 待人工回归项一键确认正常：复用已保存版本的 waive 机制，不改版本 HTML
+  async function confirmAllIssues(versionId: string) {
+    if (!detail) return;
+    const version = detail.versions.find((v) => v.id === versionId) ?? detail.versions.at(-1);
+    if (!version) return;
+    const checks = version.verification?.checks ?? [];
+    const pending = checks.filter((c) => !c.waived && (c.status === "failed" || (c.status === "skipped" && c.kind === "flow")));
+    if (!pending.length) return;
+    const hasUsability = pending.some((c) => c.id === "open" || c.id === "existing-data");
+    if (hasUsability && !window.confirm("其中包含页面打开/可用性检查。确认手动走查过页面并关闭这些项吗？")) return;
+    setWaivingCheckId("__all__");
+    try {
+      const res = await fetch(`/api/projects/${detail.project.id}/versions/${versionId}/waive`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ checkIds: pending.map((c) => c.id) }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setNotice(data?.error ?? "确认失败");
+        return;
+      }
+      await open(detail.project.id);
+      setNotice("已确认待人工回归项正常");
+    } catch {
+      setNotice("确认失败，请稍后重试");
     } finally {
       setWaivingCheckId(null);
     }
@@ -1566,6 +1391,7 @@ export default function Workspace() {
               verifying={liveVerification}
               onFixIssues={versions.length > 0 ? fixIssues : undefined}
               onWaiveCheck={current ? (check) => waiveCheck({ versionId: current.id }, check) : undefined}
+              onConfirmAllIssues={current ? () => confirmAllIssues(current.id) : undefined}
               waivingCheckId={waivingCheckId}
               onStopVerification={busy ? stop : undefined}
               onStartManualVerify={startManualVerify}

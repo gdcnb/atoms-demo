@@ -6,13 +6,18 @@ import {
   MAX_FLOWS,
   MAX_STEPS,
   cssSelectorIssues,
+  describeStep,
   extractJsonObjects,
+  flowLintWarnings,
+  isAssertionStep,
   normalizeFlows,
+  normalizeStep,
   parseCompileOutput,
   parseReviewOutput,
   type AcceptanceFlow,
   type CompileResult,
   type RemovedFlow,
+  type VerifyStep,
 } from "../verify/spec";
 import type { PlanStep } from "./plan";
 
@@ -124,7 +129,7 @@ export type CompileInput = {
   onStep?: (text: string) => void;
 };
 
-async function callModel(messages: ChatMessage[], input: CompileInput): Promise<string> {
+async function callModel(messages: ChatMessage[], input: { ownerId: string; ip: string; runId: string; signal?: AbortSignal }): Promise<string> {
   if (input.signal?.aborted) throw new Error("已停止生成");
   assertRunBudget(input.runId);
   const usageId = reserveCall(input.ownerId, input.ip, input.runId);
@@ -183,7 +188,10 @@ export async function compileAcceptance(input: CompileInput): Promise<CompileRes
         return { ...flow, source };
       });
       const selectorIssues = cssSelectorIssues(flows, input.html);
-      if (!selectorIssues.length) return { flows, removed: parsed.removed, compiled: true };
+      if (!selectorIssues.length) {
+        const warnings = flowLintWarnings(flows, input.html);
+        return { flows, removed: parsed.removed, compiled: true, ...(warnings.length ? { warnings } : {}) };
+      }
       lastError = `验收流程的定位器在页面中不存在：${selectorIssues.slice(0, 3).join("；")}`;
       if (attempt === 0) {
         messages.push(
@@ -194,7 +202,8 @@ export async function compileAcceptance(input: CompileInput): Promise<CompileRes
       }
       // 重试后仍编造定位器（例如页面本来就是空白/残缺）：保留流程交给验收暴露问题，
       // 通用检查与失败快照仍会拦截；不在这里直接判生成失败
-      return { flows, removed: parsed.removed, compiled: true };
+      const warnings = flowLintWarnings(flows, input.html);
+      return { flows, removed: parsed.removed, compiled: true, ...(warnings.length ? { warnings } : {}) };
     }
     lastError = parsed.error;
     if (attempt === 0) {
@@ -206,7 +215,7 @@ export async function compileAcceptance(input: CompileInput): Promise<CompileRes
   }
 
   // 修改/修复已有流程时，编译失败退回旧流程（定位器可能不准，但检查标准不降级）；
-  // 首次生成没有旧流程可退，必须报错，不能用“没有可执行流程”的候选冒充通过
+  // 首次生成没有旧流程可退时也返回空流程：自动验证只是辅助，不能因此丢弃可用页面或阻止生成版本。
   if (previous.length) {
     return {
       flows: previous.map((flow) => ({
@@ -222,7 +231,12 @@ export async function compileAcceptance(input: CompileInput): Promise<CompileRes
       note: `验收流程未能按新页面更新（${lastError.slice(0, 160)}），沿用上一版检查`,
     };
   }
-  throw new Error(`验收流程生成失败：${lastError || "模型输出不合格"}`);
+  return {
+    flows: [],
+    removed: [],
+    compiled: false,
+    note: `验收流程未生成（${lastError.slice(0, 160)}），自动验证未完成，请以人工走查为准`,
+  };
 }
 
 const REVIEW_SYSTEM = `你是自动化验收流程修正工程师。应用刚在验收中失败。失败可能是验收流程漏了操作，也可能是应用真的没有实现功能。
@@ -313,6 +327,121 @@ export function removedFlowSummary(removed: RemovedFlow[]) {
   return removed.length
     ? `已替换 ${removed.length} 项旧检查：${removed.map((r) => `${r.id}（${r.reason}）`).join("、")}`
     : "";
+}
+
+const RECOVER_SYSTEM = `你是自动化验收流程的运行时恢复助手。验收流程在真实页面上执行时某一步失败了，可能是流程漏了进入视图、关闭浮层、滚动等中间操作；也可能是应用本身确实有问题。
+
+你只能补充“中间操作”，不能修改、删除或新增任何断言，不能放宽预期结果。允许的操作步骤只有：
+- {"act":"click","desc":"点击购物车导航","target":{...}}
+- {"act":"fill","desc":"输入内容","target":{...},"value":"..."}
+- {"act":"select","desc":"选择选项","target":{...},"value":"..."}
+- {"act":"press","desc":"按回车","key":"Enter","target":{...}}（target 可省略）
+- {"act":"reload","desc":"刷新页面"}
+
+定位器 target 至少给一个字段，优先用页面可见控件名称：
+{"text":"按钮或导航文字","role":"button|link|textbox|combobox|tab|heading","placeholder":"占位文字","label":"标签文字","css":"简单 CSS 选择器","nth":0}
+
+判断规则：
+1. 先看“当前页面可见状态”，判断页面是否已经处于失败步骤/后续断言要求的视图或状态。
+2. 如果页面还在首页/其他视图、被弹层遮挡、或缺少进入目标视图的前置点击，可以返回 1–3 个插入到失败步骤之前的操作。
+3. 如果已经处于预期视图但仍不满足断言，或者应用缺少对应功能，返回空 actions，说明无法通过补操作恢复。
+4. 每个步骤必须带 desc（给用户看的中文短句，不出现 #id、.class 或选择器）。
+
+只输出 JSON，不要解释、不要代码块标记：
+{"actions":[...],"reason":"简短中文说明"}
+如果不需要/无法补充操作：{"actions":[],"reason":"当前页面已在预期视图/无法确认缺少什么操作"}`;
+
+export type RecoverySuggestion = { actions: VerifyStep[]; reason?: string };
+
+function parseRecoveryActions(raw: string): { actions: VerifyStep[]; reason?: string } | { error: string } {
+  const objects = extractJsonObjects(raw);
+  if (!objects.length) return { error: "输出不是合法 JSON" };
+  let lastError = "输出不是合法的恢复 JSON";
+  for (const parsed of objects) {
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+    const source = parsed as Record<string, unknown>;
+    if (!Array.isArray(source.actions)) { lastError = "缺少 actions 数组"; continue; }
+    if (source.actions.length > 3) { lastError = "最多只能补充 3 个中间操作步骤"; continue; }
+    const actions: VerifyStep[] = [];
+    let invalid: string | null = null;
+    for (const item of source.actions) {
+      const step = normalizeStep(item);
+      if (!step) { invalid = "存在格式不正确的操作步骤"; break; }
+      if (isAssertionStep(step)) { invalid = "不能补充或修改断言步骤"; break; }
+      if (step.act !== "click" && step.act !== "fill" && step.act !== "select" && step.act !== "press" && step.act !== "reload") {
+        invalid = `不支持的恢复操作：${step.act}`;
+        break;
+      }
+      actions.push(step);
+    }
+    if (invalid) { lastError = invalid; continue; }
+    const reason = typeof source.reason === "string" && source.reason.trim() ? source.reason.trim().slice(0, 160) : undefined;
+    return { actions, ...(reason ? { reason } : {}) };
+  }
+  return { error: lastError };
+}
+
+// 运行时观察-恢复：只根据失败现场和当前页面状态生成“插入到失败步骤之前”的少量操作。
+// 断言完全冻结；如果当前页面已在预期视图或无法判断，返回空 actions 交给人工回归。
+export async function suggestRecoveryActions(input: {
+  flow: AcceptanceFlow;
+  failedStepIndex: number;
+  failureDetail?: string;
+  failureCode?: string;
+  pageState?: unknown;
+  html: string;
+  ownerId: string;
+  ip: string;
+  runId: string;
+  signal?: AbortSignal;
+  round?: number;
+}): Promise<RecoverySuggestion> {
+  const safeIndex = Math.max(0, Math.min(input.flow.steps.length - 1, Math.floor(input.failedStepIndex)));
+  const failedStep = input.flow.steps[safeIndex];
+  const lines = input.flow.steps.map((step, index) => `${index + 1}. ${index === safeIndex ? "【失败步骤】" : ""}${step.desc || describeStep(step)}`).join("\n");
+  const messages: ChatMessage[] = [
+    { role: "system", content: RECOVER_SYSTEM },
+    {
+      role: "user",
+      content: `验收流程：${input.flow.title}（${input.flow.id}）
+${lines}
+
+失败步骤：第 ${safeIndex + 1} 步「${failedStep?.desc || describeStep(failedStep)}」
+失败类型：${input.failureCode || "unknown"}
+失败原因：${input.failureDetail || "页面没有达到预期"}
+当前恢复轮次：${(input.round ?? 0) + 1}
+
+当前页面可见状态（标题、可见文字摘要、可见控件、弹窗、加载态、报错）：
+${JSON.stringify(input.pageState ?? {}, null, 2)}
+
+当前候选完整 HTML（用于核对真实元素/文案，可能截断）：
+${compactHtml(input.html).slice(0, 60_000)}
+
+只输出 JSON。`,
+    },
+  ];
+  let lastError = "";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let raw = "";
+    try {
+      raw = await callModel(messages, input);
+    } catch (error) {
+      if (input.signal?.aborted || (error instanceof Error && error.message === "已停止生成")) throw error;
+      lastError = error instanceof Error ? error.message : "模型调用失败";
+      if (attempt === 0) continue;
+      break;
+    }
+    const parsed = parseRecoveryActions(raw);
+    if ("actions" in parsed) return parsed;
+    lastError = parsed.error;
+    if (attempt === 0) {
+      messages.push(
+        { role: "assistant", content: raw.slice(0, 2000) },
+        { role: "user", content: `输出不合格：${parsed.error}。只能输出 {"actions":[...],"reason":"..."}，actions 只能是 click/fill/select/press/reload 且最多 3 个，不能包含任何 expect 断言；无需补充时输出空数组。` },
+      );
+    }
+  }
+  return { actions: [], reason: `无法生成恢复操作（${lastError.slice(0, 80)}）` };
 }
 
 

@@ -385,12 +385,12 @@ export function saveVersion(
   const summary = options.manualPending ? `${baseSummary}（人工验证中）` : baseSummary;
   const passed = options.checks?.report.checks.filter((c) => c.status === "passed").length ?? 0;
   const waived = options.checks?.report.checks.filter((c) => (c.status === "failed" || c.status === "skipped") && c.waived).length ?? 0;
-  const failed = options.checks?.report.checks.filter((c) => c.status === "failed" && !c.waived).length ?? 0;
+  const pending = options.checks?.report.checks.filter((c) => !c.waived && (c.status === "failed" || (c.status === "skipped" && c.kind === "flow"))).length ?? 0;
   const verifiedText = options.manualPending
     ? "已进入人工验证：自动验收尚未完成，请在预览中手动走查后确认正常或继续修改。"
     : options.checks
       ? options.checks.report.verdict === "partial"
-        ? `已通过 ${passed + waived} 项验收，${failed} 项待处理，可继续试用并让 AI 定向修复。`
+        ? `自动验证通过 ${passed + waived} 项，另有 ${pending} 项待人工回归确认（不阻止使用新版本），请在预览中手动走查。`
         : waived > 0
           ? passed > 0
             ? `已通过 ${passed} 项自动验收，人工确认 ${waived} 项。`

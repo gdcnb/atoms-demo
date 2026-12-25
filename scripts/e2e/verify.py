@@ -5,31 +5,39 @@ import time
 from common import BASE, create_project, detail_of, main, mock_requests, scenario, wait_project
 
 def scenario_dead_button(browser):
-    """场景一：死按钮应用 —— 静态检查通过但核心操作没反应，连续修复失败时不产生版本"""
+    """场景一：死按钮应用 —— 页面可用但核心流程失败：照常保存新版本，失败项留给用户人工回归"""
     ctx = browser.new_context(viewport={"width": 1440, "height": 900})
     page = ctx.new_page()
     try:
         pid = create_project(page, "验收失败应用")
         page.goto("about:blank")
         page.goto(BASE + "/#" + pid)
+        before = len(mock_requests())
         page.get_by_role("button", name="直接生成").click()
-        page.get_by_text("自动验收连续 3 次未通过").first.wait_for(timeout=90000)
-        d = detail_of(page, pid)
-        assert d["versions"] == [], d["versions"]
-        assert d["project"]["current_version_id"] is None
-        failed_run = [r for r in d["runs"] if r["kind"] == "generate"][-1]
-        assert failed_run["status"] == "failed", failed_run
-        assert "保存记录并在刷新后保留" in failed_run["error"], failed_run["error"]
-        assert "没有看到文字「saved」" in failed_run["error"], failed_run["error"]
-        assert failed_run["verification"]["ok"] is False
-        assert any(c["id"] == "flow-save" and c["status"] == "failed" for c in failed_run["verification"]["checks"])
-        print("1. dead button caught by acceptance flow; no version after 2 failed attempts")
+        d = wait_project(
+            page, pid,
+            lambda x: len(x["versions"]) == 1 and all(r["status"] != "running" for r in x["runs"]) and x.get("pendingCandidate") is None,
+            timeout=90000,
+        )
+        v1 = d["versions"][0]
+        assert v1["verification"]["verdict"] == "partial", v1["verification"]
+        assert v1["verification"]["ok"] is False
+        flow_check = [c for c in v1["verification"]["checks"] if c["id"] == "flow-save"][0]
+        assert flow_check["status"] == "failed" and flow_check["code"] == "assertion", flow_check
+        assert "没有看到文字「saved」" in flow_check["detail"], flow_check["detail"]
+        assert flow_check.get("issueKind") == "app", flow_check
+        run = [r for r in d["runs"] if r["kind"] == "generate"][-1]
+        assert run["status"] == "succeeded" and run["error"] is None, run
+        reqs = mock_requests()[before:]
+        assert not any("运行时错误或验收失败" in json.dumps(r, ensure_ascii=False) for r in reqs), "流程失败不应触发自动改应用"
+        page.locator('[data-manual-regression="1"]').wait_for(timeout=5000)
+        page.locator('[data-check-status="failed"]').filter(has_text="保存记录并在刷新后保留").first.wait_for(timeout=5000)
+        print("1. dead button detected as pending manual-regression issue; usable version still saved without app repair")
     finally:
         ctx.close()
 
-
 def scenario_broken_modification(browser):
-    """场景二：改坏交互 —— 修改后的候选连续验收失败，当前版本保持上一个可用版本"""
+    """场景二：改坏交互 —— 回归流程失败仍保存新版本并标为待人工回归，不自动丢弃"""
     ctx = browser.new_context(viewport={"width": 1440, "height": 900})
     page = ctx.new_page()
     try:
@@ -41,22 +49,29 @@ def scenario_broken_modification(browser):
         frame.locator("h1").filter(has_text="v1").wait_for(timeout=20000)
         before = detail_of(page, pid)
         assert [v["seq"] for v in before["versions"]] == [1]
-        current_before = before["project"]["current_version_id"]
+        before_reqs = len(mock_requests())
         page.get_by_placeholder("描述要修改的地方").fill("改坏交互")
         page.get_by_role("button", name="发送").click()
-        page.get_by_text("自动验收连续 3 次未通过").first.wait_for(timeout=90000)
-        after = detail_of(page, pid)
-        assert [v["seq"] for v in after["versions"]] == [1], after["versions"]
-        assert after["project"]["current_version_id"] == current_before
-        assert frame.locator("h1").inner_text() == "v1"
-        failed_run = [r for r in after["runs"] if r["kind"] == "modify"][-1]
-        assert failed_run["status"] == "failed"
-        assert "自动验收未通过" in failed_run["error"]
-        page.get_by_role("status", name="自动验收").filter(has_text="保存记录并在刷新后保留").first.wait_for(timeout=5000)
-        print("2. broken modification rejected; previous usable version stays current")
+        after = wait_project(
+            page, pid,
+            lambda x: len(x["versions"]) == 2 and all(r["status"] != "running" for r in x["runs"]) and x.get("pendingCandidate") is None,
+            timeout=90000,
+        )
+        assert [v["seq"] for v in after["versions"]] == [1, 2], after["versions"]
+        v2 = after["versions"][1]
+        assert after["project"]["current_version_id"] == v2["id"]
+        assert v2["verification"]["verdict"] == "partial", v2["verification"]
+        checks = {c["id"]: c for c in v2["verification"]["checks"]}
+        assert checks["flow-save"]["status"] == "failed", checks["flow-save"]
+        modify_run = [r for r in after["runs"] if r["kind"] == "modify"][-1]
+        assert modify_run["status"] == "succeeded" and modify_run["error"] is None, modify_run
+        reqs = mock_requests()[before_reqs:]
+        assert not any("运行时错误或验收失败" in json.dumps(r, ensure_ascii=False) for r in reqs), "回归失败不应触发自动修复"
+        page.locator('[data-manual-regression="1"]').wait_for(timeout=5000)
+        page.locator('[data-check-status="failed"]').filter(has_text="保存记录并在刷新后保留").first.wait_for(timeout=5000)
+        print("2. broken modification still saved new version as partial with manual-regression issues")
     finally:
         ctx.close()
-
 
 def scenario_reload_resume(browser):
     """场景三：页面刷新后继续验收，不丢待验收的候选"""
@@ -83,7 +98,7 @@ def scenario_reload_resume(browser):
 
 
 def scenario_blank_page(browser):
-    """场景四：白屏应用 —— 打开检查就失败，不进入版本"""
+    """场景四：白屏应用 —— 可用性检查连续失败仍拦截；人工关闭需二次确认，关闭后可保存并保留未执行流程占位"""
     ctx = browser.new_context(viewport={"width": 1440, "height": 900})
     page = ctx.new_page()
     try:
@@ -91,11 +106,15 @@ def scenario_blank_page(browser):
         page.goto("about:blank")
         page.goto(BASE + "/#" + pid)
         page.get_by_role("button", name="直接生成").click()
-        page.get_by_text("自动验收连续 3 次未通过").first.wait_for(timeout=90000)
-        d = detail_of(page, pid)
+        d = wait_project(
+            page, pid,
+            lambda x: any(r["kind"] == "generate" and r["status"] == "failed" for r in x["runs"])
+            and all(r["status"] != "running" for r in x["runs"]) and x.get("pendingCandidate") is None,
+            timeout=150000,
+        )
         assert d["versions"] == [], d["versions"]
         failed = [r for r in d["runs"] if r["kind"] == "generate"][-1]
-        assert "打开后没有任何可见内容" in failed["error"], failed["error"]
+        assert "页面确认不可用" in failed["error"] and "打开后没有任何可见内容" in failed["error"], failed["error"]
 
         # 硬检查（打开页面）失败时也有失败现场快照与整页红框；人工关闭必须二次确认
         open_check = [c for c in failed["verification"]["checks"] if c["id"] == "open"][0]
@@ -117,20 +136,22 @@ def scenario_blank_page(browser):
             close_btn.click()
         resp = resp_info.value
         body = resp.json()
-        assert resp.status == 200 and body["saved"] is False, body
-        page.get_by_text("已记录人工关闭，仍有未通过项").first.wait_for(timeout=5000)
+        assert resp.status == 200 and body["saved"] is True, body
+        page.get_by_text("已人工关闭该项并保存版本 1").first.wait_for(timeout=5000)
         d_hard = detail_of(page, pid)
-        assert d_hard["versions"] == [], d_hard["versions"]
-        open_check = [c for c in d_hard["runs"][-1]["verification"]["checks"] if c["id"] == "open"][0]
+        assert [v["seq"] for v in d_hard["versions"]] == [1], d_hard["versions"]
+        version = d_hard["versions"][0]
+        assert version["verification"]["verdict"] == "partial", version["verification"]
+        open_check = [c for c in version["verification"]["checks"] if c["id"] == "open"][0]
         assert open_check.get("waived", {}).get("at"), open_check
-        assert page.get_by_text("人工关闭").count() >= 1
-        print("4. blank page rejected by generic open check; hard-check waiver requires confirmation and keeps other blockers")
+        skipped = [c for c in version["verification"]["checks"] if c["kind"] == "flow" and c["status"] == "skipped"]
+        assert skipped and all(c.get("detail") == "页面打开失败，未执行" for c in skipped), skipped
+        print("4. blank page blocked by confirmed usability check; confirmed waiver saved version with skipped flow placeholders")
     finally:
         ctx.close()
 
-
 def scenario_reload_data_loss(browser):
-    """场景五：刷新丢数据 —— 操作生效但刷新后数据没了，验收流程失败"""
+    """场景五：刷新丢数据 —— 页面可打开但流程失败：保存新版本，失败项待人工回归"""
     ctx = browser.new_context(viewport={"width": 1440, "height": 900})
     page = ctx.new_page()
     try:
@@ -138,18 +159,23 @@ def scenario_reload_data_loss(browser):
         page.goto("about:blank")
         page.goto(BASE + "/#" + pid)
         page.get_by_role("button", name="直接生成").click()
-        page.get_by_text("自动验收连续 3 次未通过").first.wait_for(timeout=90000)
-        d = detail_of(page, pid)
-        assert d["versions"] == [], d["versions"]
-        failed = [r for r in d["runs"] if r["kind"] == "generate"][-1]
-        assert "没有看到文字「loaded」" in failed["error"], failed["error"]
-        print("5. data loss after reload rejected by flow reload check")
+        d = wait_project(
+            page, pid,
+            lambda x: len(x["versions"]) == 1 and all(r["status"] != "running" for r in x["runs"]) and x.get("pendingCandidate") is None,
+            timeout=90000,
+        )
+        v1 = d["versions"][0]
+        assert v1["verification"]["verdict"] == "partial", v1["verification"]
+        check = [c for c in v1["verification"]["checks"] if c["id"] == "flow-save"][0]
+        assert check["status"] == "failed" and "没有看到文字「loaded」" in check["detail"], check
+        run = [r for r in d["runs"] if r["kind"] == "generate"][-1]
+        assert run["status"] == "succeeded", run
+        print("5. data loss after reload recorded as pending manual-regression issue while version saved")
     finally:
         ctx.close()
 
-
 def scenario_crash_with_saved_data(browser):
-    """场景六：有旧数据就崩 —— 空数据打开正常，写入后刷新崩溃，同样拦下"""
+    """场景六：有旧数据就崩 —— 首次打开可用，写入后刷新崩溃：保存版本并保留 app-error 待人工回归"""
     ctx = browser.new_context(viewport={"width": 1440, "height": 900})
     page = ctx.new_page()
     try:
@@ -157,15 +183,19 @@ def scenario_crash_with_saved_data(browser):
         page.goto("about:blank")
         page.goto(BASE + "/#" + pid)
         page.get_by_role("button", name="直接生成").click()
-        page.get_by_text("自动验收连续 3 次未通过").first.wait_for(timeout=90000)
-        d = detail_of(page, pid)
-        assert d["versions"] == [], d["versions"]
-        failed = [r for r in d["runs"] if r["kind"] == "generate"][-1]
-        assert "刷新页面" in failed["error"] or "打开后" in failed["error"], failed["error"]
-        print("6. app that crashes with saved data rejected by reload check")
+        d = wait_project(
+            page, pid,
+            lambda x: len(x["versions"]) == 1 and all(r["status"] != "running" for r in x["runs"]) and x.get("pendingCandidate") is None,
+            timeout=90000,
+        )
+        v1 = d["versions"][0]
+        assert v1["verification"]["verdict"] == "partial", v1["verification"]
+        check = [c for c in v1["verification"]["checks"] if c["id"] == "flow-save"][0]
+        assert check["status"] == "failed" and check.get("code") == "app-error", check
+        assert "刷新页面" in check["detail"] or "打开时脚本报错" in check["detail"], check["detail"]
+        print("6. crash with saved data kept as app-error issue on saved version for manual regression")
     finally:
         ctx.close()
-
 
 def scenario_wrong_locator_rebind(browser):
     """场景七：验收流程定位器写错 —— 先重绑流程，不为了迎合错误测试去改应用"""
@@ -213,7 +243,7 @@ def scenario_canceled_plan_restore(browser):
 
 
 def scenario_partial_pass(browser):
-    """场景九：大部分流程通过但有 1 项未通过 —— 先保存为“可用但有待处理项”的版本，并支持一键预填修复要求"""
+    """场景九：大部分流程通过但有 1 项未通过 —— 保存为可用版本，展示待人工回归入口并可预填修改要求"""
     ctx = browser.new_context(viewport={"width": 1440, "height": 900})
     page = ctx.new_page()
     try:
@@ -227,19 +257,18 @@ def scenario_partial_pass(browser):
         assert [v["seq"] for v in d["versions"]] == [1], d["versions"]
         assert d["versions"][0]["verification"]["verdict"] == "partial", d["versions"][0]["verification"]
         assert [r["status"] for r in d["runs"] if r["kind"] == "generate"] == ["succeeded"]
-        page.get_by_text("当前版本可用，但还有 1 项验收未通过").first.wait_for(timeout=5000)
-        page.get_by_role("button", name="修复未通过项").first.click()
+        page.get_by_text("待人工回归确认").first.wait_for(timeout=5000)
+        page.get_by_role("button", name="发现问题，继续修改").first.click()
         page.wait_for_function(
             "() => Array.from(document.querySelectorAll('textarea')).some(t => t.value.includes('完美结果'))",
             timeout=5000,
         )
-        print("9. partial pass saved with warnings and prefilled targeted fix prompt")
+        print("9. partial pass saved with manual-regression banner and prefilled follow-up prompt")
     finally:
         ctx.close()
 
-
 def scenario_patch_repair_preserves_html(browser):
-    """场景十：应用差一处文案 —— 补丁修复基于已有 HTML，不整份重写"""
+    """场景十：流程失败不再自动改写 HTML —— 保留原候选内容，只作为待人工回归项"""
     ctx = browser.new_context(viewport={"width": 1440, "height": 900})
     page = ctx.new_page()
     try:
@@ -249,14 +278,25 @@ def scenario_patch_repair_preserves_html(browser):
         page.get_by_role("button", name="直接生成").click()
         frame = page.frame_locator("iframe[title='应用预览']")
         frame.locator("h1").filter(has_text="v1").wait_for(timeout=30000)
-        d = detail_of(page, pid)
-        assert [v["seq"] for v in d["versions"]] == [1], d["versions"]
-        assert d["versions"][0]["verification"]["verdict"] == "passed"
-        assert frame.locator("h1").inner_text() == "v1", "补丁修复不应重写整份 HTML"
-        print("10. patch repair preserved the existing artifact and passed")
+        d = wait_project(
+            page, pid,
+            lambda x: len(x["versions"]) == 1 and all(r["status"] != "running" for r in x["runs"]) and x.get("pendingCandidate") is None,
+            timeout=90000,
+        )
+        v1 = d["versions"][0]
+        assert v1["verification"]["verdict"] == "partial", v1["verification"]
+        assert "draft" in v1["html"], "不应为了迎合失败流程自动改写候选 HTML"
+        check = [c for c in v1["verification"]["checks"] if c["id"] == "flow-save"][0]
+        assert check["status"] == "failed" and "没有看到文字「saved」" in check["detail"], check
+        fix_reqs = [
+            r for r in mock_requests()
+            if "需要补丁应用" in json.dumps(r, ensure_ascii=False)
+            and ("运行时错误或验收失败" in r["messages"][0].get("content", "") or "SEARCH/REPLACE" in r["messages"][0].get("content", ""))
+        ]
+        assert fix_reqs == [], f"流程失败不应触发自动修复: {len(fix_reqs)}"
+        print("10. flow failure kept original candidate HTML and surfaced issue for manual regression")
     finally:
         ctx.close()
-
 
 def scenario_hidden_duplicate_button(browser):
     """场景十一：隐藏视图里有同名按钮 —— nth 必须只在可见元素中取，不能误选隐藏按钮"""
@@ -278,7 +318,7 @@ def scenario_hidden_duplicate_button(browser):
 
 
 def scenario_verifier_misjudge(browser):
-    """场景十二：验收器疑似误判 —— 同名可见控件但定位失败，不触发应用修复，提示人工验证；关闭该项后保存版本"""
+    """场景十二：疑似验收器误判 —— 自动保存为待人工回归版本并标注疑似流程问题；关闭该项后版本通过"""
     ctx = browser.new_context(viewport={"width": 1440, "height": 900})
     page = ctx.new_page()
     try:
@@ -286,15 +326,17 @@ def scenario_verifier_misjudge(browser):
         page.goto("about:blank")
         page.goto(BASE + "/#" + pid)
         page.get_by_role("button", name="直接生成").click()
-        page.get_by_text("疑似验收器定位误判").first.wait_for(timeout=45000)
-        d = detail_of(page, pid)
-        assert d["versions"] == [], d["versions"]
-        failed_run = [r for r in d["runs"] if r["kind"] == "generate"][-1]
-        assert failed_run["status"] == "failed", failed_run
-        assert "疑似验收器定位误判" in failed_run["error"], failed_run["error"]
-        flow_check = [c for c in failed_run["verification"]["checks"] if c["id"] == "flow-save"][0]
+        d = wait_project(
+            page, pid,
+            lambda x: len(x["versions"]) == 1 and all(r["status"] != "running" for r in x["runs"]) and x.get("pendingCandidate") is None,
+            timeout=60000,
+        )
+        assert [v["seq"] for v in d["versions"]] == [1], d["versions"]
+        version = d["versions"][0]
+        assert version["verification"]["verdict"] == "partial", version["verification"]
+        flow_check = [c for c in version["verification"]["checks"] if c["id"] == "flow-save"][0]
         assert flow_check["status"] == "failed" and flow_check["code"] == "verifier", flow_check
-        assert "疑似验收器定位误判" in flow_check["detail"], flow_check["detail"]
+        assert flow_check.get("issueKind") == "flow", flow_check
         assert "匹配 " in flow_check["detail"] and "页面上的控件" in flow_check["detail"], flow_check["detail"]
         repair_calls = [
             r for r in mock_requests()
@@ -302,39 +344,25 @@ def scenario_verifier_misjudge(browser):
             and ("运行时错误或验收失败" in r["messages"][0].get("content", "") or "SEARCH/REPLACE" in r["messages"][0].get("content", ""))
         ]
         assert repair_calls == [], f"疑似验收器误判不应调用应用修复: {len(repair_calls)}"
-        page.get_by_text("自动验收可能误判").first.wait_for(timeout=5000)
-        page.get_by_role("button", name="确认没问题，关闭此项").first.wait_for(timeout=5000)
-
-        # 手动验证：尚未保存的候选打开可交互沙箱预览，使用独立数据
-        page.get_by_role("button", name="手动验证").first.click()
-        dialog = page.get_by_role("dialog", name="手动验证候选应用")
-        dialog.wait_for(timeout=5000)
-        candidate_frame = dialog.frame_locator("iframe[title='候选应用手动验证']")
-        candidate_frame.locator("h1").filter(has_text="v1").wait_for(timeout=15000)
-        candidate_frame.locator("#save").click()
-        candidate_frame.locator("#out").filter(has_text="saved").wait_for(timeout=5000)
-        page.get_by_role("button", name="关闭候选预览").click()
-        dialog.wait_for(state="detached", timeout=5000)
-
-        with page.expect_response(lambda r: r.url.endswith(f"/api/runs/{failed_run['id']}/accept") and r.request.method == "POST") as resp_info:
-            page.get_by_role("button", name="确认没问题，关闭此项").first.click()
+        page.get_by_text("自动验证仅作为辅助，可能存在误判").first.wait_for(timeout=5000)
+        row = page.locator('[data-check-status="failed"]').filter(has_text="保存记录并在刷新后保留").first
+        row.wait_for(timeout=5000)
+        assert row.get_by_text("疑似验收流程/定位问题").first.is_visible()
+        with page.expect_response(lambda r: "/waive" in r.url and r.request.method == "POST") as resp_info:
+            row.get_by_role("button", name="确认没问题，关闭此项").click()
         resp = resp_info.value
-        body = resp.json()
-        assert resp.status == 200 and body["saved"] is True, body
-        page.get_by_text("已人工关闭该项并保存版本 1").first.wait_for(timeout=5000)
+        assert resp.status == 200, resp.text()
+        page.get_by_text("已人工关闭该项").first.wait_for(timeout=5000)
         d = detail_of(page, pid)
-        assert [v["seq"] for v in d["versions"]] == [1], d["versions"]
         version = d["versions"][0]
-        assert "<h1>v1</h1>" in version["html"], "人工关闭不应改动应用内容"
         assert version["verification"]["verdict"] == "passed" and version["verification"]["ok"] is True
         waived = [c for c in version["verification"]["checks"] if c["id"] == "flow-save"][0]
-        assert waived["status"] == "failed" and waived.get("waived"), waived
+        assert waived["status"] == "failed" and waived.get("waived", {}).get("note") == "人工回归确认正常", waived
         saved_run = [r for r in d["runs"] if r["kind"] == "generate"][-1]
         assert saved_run["status"] == "succeeded" and saved_run["error"] is None, saved_run
-        print("12. suspected verifier misjudgement skipped app repair; manual preview worked and waived check saved version")
+        print("12. suspected verifier misjudgement saved as partial with flow-suspect label; manual waive passed version")
     finally:
         ctx.close()
-
 
 def scenario_waive_saved_partial(browser):
     """场景十三：已保存的部分通过版本 —— 在版本上关闭未通过项，只更新验收记录，不改版本内容"""
@@ -369,15 +397,13 @@ def scenario_waive_saved_partial(browser):
         assert extra["status"] == "failed" and extra.get("waived", {}).get("at"), extra
         run = [r for r in d["runs"] if r["kind"] == "generate"][-1]
         assert run["status"] == "succeeded" and run["verification"]["verdict"] == "passed"
-        page.get_by_text("人工确认 1 项").first.wait_for(timeout=5000)
-        assert page.get_by_text("当前版本可用，但还有 1 项验收未通过").count() == 0
+        assert page.locator('[data-manual-regression="1"]').count() == 0
         print("13. saved partial version waived in place without changing immutable HTML")
     finally:
         ctx.close()
 
-
 def scenario_regression_waive_save(browser):
-    """场景十四：修改破坏已有流程被拦下 —— 人工确认旧流程误报后可以保存，未关闭时当前版本保持不变"""
+    """场景十四：修改破坏已有流程 —— 新版本仍保存并标为待人工回归；人工关闭回归项后版本通过"""
     ctx = browser.new_context(viewport={"width": 1440, "height": 900})
     page = ctx.new_page()
     try:
@@ -389,75 +415,69 @@ def scenario_regression_waive_save(browser):
         frame.locator("h1").filter(has_text="v1").wait_for(timeout=20000)
         before = detail_of(page, pid)
         assert [v["seq"] for v in before["versions"]] == [1]
-        current_before = before["project"]["current_version_id"]
         page.get_by_placeholder("描述要修改的地方").fill("回归失败场景")
         page.get_by_role("button", name="发送").click()
-        page.get_by_text("修复后仍是相同的失败").first.wait_for(timeout=120000)
-        d = detail_of(page, pid)
-        assert [v["seq"] for v in d["versions"]] == [1], d["versions"]
-        assert d["project"]["current_version_id"] == current_before
-        modify_run = [r for r in d["runs"] if r["kind"] == "modify"][-1]
-        assert modify_run["status"] == "failed"
-        assert "修复后仍是相同的失败" in modify_run["error"]
-        checks = {c["id"]: c for c in modify_run["verification"]["checks"]}
-        assert checks["flow-save"]["status"] == "failed" and checks["flow-save"]["flowId"] == "save", checks["flow-save"]
-        assert checks["flow-extra-pass"]["status"] == "passed", checks.get("flow-extra-pass")
-        assert modify_run["verification"]["verdict"] == "partial"
-
-        row = page.locator('[data-check-status="failed"]').filter(has_text="保存记录并在刷新后保留").first
-        row.wait_for(timeout=5000)
-        with page.expect_response(lambda r: r.url.endswith(f"/api/runs/{modify_run['id']}/accept") and r.request.method == "POST") as resp_info:
-            row.get_by_role("button", name="确认没问题，关闭此项").click()
-        resp = resp_info.value
-        body = resp.json()
-        assert resp.status == 200 and body["saved"] is True, body
-        d = detail_of(page, pid)
+        d = wait_project(
+            page, pid,
+            lambda x: len(x["versions"]) == 2 and all(r["status"] != "running" for r in x["runs"]) and x.get("pendingCandidate") is None,
+            timeout=90000,
+        )
         assert [v["seq"] for v in d["versions"]] == [1, 2], d["versions"]
         version2 = d["versions"][1]
         assert d["project"]["current_version_id"] == version2["id"]
+        assert version2["verification"]["verdict"] == "partial", version2["verification"]
+        checks = {c["id"]: c for c in version2["verification"]["checks"]}
+        assert checks["flow-save"]["status"] == "failed" and checks["flow-save"]["flowId"] == "save", checks["flow-save"]
+        assert checks["flow-extra-pass"]["status"] == "passed", checks.get("flow-extra-pass")
+        modify_run = [r for r in d["runs"] if r["kind"] == "modify"][-1]
+        assert modify_run["status"] == "succeeded" and modify_run["error"] is None, modify_run
+        frame.locator("h1").filter(has_text="modified").wait_for(timeout=15000)
+
+        row = page.locator('[data-check-status="failed"]').filter(has_text="保存记录并在刷新后保留").first
+        row.wait_for(timeout=5000)
+        with page.expect_response(lambda r: "/waive" in r.url and r.request.method == "POST") as resp_info:
+            row.get_by_role("button", name="确认没问题，关闭此项").click()
+        resp = resp_info.value
+        assert resp.status == 200, resp.text()
+        d = detail_of(page, pid)
+        version2 = d["versions"][1]
         assert version2["verification"]["verdict"] == "passed"
         waived = [c for c in version2["verification"]["checks"] if c["id"] == "flow-save"][0]
         assert waived["status"] == "failed" and waived.get("waived", {}).get("at"), waived
         saved_run = [r for r in d["runs"] if r["kind"] == "modify"][-1]
         assert saved_run["status"] == "succeeded" and saved_run["error"] is None, saved_run
-        frame.locator("h1").filter(has_text="modified").wait_for(timeout=15000)
-        print("14. regression-blocked modification saved only after manually waiving the existing flow")
+        print("14. regression failure saved as partial; manual waive of existing flow passed version")
     finally:
         ctx.close()
 
-
 def scenario_multi_assertion_repair(browser):
-    """场景十五：同一流程有多条断言失败 —— 一次验收报全，失败项减少时允许再进行一轮修复"""
+    """场景十五：同一流程多条断言失败 —— 一次整条报全并保存版本，不再自动进入修复循环"""
     ctx = browser.new_context(viewport={"width": 1440, "height": 900})
     page = ctx.new_page()
     try:
         pid = create_project(page, "多项断言应用")
         page.goto("about:blank")
         page.goto(BASE + "/#" + pid)
+        before = len(mock_requests())
         page.get_by_role("button", name="直接生成").click()
-        frame = page.frame_locator("iframe[title='应用预览']")
-        frame.locator("#out").filter(has_text="alpha beta").wait_for(timeout=60000)
-        d = detail_of(page, pid)
-        assert [v["seq"] for v in d["versions"]] == [1], d["versions"]
-        assert d["versions"][0]["verification"]["verdict"] == "passed", d["versions"][0]["verification"]
+        d = wait_project(
+            page, pid,
+            lambda x: len(x["versions"]) == 1 and all(r["status"] != "running" for r in x["runs"]) and x.get("pendingCandidate") is None,
+            timeout=90000,
+        )
+        v1 = d["versions"][0]
+        assert v1["verification"]["verdict"] == "partial", v1["verification"]
+        failed_check = [c for c in v1["verification"]["checks"] if c["id"] == "flow-copy-check"][0]
+        assert failed_check["status"] == "failed", failed_check
+        assert "没有看到文字「alpha」" in failed_check["detail"] and "没有看到文字「beta」" in failed_check["detail"], failed_check["detail"]
         run = [r for r in d["runs"] if r["kind"] == "generate"][-1]
         assert run["status"] == "succeeded" and run["error"] is None, run
-        patch_reqs = [
-            r for r in mock_requests()
-            if "多项断言应用" in json.dumps(r, ensure_ascii=False)
-            and "SEARCH/REPLACE" in r["messages"][0].get("content", "")
-        ]
-        assert len(patch_reqs) >= 2, f"应进行两轮修复，实际 {len(patch_reqs)}"
-        def failure_block(req):
-            return req["messages"][1]["content"].split("验收未通过项：")[-1].split("请只修复")[0]
-        first_block = failure_block(patch_reqs[0])
-        assert "没有看到文字「alpha」" in first_block and "没有看到文字「beta」" in first_block, first_block
-        second_block = failure_block(patch_reqs[1])
-        assert "没有看到文字「beta」" in second_block and "没有看到文字「alpha」" not in second_block, second_block
-        print("15. one flow reported all failed assertions together; reduced failures allowed a second repair round")
+        reqs = mock_requests()[before:]
+        assert not any("运行时错误或验收失败" in json.dumps(r, ensure_ascii=False) for r in reqs), "多条断言失败不应自动修复应用"
+        assert not any("SEARCH/REPLACE" in (r["messages"][0].get("content") or "") for r in reqs)
+        print("15. one flow reported all failed assertions together and saved as pending manual-regression issue")
     finally:
         ctx.close()
-
 
 def scenario_failure_snapshot_visual(browser):
     """场景十六：失败现场快照 + 红框 —— 近似文案定位、多失败编号标注、问题现场弹层与移动端适配"""
@@ -616,70 +636,69 @@ def scenario_human_readable_waived_readonly(browser):
 
 
 def scenario_clipped_wheel_layout_repair(browser):
-    """场景十九：转盘扇区互相覆盖导致奖项文字被裁切 —— 自动验收识别 layout 并修复，不再误判通过"""
+    """场景十九：转盘扇区互相覆盖导致奖项文字被裁切 —— 识别为 layout 问题并保存待人工回归，不误判通过"""
     ctx = browser.new_context(viewport={"width": 1440, "height": 900})
     page = ctx.new_page()
     try:
         pid = create_project(page, "裁切转盘应用")
         page.goto("about:blank")
         page.goto(BASE + "/#" + pid)
+        before = len(mock_requests())
         page.get_by_role("button", name="直接生成").click()
-        d = wait_project(page, pid, lambda x: len(x["versions"]) == 1 and all(r["status"] != "running" for r in x["runs"]), timeout=50000)
-        version = d["versions"][0]
-        assert version["verification"]["verdict"] == "passed", version["verification"]
-        checks = {c["id"]: c for c in version["verification"]["checks"]}
-        assert checks["flow-prize-labels"]["status"] == "passed", checks["flow-prize-labels"]
-        fix_reqs = [
-            r for r in mock_requests()
-            if "裁切转盘应用" in json.dumps(r, ensure_ascii=False)
-            and ("运行时错误或验收失败" in r["messages"][0].get("content", "") or "SEARCH/REPLACE" in r["messages"][0].get("content", ""))
-        ]
-        assert fix_reqs, "应触发布局修复调用"
-        fix_block = fix_reqs[0]["messages"][1]["content"].split("验收未通过项：")[-1].split("请只修复")[0]
-        assert "遮挡或裁切" in fix_block and "手机" in fix_block, fix_block
-        assert "#wheel" not in fix_block and ".sector" not in fix_block, fix_block
-        print("19. clipped wheel labels detected as layout failure and repaired instead of passing")
+        d = wait_project(
+            page, pid,
+            lambda x: len(x["versions"]) == 1 and all(r["status"] != "running" for r in x["runs"]) and x.get("pendingCandidate") is None,
+            timeout=90000,
+        )
+        v1 = d["versions"][0]
+        assert v1["verification"]["verdict"] == "partial", v1["verification"]
+        check = [c for c in v1["verification"]["checks"] if c["id"] == "flow-prize-labels"][0]
+        assert check["status"] == "failed" and check.get("code") == "layout", check
+        detail = check.get("detail", "")
+        assert "遮挡或裁切" in detail and "手机" in detail, detail
+        assert "#wheel" not in detail and ".sector" not in detail, detail
+        reqs = mock_requests()[before:]
+        assert not any("运行时错误或验收失败" in json.dumps(r, ensure_ascii=False) for r in reqs), "layout 问题不再触发自动修复"
+        print("19. clipped wheel labels detected as layout issue and saved for manual regression")
     finally:
         ctx.close()
 
-
 def scenario_targeted_verification(browser):
-    """场景二十：定向验证 —— 修复候选中失败流程优先；失败时跳过其余流程，通过后再补跑全量并保存"""
+    """场景二十：流程失败自动保存后，一键确认全部待人工回归项正常（不修改版本 HTML）"""
     ctx = browser.new_context(viewport={"width": 1440, "height": 900})
     page = ctx.new_page()
     try:
-        pid = create_project(page, "暂存应用")
+        pid = create_project(page, "验收失败应用")
         page.goto("about:blank")
         page.goto(BASE + "/#" + pid)
         page.get_by_role("button", name="直接生成").click()
-        d = wait_project(page, pid, lambda x: len(x["versions"]) == 1 and all(r["status"] != "running" for r in x["runs"]), timeout=45000)
-        assert d["versions"][0]["verification"]["verdict"] == "passed"
-        page.get_by_placeholder("描述要修改的地方").fill("定向修复阶段")
-        page.get_by_role("button", name="发送").click()
-        d = wait_project(page, pid, lambda x: len(x["versions"]) == 2 and all(r["status"] != "running" for r in x["runs"]), timeout=70000)
-        assert [v["seq"] for v in d["versions"]] == [1, 2], d["versions"]
-        v2 = d["versions"][1]
-        assert v2["verification"]["verdict"] == "passed", v2["verification"]
-        checks = {c["id"]: c for c in v2["verification"]["checks"]}
-        for fid in ("flow-a", "flow-b", "flow-c"):
-            assert checks[fid]["status"] == "passed", checks.get(fid)
-        fix_reqs = [
-            r for r in mock_requests()
-            if "暂存应用" in json.dumps(r, ensure_ascii=False)
-            and "运行时错误或验收失败" in r["messages"][0].get("content", "")
-        ]
-        blocks = [
-            r["messages"][1]["content"].split("验收未通过项：")[-1].split("请只修复")[0]
-            for r in fix_reqs
-        ]
-        assert len(blocks) >= 2, blocks
-        assert "手机" in blocks[0] and "B 内容可见" not in blocks[0], blocks[0]
-        assert "手机2" in blocks[1] and "遮挡或裁切" in blocks[1], blocks[1]
-        assert "B 内容可见" not in blocks[1] and "「B成功」" not in blocks[1], blocks[1]
-        print("20. targeted verification skipped non-focus flows on repeat failure, then ran full suite and saved v2")
+        d = wait_project(
+            page, pid,
+            lambda x: len(x["versions"]) == 1 and all(r["status"] != "running" for r in x["runs"]) and x.get("pendingCandidate") is None,
+            timeout=90000,
+        )
+        v1 = d["versions"][0]
+        html_before = v1["html"]
+        assert v1["verification"]["verdict"] == "partial", v1["verification"]
+        page.locator('[data-manual-regression="1"]').wait_for(timeout=5000)
+        page.locator('[data-confirm-all-issues="1"]').wait_for(timeout=5000)
+        with page.expect_response(lambda r: "/waive" in r.url and r.request.method == "POST") as resp_info:
+            page.locator('[data-confirm-all-issues="1"]').click()
+        resp = resp_info.value
+        assert resp.status == 200, resp.text()
+        d = wait_project(
+            page, pid,
+            lambda x: x["versions"][0]["verification"]["verdict"] == "passed",
+            timeout=15000,
+        )
+        version = d["versions"][0]
+        assert version["html"] == html_before
+        assert version["verification"]["ok"] is True
+        assert page.locator('[data-manual-regression="1"]').count() == 0
+        page.get_by_text("已确认待人工回归项正常").first.wait_for(timeout=5000)
+        print("20. confirm-all closed pending manual-regression items on saved version without changing HTML")
     finally:
         ctx.close()
-
 
 def scenario_manual_stop(browser):
     """场景二十一：自动验收过程中人工终止 —— 立即生效，当前版本保持不变，不保存坏候选"""
@@ -738,26 +757,26 @@ def scenario_form_label_select(browser):
 
 
 SCENARIOS = [
-    scenario("dead-button", "死按钮应用连续修复失败不产生版本", scenario_dead_button, tags=["smoke"]),
-    scenario("broken-modification", "修改破坏回归门禁时保留当前版本", scenario_broken_modification, tags=["smoke"]),
+    scenario("dead-button", "死按钮流程失败仍保存版本并待人工回归", scenario_dead_button, tags=["smoke"]),
+    scenario("broken-modification", "修改回归失败仍保存新版本并标待人工回归", scenario_broken_modification, tags=["smoke"]),
     scenario("reload-resume", "页面刷新后继续验收待验收候选", scenario_reload_resume),
-    scenario("blank-page", "白屏应用被拦截且硬检查关闭需二次确认", scenario_blank_page),
-    scenario("reload-data-loss", "刷新丢数据的应用被验收拦截", scenario_reload_data_loss),
-    scenario("crash-with-saved-data", "带旧数据刷新崩溃的应用被拦截", scenario_crash_with_saved_data),
+    scenario("blank-page", "白屏应用被拦截且可用性检查关闭需二次确认", scenario_blank_page),
+    scenario("reload-data-loss", "刷新丢数据保存版本并待人工回归", scenario_reload_data_loss),
+    scenario("crash-with-saved-data", "带旧数据刷新崩溃保留 app-error 待人工回归", scenario_crash_with_saved_data),
     scenario("wrong-locator-rebind", "定位器写错先重绑流程不改应用", scenario_wrong_locator_rebind),
     scenario("canceled-plan-restore", "取消生成后刷新恢复可编辑计划", scenario_canceled_plan_restore),
-    scenario("partial-pass", "部分通过先保存可用版本并预填修复", scenario_partial_pass, tags=["smoke"]),
-    scenario("patch-repair-preserves-html", "补丁修复不重写整份 HTML", scenario_patch_repair_preserves_html),
+    scenario("partial-pass", "部分通过先保存可用版本并预填修改", scenario_partial_pass, tags=["smoke"]),
+    scenario("patch-repair-preserves-html", "流程失败只留待人工回归不改写 HTML", scenario_patch_repair_preserves_html),
     scenario("hidden-duplicate-button", "隐藏视图同名按钮 nth 只取可见元素", scenario_hidden_duplicate_button),
-    scenario("verifier-misjudge", "疑似验收器误判不修应用，人工关闭后保存", scenario_verifier_misjudge, tags=["smoke"]),
+    scenario("verifier-misjudge", "疑似验收器误判标为疑似流程问题，人工关闭后通过", scenario_verifier_misjudge, tags=["smoke"]),
     scenario("waive-saved-partial", "已保存部分通过版本原地关闭不改 HTML", scenario_waive_saved_partial),
-    scenario("regression-waive-save", "回归失败在人工关闭旧流程后保存", scenario_regression_waive_save),
-    scenario("multi-assertion-repair", "同一流程多条断言一次报全并允许二轮修复", scenario_multi_assertion_repair),
+    scenario("regression-waive-save", "回归失败保存后人工关闭回归项通过", scenario_regression_waive_save),
+    scenario("multi-assertion-repair", "同一流程多条断言一次报全不自动修复应用", scenario_multi_assertion_repair),
     scenario("failure-snapshot-visual", "失败现场快照红框与移动端弹层", scenario_failure_snapshot_visual),
     scenario("animation-async-ready", "动画与异步加载等待就绪后断言通过", scenario_animation_async_ready),
     scenario("human-readable-waived-readonly", "失败文案人类可读且关闭后问题现场只读", scenario_human_readable_waived_readonly),
-    scenario("clipped-wheel-layout-repair", "转盘裁切识别为 layout 并修复", scenario_clipped_wheel_layout_repair),
-    scenario("targeted-verification", "定向验证失败时跳过非重点流程", scenario_targeted_verification),
+    scenario("clipped-wheel-layout-repair", "转盘裁切识别为 layout 问题并待人工回归", scenario_clipped_wheel_layout_repair),
+    scenario("manual-regression-confirm-all", "流程失败自动保存后一键确认全部待回归项", scenario_targeted_verification),
     scenario("manual-stop", "验收中人工终止立即生效保留当前版本", scenario_manual_stop, tags=["smoke"]),
     scenario("form-label-select", "表单 label 关联控件定位（输入/下拉/刷新保留）", scenario_form_label_select),
 ]

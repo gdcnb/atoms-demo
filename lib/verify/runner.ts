@@ -1,11 +1,26 @@
-import { computeVerdict, describeStep, isAssertionStep, sanitizeCheckVisual, setupStageKey, setupStepCount, type AcceptanceFlow, type CheckVisual, type VerificationCheck, type VerificationReport, type VerifyStep } from "./spec";
+import { computeVerdict, describeStep, isAssertionStep, issueKindForCheck, sanitizeCheckVisual, setupStageKey, setupStepCount, type AcceptanceFlow, type CheckVisual, type RecoveryInfo, type VerificationCheck, type VerificationReport, type VerifyStep } from "./spec";
 import { withVerifyRuntime } from "./probe";
 
 type CheckStatus = VerificationCheck["status"];
 type Progress = {
   id: string; title: string; kind: VerificationCheck["kind"]; status: CheckStatus; detail?: string;
   flowId?: string; code?: VerificationCheck["code"]; progress?: { passed: number; total: number }; blockedBy?: string;
+  flaky?: boolean; issueKind?: VerificationCheck["issueKind"]; recovery?: RecoveryInfo;
 };
+
+export type RecoverFlowInput = {
+  flow: AcceptanceFlow;
+  failure: {
+    code?: string;
+    detail?: string;
+    failedStepIndex: number;
+    stepDesc?: string;
+    pageState?: unknown;
+  };
+  round: number;
+};
+
+export type RecoverySuggestion = { actions: VerifyStep[]; reason?: string } | null;
 
 export type VerifyOptions = {
   html: string;
@@ -20,6 +35,8 @@ export type VerifyOptions = {
   onStop?: () => void;
   // 验收小窗里的“人工验证”按钮：随时可接管当前候选并交由人工走查保存；携带点击时的检查快照
   onManualVerify?: (checks: VerificationCheck[]) => void;
+  // 流程失败后的运行时观察-恢复：只允许补充中间操作，断言保持冻结
+  onRecoverFlow?: (input: RecoverFlowInput) => Promise<RecoverySuggestion>;
   onProgress?: (event: Progress) => void;
   signal?: AbortSignal;
 };
@@ -424,7 +441,7 @@ async function boot(
 export async function verifyCandidate(options: VerifyOptions): Promise<VerificationReport> {
   const started = Date.now();
   const checks: VerificationCheck[] = [];
-  const { html, flows, projectData, onProgress, onStop, onManualVerify, signal, conditionOnly } = options;
+  const { html, flows, projectData, onProgress, onStop, onManualVerify, onRecoverFlow, signal, conditionOnly } = options;
   let active: FrameSession | null = null;
   const mounted: FrameSession[] = [];
   const aborted = () => Boolean(signal?.aborted);
@@ -473,6 +490,9 @@ export async function verifyCandidate(options: VerifyOptions): Promise<Verificat
       ...(check.code ? { code: check.code } : {}),
       ...(check.progress ? { progress: check.progress } : {}),
       ...(check.blockedBy ? { blockedBy: check.blockedBy } : {}),
+      ...(check.flaky ? { flaky: true } : {}),
+      ...(check.issueKind ? { issueKind: check.issueKind } : {}),
+      ...(check.recovery ? { recovery: check.recovery } : {}),
     });
   };
   const begin = (id: string, title: string, kind: VerificationCheck["kind"], criterion?: string, flowId?: string) => {
@@ -501,6 +521,7 @@ export async function verifyCandidate(options: VerifyOptions): Promise<Verificat
   type CheckOutcome = {
     ok: boolean; detail?: string; errors?: string[]; skipped?: boolean; code?: VerificationCheck["code"]; visual?: CheckVisual;
     progress?: { passed: number; total: number }; diagnostics?: string[];
+    flaky?: boolean; recovery?: RecoveryInfo;
   };
   const withFailureVisual = async <T extends CheckOutcome>(result: T): Promise<T> => {
     if (result.ok) return result;
@@ -524,20 +545,27 @@ export async function verifyCandidate(options: VerifyOptions): Promise<Verificat
     try {
       const result = await fn();
       if (aborted()) return result;
-      emit({
-        id,
-        title,
-        kind,
+      const baseCheck = {
+        id, title, kind,
         ...(criterion ? { criterion } : {}),
         ...(flowId ? { flowId } : {}),
+        ...(result.code ? { code: result.code } : {}),
+        ...(result.flaky ? { flaky: true } : {}),
+      };
+      const issueKind = !result.ok && !result.skipped
+        ? issueKindForCheck({ id: baseCheck.id, kind: baseCheck.kind, code: baseCheck.code, flaky: baseCheck.flaky })
+        : undefined;
+      emit({
+        ...baseCheck,
         status: result.skipped ? "skipped" : result.ok ? "passed" : "failed",
         ...(result.detail ? { detail: result.detail } : {}),
         ...(result.errors?.length ? { errors: result.errors.slice(0, 3) } : {}),
-        ...(result.code ? { code: result.code } : {}),
         ...(result.progress ? { progress: result.progress } : {}),
         ...(result.diagnostics?.length ? { diagnostics: result.diagnostics.slice(0, 6) } : {}),
         ...(result.visual ? { visual: result.visual } : {}),
         ...(blockedBy ? { blockedBy } : {}),
+        ...(result.recovery ? { recovery: result.recovery } : {}),
+        ...(issueKind ? { issueKind } : {}),
       });
       return result;
     } catch (e) {
@@ -578,11 +606,23 @@ export async function verifyCandidate(options: VerifyOptions): Promise<Verificat
   let stoppedIncomplete = false;
 
   const runOpen = async () => {
-    // 通用检查一：空数据立即打开（定向轮也始终先确认页面能打开）
+    // 通用检查一：空数据立即打开（定向轮也始终先确认页面能打开）；
+    // 首次失败会在全新 iframe 重试一次，只有连续失败才确认为页面不可用，避免一次性抖动误拦。
     await runCheck("open", "打开后正常显示", "generic", async () => {
-      const session = await mount({});
-      const result = await boot(session, 3000);
-      return withFailureVisual({ ...result, detail: result.ok ? (result.snapshot?.title ? `标题：${result.snapshot.title}` : undefined) : result.detail });
+      const firstSession = await mount({});
+      const first = await boot(firstSession, 3000);
+      if (first.ok || aborted()) {
+        return withFailureVisual({ ...first, detail: first.ok ? (first.snapshot?.title ? `标题：${first.snapshot.title}` : undefined) : first.detail });
+      }
+      const secondSession = await mount({});
+      const second = await boot(secondSession, 3000);
+      if (second.ok) {
+        return withFailureVisual({ ...second, ok: true, flaky: true, detail: "首次打开失败，重试后正常" });
+      }
+      return withFailureVisual({
+        ...second,
+        detail: `连续 2 次打开失败：${second.detail || first.detail || "页面无法打开"}`,
+      });
     });
   };
 
@@ -602,12 +642,21 @@ export async function verifyCandidate(options: VerifyOptions): Promise<Verificat
       return withFailureVisual({ ...result, detail: result.ok ? undefined : result.detail });
     });
 
-    // 通用检查四：带当前项目已有数据打开（有数据才跑）
+    // 通用检查四：带当前项目已有数据打开（有数据才跑）；连续失败才确认为不可用
     await runCheck("existing-data", "已有数据时正常打开", "generic", async () => {
       if (!seedEntries.length) return { ok: true, skipped: true, detail: "项目还没有已保存的数据" };
-      const session = await mount(clone(projectData ?? {}));
-      const result = await boot(session, 3000);
-      return withFailureVisual({ ...result, detail: result.ok ? undefined : result.detail });
+      const firstSession = await mount(clone(projectData ?? {}));
+      const first = await boot(firstSession, 3000);
+      if (first.ok || aborted()) return withFailureVisual({ ...first, detail: first.ok ? undefined : first.detail });
+      const secondSession = await mount(clone(projectData ?? {}));
+      const second = await boot(secondSession, 3000);
+      if (second.ok) {
+        return withFailureVisual({ ...second, ok: true, flaky: true, detail: "首次带已有数据打开失败，重试后正常" });
+      }
+      return withFailureVisual({
+        ...second,
+        detail: `连续 2 次带已有数据打开失败：${second.detail || first.detail || "页面无法正常打开"}`,
+      });
     });
   };
 
@@ -615,6 +664,14 @@ export async function verifyCandidate(options: VerifyOptions): Promise<Verificat
   type FlowResult = {
     ok: boolean; detail?: string; errors?: string[]; code?: VerificationCheck["code"]; failures?: FlowFailure[]; visual?: CheckVisual;
     progress?: { passed: number; total: number }; diagnostics?: string[]; setupFailedAt?: number;
+    flaky?: boolean; recovery?: RecoveryInfo; failedStepIndex?: number; pageState?: unknown;
+  };
+  const capturePageState = async (session: FrameSession): Promise<unknown> => {
+    try {
+      return await session.snapshot();
+    } catch {
+      return undefined;
+    }
   };
   const flowVisual = (raw: unknown, batch: { step: VerifyStep; index: number }[]): CheckVisual | undefined => {
     const clean = sanitizeCheckVisual(raw);
@@ -667,9 +724,11 @@ export async function verifyCandidate(options: VerifyOptions): Promise<Verificat
             ? (res.failures[0].stepIndex ?? 0)
             : (res.stepIndex ?? 0);
           const failedGlobalIndex = batch[failedBatchIndex]?.index ?? batch[batch.length - 1]?.index ?? 0;
+          const pageState = await capturePageState(session);
           return {
             ok: false, detail: detail.slice(0, 1200), errors: res.errors, code: failureCode(res.code), failures: res.failures,
             progress: progress(), ...(diagnostics.length ? { diagnostics } : {}), ...(visual ? { visual } : {}),
+            failedStepIndex: failedGlobalIndex, ...(pageState ? { pageState } : {}),
             ...(failedGlobalIndex < setupCount ? { setupFailedAt: failedGlobalIndex } : {}),
           };
         }
@@ -684,6 +743,7 @@ export async function verifyCandidate(options: VerifyOptions): Promise<Verificat
       const booted = await boot(session, 3000);
       if (!booted.ok) {
         const visual = await session.capture(`第 ${reloadStep.index + 1} 步「刷新页面」未通过`);
+        const pageState = await capturePageState(session);
         return {
           ok: false,
           detail: `第 ${reloadStep.index + 1} 步「刷新页面」未通过：${booted.detail || "刷新后页面异常"}`,
@@ -691,6 +751,7 @@ export async function verifyCandidate(options: VerifyOptions): Promise<Verificat
           code: booted.errors?.length ? "app-error" : "assertion",
           progress: progress(),
           ...(visual ? { visual } : {}),
+          failedStepIndex: reloadStep.index, ...(pageState ? { pageState } : {}),
           ...(reloadStep.index < setupCount ? { setupFailedAt: reloadStep.index } : {}),
         };
       }
@@ -700,24 +761,116 @@ export async function verifyCandidate(options: VerifyOptions): Promise<Verificat
     const end = await session.snapshot();
     if (end.errors.length) {
       const visual = await session.capture("操作结束后脚本报错");
-      return { ok: false, detail: `操作结束后脚本报错：${end.errors[0]}`, errors: end.errors, code: "app-error", progress: progress(), ...(visual ? { visual } : {}) };
+      const failedStepIndex = Math.max(0, flow.steps.length - 1);
+      return { ok: false, detail: `操作结束后脚本报错：${end.errors[0]}`, errors: end.errors, code: "app-error", progress: progress(), ...(visual ? { visual } : {}), failedStepIndex, pageState: end };
     }
     return { ok: true, progress: { passed: flowAssertionsTotal, total: flowAssertionsTotal } };
   };
 
+  const recoverableCode = (code?: VerificationCheck["code"]) => (
+    code === "assertion" || code === "target" || code === "overlay" || code === "timeout" || code === "verifier"
+  );
+
   // 逐条执行验收流程；每条流程从空存储开始，reload 时保留本次写入的测试数据。
-  // 超时/元素没来得及出现这类瞬时失败，在全新 iframe 里重跑一次再判定，避免单次抖动误伤。
+  // 失败处理顺序：
+  // 1. 可恢复类失败先全新 iframe 复跑：两次都失败才算稳定失败；第二次通过则跑第三次分辨偶发通过/失败；
+  // 2. 稳定失败再走运行时观察-恢复：只允许在失败步骤前插入中间操作，断言冻结；恢复成功后从头重放；
+  // 3. 恢复失败或无恢复建议时按问题保留，交用户人工回归（不再触发自动改应用）。
   const runFlow = async (flow: AcceptanceFlow): Promise<FlowResult> => {
     const id = `flow-${flow.id}`;
     const result = await runCheck(id, flow.title, "flow", async () => {
-      const first = await runFlowOnce(flow);
+      let activeFlow = flow;
+      const first = await runFlowOnce(activeFlow);
       if (first.ok || aborted()) return first;
-      if (first.code === "timeout" || first.code === "target") {
-        const second = await runFlowOnce(flow);
-        if (second.ok) return { ok: true, detail: "首次运行未通过，重跑一次后通过", progress: second.progress };
-        return second;
+      let confirmed: FlowResult = first;
+      if (recoverableCode(first.code)) {
+        const second = await runFlowOnce(activeFlow);
+        if (aborted()) return second;
+        if (second.ok) {
+          const third = await runFlowOnce(activeFlow);
+          if (aborted()) return third;
+          if (third.ok) {
+            return { ...third, ok: true, flaky: true, detail: "首次运行未通过，重跑后通过（可能偶发）", progress: third.progress };
+          }
+          confirmed = {
+            ...third,
+            flaky: true,
+            detail: `${third.detail || "未通过"}（重跑 3 次中 2 次失败，可能不稳定）`.slice(0, 1200),
+          };
+        } else {
+          confirmed = second;
+        }
       }
-      return first;
+      let recoveryAttempts = 0;
+      let recoveryActions = 0;
+      let lastRecoveryReason = "";
+      while (recoverableCode(confirmed.code) && onRecoverFlow && recoveryAttempts < 2 && !aborted()) {
+        const failedStepIndex = confirmed.failedStepIndex;
+        if (failedStepIndex === undefined || failedStepIndex < 0 || failedStepIndex >= activeFlow.steps.length) break;
+        recoveryAttempts++;
+        let suggestion: RecoverySuggestion = null;
+        try {
+          suggestion = await onRecoverFlow({
+            flow: activeFlow,
+            failure: {
+              code: confirmed.code,
+              detail: confirmed.detail,
+              failedStepIndex,
+              stepDesc: activeFlow.steps[failedStepIndex]?.desc || describeStep(activeFlow.steps[failedStepIndex]),
+              ...(confirmed.pageState !== undefined ? { pageState: confirmed.pageState } : {}),
+            },
+            round: recoveryAttempts - 1,
+          });
+        } catch {
+          suggestion = null;
+        }
+        if (aborted()) break;
+        const actions = Array.isArray(suggestion?.actions) ? suggestion!.actions.slice(0, 3) : [];
+        if (!actions.length) {
+          lastRecoveryReason = suggestion?.reason || "";
+          break;
+        }
+        recoveryActions += actions.length;
+        lastRecoveryReason = suggestion?.reason || "";
+        const failedPhase = activeFlow.steps[failedStepIndex]?.phase;
+        const inserted = failedPhase === "setup" ? actions.map((action) => ({ ...action, phase: "setup" as const })) : actions;
+        activeFlow = {
+          ...activeFlow,
+          steps: [
+            ...activeFlow.steps.slice(0, failedStepIndex),
+            ...inserted,
+            ...activeFlow.steps.slice(failedStepIndex),
+          ],
+        };
+        const rerun = await runFlowOnce(activeFlow);
+        if (aborted()) return rerun;
+        if (rerun.ok) {
+          return {
+            ...rerun,
+            ok: true,
+            detail: `验收流程经运行时恢复后通过${lastRecoveryReason ? `（${lastRecoveryReason}）` : ""}`.slice(0, 1200),
+            recovery: { attempted: true, applied: true, attempts: recoveryAttempts, actions: recoveryActions, ...(lastRecoveryReason ? { reason: lastRecoveryReason } : {}) },
+          };
+        }
+        confirmed = rerun;
+      }
+      const recovery: RecoveryInfo | undefined = recoveryAttempts > 0
+        ? {
+          attempted: true,
+          applied: false,
+          attempts: recoveryAttempts,
+          ...(recoveryActions ? { actions: recoveryActions } : {}),
+          ...(lastRecoveryReason ? { reason: lastRecoveryReason } : {}),
+        }
+        : undefined;
+      const recoverySuffix = recoveryAttempts > 0
+        ? `（已尝试自动恢复验收流程${lastRecoveryReason ? `：${lastRecoveryReason}` : ""}）`
+        : "";
+      return {
+        ...confirmed,
+        ...(recovery ? { recovery } : {}),
+        ...(recoverySuffix ? { detail: `${confirmed.detail || "未通过"}${recoverySuffix}`.slice(0, 1200) } : {}),
+      };
     }, flow.criterion, flow.id);
     return result ?? { ok: false };
   };
@@ -829,11 +982,11 @@ export async function verifyCandidate(options: VerifyOptions): Promise<Verificat
   }
 
   const incomplete = targeted && stoppedIncomplete;
-  const verdict = incomplete ? "blocked" : computeVerdict(checks);
+  const verdict = computeVerdict(checks);
   const ok = verdict === "passed";
   const note = incomplete
-    ? (conditionOnly ? "仅检查了反馈条件，当前版本未满足" : "仅验证了重点流程，其他检查尚未运行")
-    : conditionOnly ? "仅验证了反馈条件" : checks.some((c) => c.id === "no-flows") ? "缺少可执行验收流程，仅完成通用检查" : undefined;
+    ? (conditionOnly ? "仅检查了反馈条件" : "仅验证了重点流程，其他检查尚未运行")
+    : conditionOnly ? "仅检查了反馈条件" : checks.some((c) => c.id === "no-flows") ? "自动验证流程未生成，仅完成基础检查，请以人工走查为准" : undefined;
   return {
     ok,
     verdict,

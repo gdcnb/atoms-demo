@@ -7,6 +7,8 @@ import {
   buildManualPendingReport,
   buildSnapshotDocument,
   computeVerdict,
+  flowLintWarnings,
+  issueKindForCheck,
   conditionProgress,
   cssSelectorIssues,
   describeStep,
@@ -209,10 +211,15 @@ test("验收流程修正：保留标题与标准原文", () => {
 
 const check = (id, kind, status, extra = {}) => ({ id, title: id, kind, status, ...extra });
 
-test("三级结论：硬检查失败或没有流程通过=不可用", () => {
+test("新结论：只有页面可用性失败才 blocked，流程失败只是待人工回归 partial", () => {
   assert.equal(computeVerdict([check("open", "generic", "failed"), check("flow-a", "flow", "passed")]), "blocked");
-  assert.equal(computeVerdict([check("open", "generic", "passed"), check("flow-a", "flow", "failed")]), "blocked");
-  assert.equal(computeVerdict([check("open", "generic", "passed"), check("flow-a", "flow", "failed"), check("infra", "infra", "failed")]), "blocked");
+  assert.equal(computeVerdict([check("open", "generic", "passed"), check("flow-a", "flow", "failed")]), "partial");
+  assert.equal(computeVerdict([check("open", "generic", "passed"), check("flow-a", "flow", "failed"), check("infra", "infra", "failed")]), "partial");
+  assert.equal(computeVerdict([check("open", "generic", "passed"), check("existing-data", "generic", "failed")]), "blocked");
+  assert.equal(computeVerdict([check("open", "generic", "passed"), check("slow-storage", "generic", "failed")]), "partial");
+  assert.equal(computeVerdict([check("open", "generic", "passed"), check("flow-a", "flow", "skipped")]), "partial");
+  // 无数据时“已有数据打开”跳过属于可选检查，不算待确认问题
+  assert.equal(computeVerdict([check("open", "generic", "passed"), check("existing-data", "generic", "skipped")]), "passed");
 });
 
 test("三级结论：通用全过且部分流程通过=可用但有未通过项", () => {
@@ -268,7 +275,7 @@ test("人工关闭失败项后重新计算结论并保留原始失败原因", ()
   const waived = applyWaivers(report, ["open"], 123456);
   assert.equal(waived.verdict, "passed");
   assert.equal(waived.ok, true);
-  assert.deepEqual(waived.checks[0].waived, { at: 123456 });
+  assert.deepEqual(waived.checks[0].waived, { at: 123456, note: "人工回归确认正常" });
   assert.equal(waived.checks[0].status, "failed");
   assert.equal(waived.checks[0].detail, "白屏");
   // 原报告不被修改，重复关闭已关闭项保持原时间
@@ -291,7 +298,7 @@ test("人工关闭全部失败流程后视为通过；关闭回归项后不再�
       { id: "flow-b", title: "B", kind: "flow", flowId: "b", status: "failed", code: "assertion" },
     ],
   });
-  assert.equal(report.verdict, "blocked");
+  assert.equal(report.verdict, "partial");
   assert.equal(hasRegressionFailure(report, flows), true);
   const waived = applyWaivers(report, ["flow-a", "flow-b"], 1);
   assert.equal(waived.verdict, "passed");
@@ -430,7 +437,7 @@ test("CSS 定位器校验：拒绝编造的 #rec，接受真实存在的 #recLis
 });
 
 
-test("不完整报告（定向验证提前结束）保持 blocked，人工关闭也不能放行", () => {
+test("不完整报告：只作提示仍可保存，流程失败待人工回归、人工关闭后转为通过", () => {
   const report = sanitizeVerificationReport({
     ok: true,
     incomplete: true,
@@ -440,12 +447,12 @@ test("不完整报告（定向验证提前结束）保持 blocked，人工关闭
     ],
   });
   assert.equal(report.incomplete, true);
-  assert.equal(report.verdict, "blocked");
+  assert.equal(report.verdict, "partial");
   assert.equal(report.ok, false);
   assert.equal(report.checks[1].code, "layout");
   const waived = applyWaivers(report, ["flow-a"], 1);
-  assert.equal(waived.verdict, "blocked");
-  assert.equal(waived.ok, false);
+  assert.equal(waived.verdict, "passed");
+  assert.equal(waived.ok, true);
   const passedButIncomplete = sanitizeVerificationReport({
     ok: true,
     incomplete: true,
@@ -454,7 +461,7 @@ test("不完整报告（定向验证提前结束）保持 blocked，人工关闭
       { id: "flow-a", title: "A", kind: "flow", flowId: "a", status: "passed" },
     ],
   });
-  assert.equal(passedButIncomplete.verdict, "blocked");
+  assert.equal(passedButIncomplete.verdict, "passed");
   assert.equal(passedButIncomplete.incomplete, true);
 });
 
@@ -645,11 +652,12 @@ test("人工验证提示：自动验收问题可汇总，但待确认报告与�
     steps: [{ act: "expectText", contains: "ok" }],
   };
   const openPassed = { id: "open", title: "打开", kind: "generic", status: "passed" };
-  // 页面没确认打开 / 通用硬检查失败 / 已有功能回归失败：自动验收给出提示（不再作为保存门禁）
+  // 只有页面可用性检查失败才提示不可用；流程失败/容错风险不再当作硬阻断
   assert.match(manualVerifyBlockReason({ kind: "modify", flows, checks: [{ ...openPassed, status: "failed" }] }) ?? "", /无法正常打开/);
-  assert.match(manualVerifyBlockReason({ kind: "modify", flows, checks: [openPassed, { id: "slow", title: "慢", kind: "generic", status: "failed" }] }) ?? "", /不可用/);
+  assert.equal(manualVerifyBlockReason({ kind: "modify", flows, checks: [openPassed, { id: "slow-storage", title: "慢", kind: "generic", status: "failed" }] }), null);
+  assert.match(manualVerifyBlockReason({ kind: "modify", flows, checks: [openPassed, { id: "existing-data", title: "已有数据", kind: "generic", status: "failed" }] }) ?? "", /不可用/);
   const existingFailed = { id: "flow-existing", title: "已有功能", kind: "flow", flowId: "existing", status: "failed" };
-  assert.match(manualVerifyBlockReason({ kind: "modify", flows, checks: [openPassed, existingFailed] }) ?? "", /破坏/);
+  assert.equal(manualVerifyBlockReason({ kind: "modify", flows, checks: [openPassed, existingFailed] }), null);
   // 已有功能已通过、仅新增流程未跑完：允许人工验证
   const allowed = manualVerifyBlockReason({
     kind: "modify", flows,
@@ -720,5 +728,48 @@ test("前置失败阻塞流程：未执行流程计为 partial/blocked 而不是
       { id: "flow-edit", title: "编辑", kind: "flow", flowId: "edit", status: "skipped", blockedBy: "add" },
     ],
   });
-  assert.equal(blocked?.verdict, "blocked");
+  assert.equal(blocked?.verdict, "partial");
+});
+
+test("流程 lint 提示与自动归因标签：辅助人工回归，不阻断运行", () => {
+  const flows = [{
+    id: "cart",
+    title: "购物车",
+    steps: [
+      { act: "fill", target: { css: "#qty" }, value: "2" },
+      { act: "expectText", contains: "合计：0 元" },
+    ],
+  }];
+  const warnings = flowLintWarnings(flows, '<div id="qty"></div><p id="other">首页</p>');
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /未出现在 HTML/);
+  // 输入值里的文字不算缺失
+  assert.equal(flowLintWarnings([{ id: "x", title: "X", steps: [{ act: "fill", target: { css: "#q" }, value: "hello" }, { act: "expectText", contains: "hello" }] }], "<input id=q>").length, 0);
+  assert.equal(issueKindForCheck({ id: "open", kind: "generic" }), "usability");
+  assert.equal(issueKindForCheck({ id: "existing-data", kind: "generic" }), "usability");
+  assert.equal(issueKindForCheck({ id: "slow-storage", kind: "generic" }), "risk");
+  assert.equal(issueKindForCheck({ id: "flow-a", kind: "flow", code: "verifier" }), "flow");
+  assert.equal(issueKindForCheck({ id: "flow-a", kind: "flow", code: "assertion" }), "app");
+  assert.equal(issueKindForCheck({ id: "flow-a", kind: "flow", code: "timeout" }), "flaky");
+  assert.equal(issueKindForCheck({ id: "flow-a", kind: "flow", code: "assertion", flaky: true }), "flaky");
+});
+
+test("报告清洗保留 flaky/issueKind/recovery，人工回归关闭支持未执行项", () => {
+  const report = sanitizeVerificationReport({
+    ok: false,
+    checks: [
+      { id: "open", title: "打开", kind: "generic", status: "passed" },
+      { id: "slow-storage", title: "慢", kind: "generic", status: "failed", flaky: true, recovery: { attempted: true, applied: false, attempts: 1, actions: 0, reason: "已在预期视图" } },
+      { id: "flow-a", title: "A", kind: "flow", flowId: "a", status: "skipped", blockedBy: "add" },
+    ],
+  });
+  assert.ok(report);
+  assert.equal(report.verdict, "partial");
+  const slow = report.checks.find((c) => c.id === "slow-storage");
+  assert.equal(slow.flaky, true);
+  assert.equal(slow.recovery?.attempted, true);
+  assert.equal(slow.issueKind, "flaky");
+  const waived = applyWaivers(report, ["slow-storage", "flow-a"], 42);
+  assert.equal(waived.verdict, "passed");
+  assert.ok(waived.checks.filter((c) => c.id !== "open").every((c) => c.waived?.note === "人工回归确认正常"));
 });

@@ -38,7 +38,7 @@ export function VersionCard({
   const isRollback = version.summary.startsWith("回滚自版本");
   const passed = version.verification?.checks.filter((c) => c.status === "passed").length ?? 0;
   const waivedChecks = version.verification?.checks.filter((c) => (c.status === "failed" || c.status === "skipped") && c.waived) ?? [];
-  const failedChecks = version.verification?.checks.filter((c) => c.status === "failed" && !c.waived) ?? [];
+  const failedChecks = version.verification?.checks.filter((c) => !c.waived && (c.status === "failed" || (c.status === "skipped" && c.kind === "flow"))) ?? [];
   const manualState = version.verification?.manual?.state;
   const manualPending = manualState === "pending";
   const partial = version.verification?.verdict === "partial" && !manualPending;
@@ -58,7 +58,7 @@ export function VersionCard({
           <span className="shrink-0 rounded-full bg-brand-soft px-1.5 py-0.5 text-[10px] font-medium text-brand">已验收</span>
         )}
         {partial && (
-          <span className="shrink-0 rounded-full bg-warn-soft px-1.5 py-0.5 text-[10px] font-medium text-warn">部分通过</span>
+          <span className="shrink-0 rounded-full bg-warn-soft px-1.5 py-0.5 text-[10px] font-medium text-warn">待人工回归</span>
         )}
         <span className="min-w-0 flex-1 truncate text-xs text-ink" title={version.summary}>{version.summary}</span>
         <span className="hidden shrink-0 text-[11px] text-faint sm:inline">{formatTime(version.created_at)}</span>
@@ -117,7 +117,7 @@ export function VersionCard({
             className="rounded-full bg-white px-2 py-0.5 text-[11px] font-medium text-warn"
             title={failedChecks.map((c) => c.title).join("、") + (waivedChecks.length ? `（已人工确认：${waivedChecks.map((c) => c.title).join("、")}）` : "")}
           >
-            可用 · 已通过 {passed + waivedChecks.length} 项，{failedChecks.length} 项待处理
+            可用 · 已通过 {passed + waivedChecks.length} 项，{failedChecks.length} 项待人工确认
           </span>
         )}
         <span className="text-[11px] text-faint">{formatTime(version.created_at)}</span>
@@ -140,7 +140,7 @@ export function VersionCard({
             className="inline-flex items-center gap-1.5 rounded-lg bg-warn px-2.5 py-1.5 text-xs font-medium text-white transition hover:opacity-90"
           >
             <Wrench size={13} aria-hidden="true" />
-            修复未通过项
+            继续修改
           </button>
         )}
       </div>

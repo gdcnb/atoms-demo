@@ -15,6 +15,25 @@
 
 落后时依次砍：录屏、一键修复、计划确认。限流和数据桥接不能砍。
 
+## 自动验证降级为辅助 + 人工回归清单 + 失败复现/运行时恢复（dev，2026-12-25）
+- 决策：n 轮对话修复与自动验收可靠性复盘后，产品原则改为“自动验证只做辅助，只有确认页面不可用才禁止生成新版本，其他问题保存后交用户手动回归”；人工确认不强制，人工验证兜底保留（自动误判不可用时的强确认 override）；删除修改前条件基线门禁；流程失败不再自动改应用，只有不可用候选走有界修复重试。
+- 新判定/保存语义：
+  - `lib/verify/spec.ts`：新增 `isUsabilityCheck`/`usabilityFailure`/`isPendingCheck`/`issueKindForCheck`/`flowLintWarnings`；`blocked` 只保留给 `open`/`existing-data` 失败；`slow-storage`/`storage-error`、流程失败、回归失败、`incomplete` 都保存为 `partial`；无数据时 `existing-data` 跳过不算待确认；新增 `flaky`/`issueKind`/`recovery` 字段与清洗；`applyWaivers` 支持未执行流程并以「人工回归确认正常」留痕。
+  - `app/api/runs/[id]/accept/route.ts`：可用报告一律保存并返回 `pendingCount`；仅可用性失败返回 422（人工二次确认 waive 后仍可保存，保留未执行流程占位）；modify/fix 自动标记历史遗留；`repair` 路由改为只接受可用性失败（`blocked`）候选，按原候选阶梯做有界修复。
+  - 修改流程：`components/Workspace.tsx` 删除条件基线与辨别力重试循环；`/api/runs/:id/condition` 变为兼容接口；`/api/projects/:id/runs` 不再要求 `baseline_report`；`feedback-conditions` 条件编译只作文档化的修改后辅助核对；`accept` 移除条件改善/新破坏/回归门禁分支。
+- A 降低误报与问题清单可信度：
+  - 可用性检查（open/existing-data）失败在全新 iframe 复跑一次，连续两次失败才确认不可用。
+  - 流程失败（target/overlay/assertion/timeout/verifier）先在全新 iframe 复跑：两次都失败才算稳定；第二次通过则跑第三次分辨偶发通过/失败并标 `flaky`；`issueKind` 自动归类（usability/app/flow/flaky/risk/infra）；`flowLintWarnings` 静态疑点提示；`pnpm test:unit` 补充判定、清洗与 lint 用例。
+- B 运行时观察-恢复：
+  - 新增 `app/api/runs/[id]/recover/route.ts` 与 `lib/agent/acceptance.ts` 的 `suggestRecoveryActions`（提示词 `运行时恢复助手`）：根据失败步骤、冻结断言与当前页面可见状态，只允许生成插入失败步骤前的 click/fill/select/press/reload（服务端逐步校验、拒绝任何 expect 断言/改写，最多 3 步）。
+  - `lib/verify/runner.ts`：流程稳定失败后最多 2 轮恢复，从干净 iframe 重放恢复后的流程；成功标 `recovery.applied` 并尝试结束；仍失败保留 `recovery.attempted` 与原因并继续作为人工回归问题；断言始终冻结。
+- 用户人工回归体验：
+  - 可用版本直接保存并弹出提示；预览横幅（`data-manual-regression`）展示待人工回归数量、「确认全部正常」（一次 waive 当前版本全部待回归项，`data-confirm-all-issues`）、「发现问题，继续修改」和逐项确认；失败节点展示自动归类标签、`偶发通过`/`已自动恢复` 状态；失败/未执行项可由用户关闭，版本原地变 passed 且不改不可变 HTML；人工验证 pending 与失败卡片人工保存兜底保持。
+- 测试与文档：
+  - 80 个单元测试 + 6 个 probe fixture 全过；`pnpm lint`/`npx tsc --noEmit`/`pnpm run build` 通过。
+  - e2e 全部 58 个场景通过（更新旧断言为“可用即保存 + 待人工回归”语义）：phase2 18/18（含 runtime-recovery 与 runtime-recovery-true-bug 新场景，267.6s）、verify 22/22（300.2s）、flows 2/2、steps 7/7、features 5/5、a11y 1/1、publish 2/2、versions 1/1。
+  - 文档同步 `docs/design.md`、`README.md`（测试计数更新为 80 单测 + 6 fixture）、本进度记录。
+
 ## 反馈三态路由、溢出断言与执行卡片人工验证入口（dev，2026-12-25，项目 0b567eef 按钮样式反馈复盘）
 - 现象：项目 0b567eef「我的购物车 删除按钮宽度不够、文字超出边框」连续 5 次 modify 都失败，没有进入过一次代码修改，用户被反复追问或告知「当前版本已经满足」；实际 CSS bug 是 `.qty button{width:26px;height:26px}` 覆盖了 `.btn.danger`，删除按钮文字溢出（实测可视 24×24、内容需 27×38）
 - 根因：反馈条件闭环强制先编译客观条件并跑基线，但旧 DSL 只有可见性/文字/数量/值/非空，没有样式/几何溢出断言；视觉样式反馈要么被判定不可核对而追问，要么编成「删除按钮可见」的弱条件（当前版本本来就满足）被条件门禁拒绝；追问没有次数上限，基线已满足/无法完成也直接结束

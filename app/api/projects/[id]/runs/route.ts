@@ -1,6 +1,6 @@
 import { headers } from "next/headers";
 import { compileAcceptance, removedFlowSummary } from "@/lib/agent/acceptance";
-import { buildAttemptLedger, buildDraftContext, conditionFailureSummary, formatConditionContext, formatDirectModificationContext } from "@/lib/agent/context";
+import { buildAttemptLedger, buildDraftContext, formatConditionContext, formatDirectModificationContext } from "@/lib/agent/context";
 import { fix, generate, modify } from "@/lib/agent/generate";
 import { plan, type PlanStep } from "@/lib/agent/plan";
 import { getOwnerId } from "@/lib/auth";
@@ -74,7 +74,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       }
       const conditionId = typeof body?.conditionId === "string" ? body.conditionId : "";
       condition = conditionId ? getFeedbackCondition(conditionId) ?? null : getFeedbackConditionByRun(continueRunId) ?? null;
-      if (!condition || condition.run_id !== continueRunId || (condition.mode !== "direct" && !condition.baseline_report)) {
+      if (!condition || condition.run_id !== continueRunId) {
         return Response.json({ error: "当前版本的问题尚未确认，请重新发送反馈" }, { status: 409 });
       }
       if (!prompt) prompt = condition.instruction.slice(0, MAX_PROMPT);
@@ -176,12 +176,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           const conditionContext = condition
             ? condition.mode === "direct"
               ? formatDirectModificationContext(prompt, condition.direct_summary)
-              : formatConditionContext({
-                flows: conditionFlows,
-                baselinePassed: condition.baseline_passed,
-                baselineTotal: condition.baseline_total,
-                failureSummary: conditionFailureSummary(condition.baseline_report, conditionFlows, 700),
-              })
+              : formatConditionContext({ flows: conditionFlows })
             : undefined;
           if (condition?.mode === "direct") {
             emit("step", { text: "无法自动生成核对条件，直接按你的描述修改（保留已有功能回归检查）" });
@@ -249,7 +244,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             strategy: produced.strategy,
             diagnosis: produced.diagnosis || null,
           });
-          const note = [compiled.note, removedFlowSummary(compiled.removed)].filter(Boolean).join("；");
+          const note = [
+            compiled.note,
+            removedFlowSummary(compiled.removed),
+            compiled.warnings?.length ? `自动验证流程提示：${compiled.warnings.join("；")}` : "",
+          ].filter(Boolean).join("；");
           const baseReport = current ? slimReportForClient(getVersionChecks(current.id).report) : null;
           emit("candidate", {
             id: candidate.id,
@@ -260,11 +259,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             instruction: candidate.instruction,
             attempt: 0,
             maxAttempts: MAX_REPAIR_ATTEMPTS,
-            ...(condition ? {
-              conditionId: condition.id,
-              baselinePassed: condition.baseline_passed,
-              baselineTotal: condition.baseline_total,
-            } : {}),
+            ...(condition ? { conditionId: condition.id } : {}),
             ...(baseReport ? { baseReport } : {}),
             ...(note ? { note } : {}),
           });

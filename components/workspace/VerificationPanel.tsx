@@ -21,6 +21,15 @@ const STATUS_LABEL: Record<VerificationCheck["status"], string> = {
   skipped: "跳过",
 };
 
+const ISSUE_KIND_LABEL: Record<NonNullable<VerificationCheck["issueKind"]>, string> = {
+  usability: "页面不可用",
+  app: "疑似应用问题",
+  flow: "疑似验收流程/定位问题",
+  flaky: "可能不稳定",
+  risk: "稳定性风险",
+  infra: "自动验证未完成",
+};
+
 // 把验收过程与结果摆到用户面前：不是只给一个“已验证”徽章，而是每个检查节点都有明确状态，
 // 失败节点保留红色标记和失败原因，后续检查/修复期间也不会消失
 export default function VerificationPanel({
@@ -52,7 +61,7 @@ export default function VerificationPanel({
   const passed = checks.filter((c) => c.status === "passed");
   const running = verification.status === "running";
   const current = [...checks].reverse().find((c) => c.status === "running");
-  const repairing = running && failed.length > 0 && (verification.note ?? "").startsWith("正在根据未通过");
+  const repairing = running && failed.length > 0 && (verification.note ?? "").includes("修复");
   const partial = verification.status === "partial" && (failed.length > 0 || blocked.length > 0);
   const clearedByWaiver = !running && failed.length === 0 && waived.length > 0;
   const manualState = verification.report?.manual?.state;
@@ -62,16 +71,16 @@ export default function VerificationPanel({
     : manualState === "confirmed"
       ? `人工验证通过（人工关闭 ${waived.length} 项）`
       : repairing
-        ? `自动验收未通过 ${failed.length} 项，正在修复…`
+        ? `页面不可用，正在尝试自动修复（${failed.length} 项未通过）…`
         : running
-          ? `正在自动验收${current ? `：${current.title}` : ""}${failed.length ? `（已有 ${failed.length} 项未通过${blocked.length ? `，${blocked.length} 项未执行` : ""}）` : blocked.length ? `（${blocked.length} 项未执行）` : ""}`
+          ? `正在自动验收${current ? `：${current.title}` : ""}${failed.length ? `（已有 ${failed.length} 项发现问题${blocked.length ? `，${blocked.length} 项未执行` : ""}）` : blocked.length ? `（${blocked.length} 项未执行）` : ""}`
           : clearedByWaiver
             ? `已通过（人工确认关闭 ${waived.length} 项）`
             : partial
-              ? `可用：已通过 ${passed.length} 项，${failed.length} 项待处理${blocked.length ? `，${blocked.length} 项未执行（前置阻塞）` : ""}${waived.length ? `（已人工关闭 ${waived.length} 项）` : ""}`
+              ? `可用：已通过 ${passed.length} 项，${failed.length + blocked.length} 项待人工回归确认${blocked.length ? `（${blocked.length} 项未执行）` : ""}${waived.length ? `（已人工关闭 ${waived.length} 项）` : ""}`
               : verification.status === "passed"
                 ? `自动验收通过 ${passed.length} 项${waived.length ? `，人工关闭 ${waived.length} 项` : ""}`
-                : `自动验收未通过 ${failed.length + blocked.length} 项${blocked.length ? `（${blocked.length} 项未执行）` : ""}${waived.length ? `（已人工关闭 ${waived.length} 项）` : ""}`;
+                : `自动验收发现 ${failed.length + blocked.length} 项待人工回归${blocked.length ? `（${blocked.length} 项未执行）` : ""}${waived.length ? `（已人工关闭 ${waived.length} 项）` : ""}`;
 
   const hasFailure = failed.length > 0 && !partial;
   // 进行中、部分通过和失败时直接展开进度/原因；全部通过时折叠，避免占满对话
@@ -145,7 +154,7 @@ export default function VerificationPanel({
 
       {!running && failed.length > 0 && (
         <p className="mt-1.5 rounded-lg border border-warn/20 bg-warn-soft/60 px-2 py-1.5 text-[11px] leading-relaxed text-warn">
-          自动验收可能误判。请先在应用里手动试一遍：确认有问题可继续修复；确认没问题可关闭该项。
+          自动验证仅作为辅助，可能存在误判。新版本已经保存，请手动走查页面：确认正常后关闭该项，发现问题可继续修改。
         </p>
       )}
 
@@ -159,7 +168,7 @@ export default function VerificationPanel({
           )}
         >
           <Wrench size={11} aria-hidden="true" />
-          修复未通过项
+          发现问题，继续修改
         </button>
       )}
 
@@ -216,9 +225,23 @@ export default function VerificationPanel({
                         check.status === "skipped" && "bg-subtle text-faint",
                       )}
                     >
-                      {isWaived ? "人工关闭" : check.status === "skipped" && check.blockedBy ? "未执行" : STATUS_LABEL[check.status]}
+                      {isWaived
+                        ? "人工关闭"
+                        : check.status === "skipped" && check.blockedBy
+                          ? "未执行"
+                          : check.status === "passed" && check.recovery?.applied
+                            ? "已自动恢复"
+                            : check.status === "passed" && check.flaky
+                              ? "偶发通过"
+                              : STATUS_LABEL[check.status]}
                     </span>
                   </div>
+                  {check.status === "failed" && !isWaived && check.issueKind && (
+                    <div className="mt-1 text-[10px] leading-none text-muted" title="自动验证给出的辅助分类，请以人工走查结果为准">
+                      自动归类：{ISSUE_KIND_LABEL[check.issueKind]}
+                      {check.flaky ? "（重跑结果不一致）" : ""}
+                    </div>
+                  )}
                   {check.status === "failed" && !isWaived && visual && summary ? (
                     <>
                       <SnapshotThumb check={check} visual={visual} onOpen={() => setSnapshotCheckId(check.id)} />

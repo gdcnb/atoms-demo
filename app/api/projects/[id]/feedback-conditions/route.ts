@@ -12,9 +12,9 @@ import {
   unregisterRun,
 } from "@/lib/runs";
 
-// 修改前先判断本次反馈走哪条路：
-// - condition：能转成客观可核对条件，客户端随后在当前版本跑基线；
-// - direct：反馈具体但现有条件无法客观核对（样式/视觉/文案等），跳过基线直接修改；
+// 修改前判断本次反馈走哪条路（自动验证只作为辅助，不再做修改前条件基线门禁）：
+// - condition：能转成客观可核对条件，编译结果作为修改后的辅助核对流程；
+// - direct：反馈具体但现有条件无法客观核对（样式/视觉/文案等），直接修改；
 // - clarify：真正信息不足时才问一次，用户补充后不再重复追问（直接降级 direct）。
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const ownerId = await getOwnerId();

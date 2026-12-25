@@ -38,6 +38,7 @@ type Props = {
   verifying?: LiveVerification | null;
   onFixIssues?: (report?: VerificationReport | null) => void;
   onWaiveCheck?: (check: VerificationCheck) => void;
+  onConfirmAllIssues?: () => void;
   waivingCheckId?: string | null;
   onStopVerification?: () => void;
   onStartManualVerify?: () => void;
@@ -69,6 +70,7 @@ export default function PreviewPane({
   verifying,
   onFixIssues,
   onWaiveCheck,
+  onConfirmAllIssues,
   waivingCheckId,
   onStopVerification,
   onStartManualVerify,
@@ -116,7 +118,7 @@ export default function PreviewPane({
               <p className="text-sm font-medium text-ink" role="status">
                 正在自动验收{currentCheck ? `：${currentCheck.title}` : "生成结果"}
               </p>
-              <p className="max-w-xs text-xs leading-relaxed text-muted">会检查打开是否正常、核心操作是否生效、刷新后数据是否保留；通过后才会保存为版本。</p>
+              <p className="max-w-xs text-xs leading-relaxed text-muted">自动验证只作为辅助：页面能打开就会保存新版本，发现的问题会留给人工走查，不会阻断版本生成。</p>
             </>
           ) : waitingPlan ? (
             <>
@@ -207,7 +209,7 @@ export default function PreviewPane({
         && shown?.id === current.id
         && verifying?.status !== "running"
         && (() => {
-          const pendingChecks = current.verification!.checks.filter((c) => (c.status === "failed" || c.status === "skipped") && !c.waived);
+          const pendingChecks = current.verification!.checks.filter((c) => !c.waived && (c.status === "failed" || (c.status === "skipped" && c.kind === "flow")));
           return (
             <div
               role="status"
@@ -238,31 +240,43 @@ export default function PreviewPane({
         && shown?.id === current.id
         && verifying?.status !== "running"
         && (() => {
-          const openFailed = current.verification!.checks.filter((c) => c.status === "failed" && !c.waived);
-          const waivedCount = current.verification!.checks.filter((c) => c.status === "failed" && c.waived).length;
+          const pendingChecks = current.verification!.checks.filter((c) => !c.waived && (c.status === "failed" || (c.status === "skipped" && c.kind === "flow")));
+          const waivedCount = current.verification!.checks.filter((c) => (c.status === "failed" || c.status === "skipped") && c.waived).length;
           return (
             <div
               role="status"
+              data-manual-regression="1"
               className="flex flex-wrap items-center gap-2 border-b border-warn/20 bg-warn-soft px-4 py-2 text-xs text-warn"
             >
               <CircleAlert size={14} className="shrink-0" aria-hidden="true" />
               <span className="min-w-0 flex-1">
-                当前版本可用，但还有 {openFailed.length} 项验收未通过{waivedCount ? `（另有 ${waivedCount} 项已人工确认）` : ""}，可以继续试用或让 AI 定向修复。
+                当前版本已保存，自动验证发现 {pendingChecks.length} 项待人工回归确认{waivedCount ? `（另有 ${waivedCount} 项已人工确认）` : ""}。自动验证只作为辅助，请手动走查页面；确认正常后关闭对应项，发现问题可继续修改。
               </span>
+              {onConfirmAllIssues && pendingChecks.length > 0 && (
+                <button
+                  type="button"
+                  onClick={onConfirmAllIssues}
+                  disabled={waivingCheckId === "__all__"}
+                  data-confirm-all-issues="1"
+                  className="shrink-0 rounded-lg bg-brand px-2.5 py-1 font-medium text-white transition hover:opacity-90 disabled:opacity-40"
+                >
+                  {waivingCheckId === "__all__" ? "确认中…" : "确认全部正常"}
+                </button>
+              )}
               {onFixIssues && (
                 <button
                   type="button"
                   onClick={() => onFixIssues(current.verification)}
-                  className="shrink-0 rounded-lg bg-warn px-2.5 py-1 font-medium text-white transition hover:opacity-90"
+                  className="shrink-0 rounded-lg border border-warn/30 bg-white/80 px-2 py-1 font-medium text-warn transition hover:bg-white"
                 >
-                  修复未通过项
+                  发现问题，继续修改
                 </button>
               )}
-              {onWaiveCheck && openFailed.map((check) => (
+              {onWaiveCheck && pendingChecks.slice(0, 8).map((check) => (
                 <button
                   key={check.id}
                   type="button"
-                  disabled={waivingCheckId === check.id}
+                  disabled={waivingCheckId === check.id || waivingCheckId === "__all__"}
                   onClick={() => onWaiveCheck(check)}
                   className="shrink-0 rounded-lg border border-warn/30 bg-white/80 px-2 py-1 font-medium text-warn transition hover:bg-white disabled:opacity-40"
                 >
@@ -282,7 +296,7 @@ export default function PreviewPane({
           <span className="min-w-0 flex-1">
             正在自动验收新版本{[...verifying.progress].reverse().find((c) => c.status === "running")?.title
               ? `：${[...verifying.progress].reverse().find((c) => c.status === "running")?.title}`
-              : "…"}。通过后才会替换当前版本，现在看到的仍是上一个可用版本。
+              : "…"}。自动验证只作为辅助，完成后会保存新版本并标出待人工回归项。
           </span>
           {onStartManualVerify && (
             <button
