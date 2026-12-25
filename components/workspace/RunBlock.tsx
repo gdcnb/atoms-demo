@@ -166,7 +166,6 @@ type RunBlockProps = {
   onManualSave?: () => void;
   manualSavingRun?: boolean;
   waivingCheckId?: string | null;
-  onStop?: () => void;
 };
 
 export default function RunBlock({
@@ -187,7 +186,6 @@ export default function RunBlock({
   onManualSave,
   manualSavingRun,
   waivingCheckId,
-  onStop,
 }: RunBlockProps) {
   const [open, setOpen] = useState(true);
   const running = run.status === "running";
@@ -310,7 +308,6 @@ export default function RunBlock({
           onWaiveCheck={onWaiveCheck}
           onManualVerify={onManualVerify}
           waivingId={waivingCheckId}
-          onStop={running ? onStop : undefined}
         />
       )}
 

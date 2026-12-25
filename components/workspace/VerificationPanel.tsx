@@ -39,7 +39,6 @@ export default function VerificationPanel({
   onManualVerify,
   onStartManualVerify,
   waivingId,
-  onStop,
 }: {
   verification: LiveVerification;
   onFixIssues?: () => void;
@@ -47,7 +46,6 @@ export default function VerificationPanel({
   onManualVerify?: () => void;
   onStartManualVerify?: () => void;
   waivingId?: string | null;
-  onStop?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [snapshotCheckId, setSnapshotCheckId] = useState<string | null>(null);
@@ -116,17 +114,6 @@ export default function VerificationPanel({
             className="shrink-0 rounded-md border border-brand/20 bg-white px-1.5 py-0.5 text-[11px] font-medium text-brand transition hover:bg-brand-soft"
           >
             人工验证
-          </button>
-        )}
-        {running && onStop && (
-          <button
-            type="button"
-            onClick={onStop}
-            data-stop-verification="1"
-            aria-label="终止自动验收"
-            className="shrink-0 rounded-md border border-danger/20 bg-white px-1.5 py-0.5 text-[11px] font-medium text-danger transition hover:bg-danger-soft"
-          >
-            终止验收
           </button>
         )}
         {!running && checks.length > 0 && (

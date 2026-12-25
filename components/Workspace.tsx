@@ -443,7 +443,6 @@ export default function Workspace() {
             flows: candidate.flows,
             projectData: appData.current,
             signal: controller.signal,
-            onStop: () => { void stop(); },
             onManualVerify: requestManualVerify,
             onRecoverFlow: async ({ flow, failure, round }) => {
               try {
@@ -1140,7 +1139,6 @@ export default function Workspace() {
   const canStartManualVerify = Boolean(
     busy
     && liveVerification?.status === "running"
-    && activeCandidateRef.current
     && !manualSavingId,
   );
   const startManualVerify = canStartManualVerify
@@ -1276,7 +1274,6 @@ export default function Workspace() {
                   onManualSaveRun={manualSaveFailedRun}
                   manualSavingRunId={manualSavingRunId}
                   waivingCheckId={waivingCheckId}
-                  onStop={busy ? stop : undefined}
                 />
               ) : (
                 <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
@@ -1336,7 +1333,6 @@ export default function Workspace() {
                 onSubmit={submitComposer}
                 busy={busy}
                 onStop={stop}
-                loadingLabel={liveVerification ? "终止验收" : "停止生成"}
                 mode={composerMode}
                 placeholder={
                   busy
@@ -1393,7 +1389,6 @@ export default function Workspace() {
               onWaiveCheck={current ? (check) => waiveCheck({ versionId: current.id }, check) : undefined}
               onConfirmAllIssues={current ? () => confirmAllIssues(current.id) : undefined}
               waivingCheckId={waivingCheckId}
-              onStopVerification={busy ? stop : undefined}
               onStartManualVerify={startManualVerify}
               onConfirmManual={confirmManualVersion}
               confirmingManual={confirmingManual}

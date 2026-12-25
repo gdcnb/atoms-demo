@@ -707,7 +707,7 @@ def scenario_targeted_verification(browser):
         ctx.close()
 
 def scenario_manual_stop(browser):
-    """场景二十一：自动验收过程中人工终止 —— 立即生效，当前版本保持不变，不保存坏候选"""
+    """场景二十一：自动验收过程中用 Composer 停止按钮取消任务 —— 立即生效，当前版本保持不变，不保存候选"""
     ctx = browser.new_context(viewport={"width": 1440, "height": 900})
     page = ctx.new_page()
     try:
@@ -719,13 +719,13 @@ def scenario_manual_stop(browser):
         current_before = d["project"]["current_version_id"]
         page.get_by_placeholder("描述要修改的地方").fill("慢验收")
         page.get_by_role("button", name="发送").click()
-        stop_btn = page.locator('[data-stop-verification]:visible').first
+        stop_btn = page.get_by_role("button", name="停止生成")
         stop_btn.wait_for(timeout=15000)
         started = time.time()
         stop_btn.click()
         page.get_by_text("已停止生成").first.wait_for(timeout=5000)
         elapsed = time.time() - started
-        assert elapsed < 3, f"终止验收应立即生效，实际 {elapsed:.2f}s"
+        assert elapsed < 3, f"停止生成应立即生效，实际 {elapsed:.2f}s"
         d = wait_project(page, pid, lambda x: all(r["status"] != "running" for r in x["runs"]) and x.get("pendingCandidate") is None, timeout=10000)
         assert [v["seq"] for v in d["versions"]] == [1], d["versions"]
         assert d["project"]["current_version_id"] == current_before

@@ -15,6 +15,15 @@
 
 落后时依次砍：录屏、一键修复、计划确认。限流和数据桥接不能砍。
 
+## 移除专用「终止验收」按钮（dev，2026-12-25）
+- 背景：自动验证已降级为辅助（可用即保存、流程失败进待人工回归），专用「终止验收」按钮的实际行为却是取消整个任务并把候选落为 failed、当前版本不变，与「辅助、可用即保存」语义冲突，且在验收小窗、验收面板、预览横幅、Composer 四处重复；小窗徽标仍残留旧文案「通过后才保存版本」。
+- 改动：
+  - 移除 `lib/verify/runner.ts` 验收小窗、`components/workspace/VerificationPanel.tsx`、`PreviewPane.tsx` 的专用「终止验收」按钮及 `onStop`/`onStopVerification` 透传（`RunBlock.tsx`、`Thread.tsx`、`Workspace.tsx`）；验收小窗徽标改为「自动验证辅助 · 可用即保存」。
+  - 验收/修复期间统一用 Composer 的「停止生成」按钮取消任务（保留原 abort/取消/草稿落库逻辑）；「人工验证」接管入口保留。
+  - 顺带移除 `canStartManualVerify` 在渲染期读取 `activeCandidateRef`（修复 `react-hooks/refs` lint 错误），按钮可见性由 `liveVerification.status` 决定，点击后 `requestManualVerify` 仍校验候选是否存在。
+- 测试与验证：`scripts/e2e/verify.py` 的 `manual-stop` 与 `scripts/e2e/phase2.py` 的 `working-draft` 改为点击 Composer「停止生成」；`npx tsc --noEmit`、`pnpm lint`、`pnpm run build`、`pnpm test:unit`（95 单测 + 6 probe fixture）全过；定向 e2e：verify.manual-stop 与 phase2 的 working-draft / manual-verification / runtime-recovery / runtime-recovery-true-bug / failed-run-manual-fallback 共 6/6 通过；未跑全量 e2e。
+- 文档同步：`docs/design.md`（取消验收说明改为 Composer 停止按钮）、`README.md`（verify 场景说明）。
+
 ## 生成页面的视觉交互设计与实现规格（dev，2026-12-25）
 - 背景：真实模型生成的页面在视觉交互与功能稳定性上依赖模型自由发挥；结合 GitHub/业界调研（app.build 环境脚手架、Anthropic harness 生成/评估分离与四条设计评分、Wix 确定性校验、bolt.diy/dyad/make-real/gpt-engineer 提示与示例结构、v0/Lovable 设计约束、Open Props/Radix Colors/Material 3/Apple HIG/WAI-ARIA APG/Ant Design 交互规范），以及 dev 最新「自动验收降级为辅助、可用即保存」语义（生成阶段首次质量与确定性检查更关键），落地视觉交互基座 + 生成前共享规格。
 - 实现：

@@ -32,7 +32,6 @@ type Props = {
   onManualSaveRun?: (run: Run) => void;
   manualSavingRunId?: string | null;
   waivingCheckId?: string | null;
-  onStop?: () => void;
 };
 
 const AI_AVATAR = (
@@ -64,7 +63,6 @@ export default function Thread({
   onManualSaveRun,
   manualSavingRunId,
   waivingCheckId,
-  onStop,
 }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
@@ -195,7 +193,6 @@ export default function Thread({
             : undefined}
           manualSavingRun={manualSavingRunId === block.run.id}
           waivingCheckId={waivingCheckId}
-          onStop={onStop}
         />
       );
     }

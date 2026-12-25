@@ -40,7 +40,6 @@ type Props = {
   onWaiveCheck?: (check: VerificationCheck) => void;
   onConfirmAllIssues?: () => void;
   waivingCheckId?: string | null;
-  onStopVerification?: () => void;
   onStartManualVerify?: () => void;
   onConfirmManual?: () => void;
   confirmingManual?: boolean;
@@ -72,7 +71,6 @@ export default function PreviewPane({
   onWaiveCheck,
   onConfirmAllIssues,
   waivingCheckId,
-  onStopVerification,
   onStartManualVerify,
   onConfirmManual,
   confirmingManual,
@@ -323,17 +321,6 @@ export default function PreviewPane({
               className="shrink-0 rounded-lg border border-brand/20 bg-white px-2 py-1 font-medium text-brand transition hover:bg-brand-soft"
             >
               人工验证
-            </button>
-          )}
-          {onStopVerification && (
-            <button
-              type="button"
-              onClick={onStopVerification}
-              data-stop-verification="1"
-              aria-label="终止自动验收"
-              className="shrink-0 rounded-lg border border-brand/20 bg-white px-2 py-1 font-medium text-danger transition hover:bg-danger-soft"
-            >
-              终止验收
             </button>
           )}
         </div>

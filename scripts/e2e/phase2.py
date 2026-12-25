@@ -118,7 +118,7 @@ def scenario_working_draft(browser):
                 pass
             page.wait_for_timeout(150)
         assert candidate_ready, "候选未在验收窗口内产生"
-        page.locator('[data-stop-verification]:visible').first.click()
+        page.get_by_role("button", name="停止生成").click()
         page.get_by_text("已停止生成").first.wait_for(timeout=5000)
         d = wait_project(page, pid, lambda x: all(r["status"] != "running" for r in x["runs"]) and x.get("pendingCandidate") is None, timeout=10000)
         assert [v["seq"] for v in d["versions"]] == [1], d["versions"]

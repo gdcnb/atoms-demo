@@ -31,8 +31,6 @@ export type VerifyOptions = {
   focusFlowIds?: string[];
   // 只验证反馈条件流程（修改前确认当前版本是否确实不满足），不跑其余通用检查/旧流程
   conditionOnly?: boolean;
-  // 验收小窗里的“终止”按钮：人工看到问题时立即中止本次自动验收
-  onStop?: () => void;
   // 验收小窗里的“人工验证”按钮：随时可接管当前候选并交由人工走查保存；携带点击时的检查快照
   onManualVerify?: (checks: VerificationCheck[]) => void;
   // 流程失败后的运行时观察-恢复：只允许补充中间操作，断言保持冻结
@@ -103,7 +101,7 @@ class VerifyStage {
   private manualBtn: HTMLButtonElement | null = null;
   private readonly onResize = () => this.resize();
 
-  constructor(onStop?: () => void, onManualVerify?: () => void) {
+  constructor(onManualVerify?: () => void) {
     ensureStageStyle();
     this.root = document.createElement("div");
     this.root.dataset.verifyStage = "1";
@@ -138,28 +136,10 @@ class VerifyStage {
     this.label.textContent = "正在准备自动验收…";
     Object.assign(this.label.style, { minWidth: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
     const badge = document.createElement("span");
-    badge.textContent = "通过后才保存版本";
+    badge.textContent = "自动验证辅助 · 可用即保存";
+    badge.title = "页面可用即保存新版本；未通过项列为待人工回归，可在预览中确认";
     Object.assign(badge.style, { marginLeft: "auto", flexShrink: "0", fontSize: "11px", fontWeight: "500", color: "#64748b" });
     header.append(spinner, this.label, badge);
-    if (onStop) {
-      const stopBtn = document.createElement("button");
-      stopBtn.type = "button";
-      stopBtn.dataset.stopVerification = "1";
-      stopBtn.textContent = "终止验收";
-      stopBtn.setAttribute("aria-label", "终止自动验收");
-      stopBtn.title = "发现页面有问题？立即终止自动验收，当前版本保持不变";
-      Object.assign(stopBtn.style, {
-        flexShrink: "0", marginLeft: "4px", padding: "3px 8px", borderRadius: "6px",
-        border: "1px solid #fecaca", background: "#fff5f5", color: "#b91c1c",
-        fontSize: "11px", fontWeight: "600", cursor: "pointer", pointerEvents: "auto",
-      });
-      stopBtn.addEventListener("click", () => {
-        stopBtn.disabled = true;
-        stopBtn.textContent = "终止中…";
-        onStop();
-      });
-      header.append(stopBtn);
-    }
     if (onManualVerify) {
       const manualBtn = document.createElement("button");
       manualBtn.type = "button";
@@ -441,13 +421,13 @@ async function boot(
 export async function verifyCandidate(options: VerifyOptions): Promise<VerificationReport> {
   const started = Date.now();
   const checks: VerificationCheck[] = [];
-  const { html, flows, projectData, onProgress, onStop, onManualVerify, onRecoverFlow, signal, conditionOnly } = options;
+  const { html, flows, projectData, onProgress, onManualVerify, onRecoverFlow, signal, conditionOnly } = options;
   let active: FrameSession | null = null;
   const mounted: FrameSession[] = [];
   const aborted = () => Boolean(signal?.aborted);
   let manualSnapshot: VerificationCheck[] = [];
-  const stage = new VerifyStage(onStop, onManualVerify ? () => onManualVerify([...manualSnapshot]) : undefined);
-  // 人工终止要立即生效：销毁所有验收 iframe，让正在等待探针/轮询的命令马上结束
+  const stage = new VerifyStage(onManualVerify ? () => onManualVerify([...manualSnapshot]) : undefined);
+  // 取消任务/人工接管要立即生效：销毁所有验收 iframe，让正在等待探针/轮询的命令马上结束
   const onAbort = () => {
     for (const session of mounted) session.destroy();
     active = null;
